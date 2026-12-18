@@ -362,8 +362,9 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   deleted. CP/M's delete writes `0E5h` over the first byte of each directory
   entry, so the name, extents and block pointers survive but F17/F18 skip
   them; the tool reads the directory sectors with `DD_LOGIN` /
-  `DD_READ_SECTOR`, refuses if any of the file's blocks now belong to a live
-  entry, restores the byte, writes back with `DD_WRITE` and verifies with
+  `DD_READ_SECTOR` and refuses recovery if the target user area already
+  contains the name or a live entry owns any of the file's blocks.
+  It restores the byte, writes back with `DD_WRITE` and verifies with
   `DD_CHECK_SECTOR`, then calls F13 to drop the BDOS's cached directory
   sector.  8-bit block layouts only (a 720K disc is refused), A:/B: only
 - `src/tools/crc.asm` — `CRC.COM`, per-file CRC-32. The standard reflected

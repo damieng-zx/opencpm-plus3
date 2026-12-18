@@ -240,12 +240,15 @@ to swap discs.
 
 ### UNDELETE
 
-`UNDELETE` lists the deleted files that can still be recovered
-(`UNDELETE B:` or `UNDELETE *.TXT` to narrow the list).
-`UNDELETE LETTER.TXT R` brings one back, and `R U=n` restores it into user
-area *n*. A file is only restored if nothing written since has reused its
-space, so what comes back is intact. Works on A: and B: with the standard
-+3 formats (not 720K discs).
+`UNDELETE` lists deleted directory entries. Use `UNDELETE B:` or
+`UNDELETE *.TXT` to narrow the list. `UNDELETE LETTER.TXT R` restores
+the file into user area 0. If that area already contains `LETTER.TXT`,
+UNDELETE refuses the restore. Use `UNDELETE LETTER.TXT R U=3` to recover
+the old copy separately if the name is free in user area 3.
+
+UNDELETE also refuses recovery if a live file uses any of the deleted
+file's blocks. Check the recovered contents before relying on them.
+UNDELETE works on A: and B: with standard +3 formats (not 720K discs).
 
 ### CRC
 

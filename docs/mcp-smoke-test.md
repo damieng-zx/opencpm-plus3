@@ -217,7 +217,14 @@ record tail, then restore 51 columns.
 `UNDELETE.COM` is checked last, because it boots a 180K scratch image.  On
 the 720K test image it must refuse the layout (`16-bit block numbers`,
 `only the 8-bit`), since it will not half-support a directory it cannot
-safely scan for block conflicts.  On the 180K scratch image `DUMP.COM` is
+safely scan for block conflicts. On the 180K scratch image, three copies of
+`DUP.TXT` occupy separate blocks. After deleting the first copy in user 3,
+restores into user 0 (default) and user 7 (read-only copy) must both report
+`file already exists` and leave all four directory sectors unchanged.
+`UNDELETE DUP.TXT R U=3` must recover the deleted copy. `TYPE DUP.TXT`
+must then show `old` in user 3 and `current` in user 0.
+
+On the same scratch image `DUMP.COM` is
 erased, then `UNDELETE` must list it (`A: DUMP.COM`, `extent 0`, a record
 count); `UNDELETE *.COM R` must refuse a wildcard and `UNDELETE NOSUCH.COM R`
 must report no match.  `UNDELETE DUMP.COM R` plus `Y` must report

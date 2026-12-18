@@ -3360,7 +3360,7 @@ class Smoke:
             raise SmokeError("FDC retry/error lines:\n" + "\n".join(bad[:20]))
 
     def run_undelete(self) -> None:
-        """UNDELETE: list a deleted file, restore it, refuse a reused block.
+        """UNDELETE: list and restore a deleted file, protect live names.
 
         The restore is the F19 counterpart: CP/M marks an entry deleted by
         writing E5h over its first byte and leaves the name, extents and
@@ -3385,13 +3385,61 @@ class Smoke:
         self.expect("UNDELETE refuses the 16-bit block layout",
                     "16-bit block numbers", "only the 8-bit")
 
-        # Put DUMP.COM back via a 180K scratch image for the real check.
+        # Allocate all three versions before deleting the first. The old
+        # entry precedes the live ones and all three use distinct blocks.
+        tools = str(ROOT / "tools")
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        import mkdsk  # noqa: E402
+
         scratch = ROOT / "build" / "undelete-test.dsk"
-        shutil.copyfile(ROOT / "build" / "cpm3.dsk", scratch)
+        img = mkdsk.DSKImage().load(ROOT / "build" / "cpm3.dsk")
+        img.delete_cpm_file("DUP.TXT")
+        for user, data in ((3, b"old"), (0, b"current"), (7, b"other")):
+            slot = img._find_free_dir_entry()
+            if not img.add_cpm_file("DUP.TXT", data + b"\r\n", user=user):
+                raise SmokeError("cannot stage DUP.TXT for UNDELETE")
+            if user == 7:
+                entry = bytearray(img._read_dir_entry(slot))
+                entry[9] |= 0x80  # R/O is an attribute, not part of the name.
+                img._write_dir_entry(slot, entry)
+        img.save(scratch)
+
+        def directory():
+            return [self.mcp.call("sector_read", {
+                "drive": 0, "track": 1, "side": 0, "sector": sector,
+                "length": 512}) for sector in range(1, 5)]
+
         old_dsk = self.dsk
         self.dsk = scratch
         try:
             self.boot()
+            self.command("USER 3")
+            self.command("ERA DUP.TXT")
+            self.command("USER 0")
+            before = directory()
+            for option in ("", " U=7"):
+                self.command("UNDELETE DUP.TXT R" + option, 700)
+                self.expect("UNDELETE protects live names", "file already exists",
+                            screen=self.last_output_line())
+                if directory() != before:
+                    raise SmokeError("UNDELETE changed the directory on refusal")
+            self.command("TYPE DUP.TXT")
+            if self.last_output_line() != "current":
+                raise SmokeError("UNDELETE hid the live DUP.TXT:\n" + self.text())
+
+            self.command("UNDELETE DUP.TXT R U=3", 700)
+            self.expect("UNDELETE free destination", "Restore DUP.TXT to user 3")
+            self.command("Y", 900)
+            self.expect("UNDELETE restores separately", "Restored DUP.TXT to user 3")
+            self.command("USER 3")
+            self.command("TYPE DUP.TXT")
+            self.expect("UNDELETE recovered contents", "3A>TYPE DUP.TXT\nold")
+            self.command("USER 0")
+            self.command("TYPE DUP.TXT")
+            if self.last_output_line() != "current":
+                raise SmokeError("UNDELETE changed user 0's DUP.TXT:\n" + self.text())
+
             self.command("DIR DUMP.COM", 500)
             self.expect("180K: DUMP.COM is there", "A: DUMP     COM")
             self.command("ERA DUMP.COM", 600)
