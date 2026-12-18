@@ -168,9 +168,13 @@ menu:
 
 EXTEND+C in the find and replace prompts switches between matching case
 (`[Aa]`) and ignoring it (`[aa]`). EDIT asks before throwing away unsaved
-changes, and saving is safe: the new text is written in full before it
-replaces the old file, so a full disc never costs you the original. Files can
-be up to about 48K.
+changes. It writes the new text in full before replacing the old file, so a
+full disc leaves the original intact.
+
+EDIT holds up to 48 KiB (49,152 bytes) of text plus an optional final Ctrl-Z.
+If you see `File too large`, press a key to dismiss it. Open keeps your
+current document. If you started EDIT with that filename, you get an empty,
+unnamed page and Save asks for a filename.
 
 ### DIR
 

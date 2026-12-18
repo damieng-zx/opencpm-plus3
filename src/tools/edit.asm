@@ -24,6 +24,8 @@ F_MAKE      equ 22
 F_RENAME    equ 23
 F_CURDSK    equ 25
 F_SETDMA    equ 26
+F_RREAD     equ 33
+F_SIZE      equ 35
 F_SCB       equ 49
 
 ESC         equ 0x1B
@@ -34,6 +36,7 @@ EOF_Z       equ 0x1A
 
 BUF_START   equ 0x3000
 BUF_END     equ 0xF000
+BUF_RECORDS equ (BUF_END - BUF_START) / 128
 ISR_TICK    equ 0xF774          ; common-memory 50 Hz frame counter
 
 TEXT_ROWS   equ 23
@@ -74,27 +77,17 @@ start:
 
     ; Take the CCP's default FCB if it holds a name.
     ld hl, 0x005C
-    ld de, file_fcb
-    ld bc, 36
-    ldir
-    ld a, (file_fcb + 1)
-    cp ' '
-    jr z, .noname
-    or a
-    jr z, .noname
-    ld a, 1
-    ld (have_name), a
-    call build_file_disp
-    ld hl, file_fcb
     ld de, work_fcb
     ld bc, 36
     ldir
+    ld a, (work_fcb + 1)
+    cp ' '
+    jr z, .ready
+    or a
+    jr z, .ready
     ld a, 1
     ld (allow_new), a
     call open_work_fcb
-    jr .ready
-.noname:
-    call clear_buffer
 .ready:
     call draw_all
     jp main_loop
@@ -2930,13 +2923,67 @@ build_file_disp:
 ; ==========================================================================
 ; File I/O
 ; ==========================================================================
+; check_file_size - check capacity before discarding the current document.
+;   In:       work_fcb open, DMA set to iobuf
+;   Out:      carry clear if it fits, else carry set and DE = error message
+;   Clobbers: AF, BC, DE, HL
+check_file_size:
+    ld de, work_fcb
+    ld c, F_SIZE
+    call BDOS
+    or a
+    jr nz, .error
+    ld a, (work_fcb + 35)
+    or a
+    jr nz, .large
+    ld hl, (work_fcb + 33)
+    ld de, BUF_RECORDS + 1
+    call cmp16
+    jr c, .fits
+    jr nz, .large
+    ; A full buffer saved with ^Z has a separate terminator record.
+    ; F33 changes the sequential position, so probe on a copy.
+    ld hl, work_fcb
+    ld de, check_fcb
+    ld bc, 36
+    ldir
+    ld hl, BUF_RECORDS
+    ld (check_fcb + 33), hl
+    ld de, check_fcb
+    ld c, F_RREAD
+    call BDOS
+    or a
+    jr nz, .error
+    ld a, (iobuf)
+    cp EOF_Z
+    jr nz, .large
+.fits:
+    or a
+    ret
+.large:
+    ld de, msg_large
+    scf
+    ret
+.error:
+    ld de, msg_readerr
+    scf
+    ret
+
 ; open_work_fcb - open and read work_fcb.  allow_new permits a missing file.
+;   In:       work_fcb, allow_new
+;   Out:      carry set on success
+;   Clobbers: AF, BC, DE, HL
 open_work_fcb:
     ld de, work_fcb
     ld c, F_OPEN
     call BDOS
     cp 0xFF
-    jr z, .nofile
+    jp z, .nofile
+    ld de, iobuf
+    ld c, F_SETDMA
+    call BDOS
+    call check_file_size
+    jr c, .reject
     ; commit the name
     ld hl, work_fcb
     ld de, file_fcb
@@ -2946,15 +2993,14 @@ open_work_fcb:
     ld (have_name), a
     call build_file_disp
     call reset_buffer_only
-    ld de, iobuf
-    ld c, F_SETDMA
-    call BDOS
 .read_loop:
     ld de, work_fcb
     ld c, F_READ
     call BDOS
+    cp 1
+    jr z, .read_done
     or a
-    jr nz, .read_done
+    jr nz, .read_error
     ld hl, iobuf
     ld b, 128
 .copy:
@@ -2981,10 +3027,22 @@ open_work_fcb:
     scf
     ret
 .full:
+    ld de, msg_large
+    jr .discard
+.read_error:
+    ld de, msg_readerr
+.discard:
+    ; Loading has started. Never leave a partial buffer bound to a file.
+    push de
+    call clear_buffer
+    call draw_all
+    pop de
+.reject:
+    push de
     ld de, work_fcb
     ld c, F_CLOSE
     call BDOS
-    ld de, msg_full
+    pop de
     call show_error
     or a
     ret
@@ -4094,6 +4152,8 @@ msg_replaceq: db 'Replace? (Y/N/A/Q)', 0
 msg_saved:   db 'Saved.', 0
 msg_nofile:  db 'No file', 0
 msg_full:    db 'Buffer full', 0
+msg_large:   db 'File too large', 0
+msg_readerr: db 'Read error', 0
 msg_writeerr: db 'Write error', 0
 msg_renameerr: db 'Rename error', 0
 msg_notfound: db 'Not found', 0

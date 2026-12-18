@@ -1217,7 +1217,7 @@ class Smoke:
                 pass
 
     def run_editor(self) -> None:
-        """EDIT.COM: normal save and failed-save safety.
+        """EDIT.COM: normal save, failed-save safety and oversized files.
 
         The editor writes a temporary file and renames it over the target
         only after every record is written.  A normal save must show the new
@@ -1249,6 +1249,7 @@ class Smoke:
 
         scratch = ROOT / "build" / "editor-test.dsk"
         full = ROOT / "build" / "editor-full-test.dsk"
+        large = ROOT / "build" / "editor-size-test.dsk"
         make_image(scratch, False)
         make_image(full, True)
 
@@ -1311,9 +1312,48 @@ class Smoke:
             if "$$$$$$$" in self.text():
                 raise SmokeError(
                     "EDIT.COM left a temporary file after a failed save")
+
+            self.log("EDIT.COM 48 KiB buffer limit")
+            img = mkdsk.DSKImage().load(ROOT / "build" / "cpm3-dist720.dsk")
+            limit = b"At the limit!!\r\n" * 3072  # 48 KiB
+            for name, data in (
+                    ("BIG.TXT", b"0123456789abcdefg\r\n" * 2700),  # 51,300 bytes
+                    ("EXACT.TXT", limit),
+                    ("MAX.TXT", limit + b"\x1a"),
+                    ("OVER.TXT", limit + b"x")):
+                img.delete_cpm_file(name)
+                if not img.add_cpm_file(name, data):
+                    raise SmokeError(f"cannot stage {name} for EDIT.COM")
+            crc = zlib.crc32(img.read_cpm_file("BIG.TXT"))
+            img.save(large)
+            self.dsk = large
+            self.boot()
+            self.command("edit big.txt", 900)
+            self.expect("EDIT.COM rejects oversized file", "File too large")
+            self.key("x", 300)
+            self.expect("EDIT.COM has no save target", "[No Name]")
+            self.key("shift+sym+s", 300)
+            self.expect("EDIT.COM save needs a name", "Save as:")
+            self.key("shift+space", 300)  # Cancel Save as.
+
+            # A separate ^Z record fits. A single extra text byte does not.
+            for name in ("EXACT.TXT", "MAX.TXT"):
+                self.key("shift+sym+o", 200)
+                self.command(name.lower(), 2000)
+                self.expect("EDIT.COM opens full buffer", f"A:{name}", "the limit!!")
+            self.key("shift+sym+o", 200)
+            self.command("over.txt", 900)
+            self.expect("EDIT.COM rejects one extra byte", "File too large")
+            self.key("x", 300)
+            self.expect("EDIT.COM keeps previous document", "A:MAX.TXT", "the limit!!")
+            self.key("shift+sym+q", 800)
+            self.wait_for(["A>"], frames=300)
+            # Read the mounted disk: emulator writes are private to zx84.
+            self.command("crc big.txt", 2300)
+            self.expect("EDIT.COM original intact", f"BIG.TXT {crc:08X}")
         finally:
             self.dsk = old_dsk
-            for path in (scratch, full):
+            for path in (scratch, full, large):
                 try:
                     path.unlink()
                 except OSError:

@@ -92,6 +92,14 @@ it back) followed by a `<` line and then `STAT`: the program must print
 `GOT: HELLO FROM PROFILE`, and `STAT` must still run afterwards, which covers
 program input from a submit file and the return to the CCP.
 
+`EDIT.COM` saves a change on a scratch disc and preserves the original when
+the disc is full. On a 720K scratch disc, opening a 51,300-byte `BIG.TXT`
+at startup must report `File too large` and leave an unnamed page. Save
+must prompt for a name. The runner cancels the prompt and checks the
+original file's CRC on the mounted disc. Open accepts 48 KiB of text with
+or without a separate Ctrl-Z record. One more text byte must trigger the
+warning and leave the previous document open.
+
 `INPTEST EDIT` checks the F10 line editor directly: `ABC` + BACKSPACE + `D`
 must echo and return `GOT1: ABD`, a five-character buffer fed `ABCDEFGH`
 must stop at `GOT2: ABCDE`, and a second run must return to the `A>` prompt

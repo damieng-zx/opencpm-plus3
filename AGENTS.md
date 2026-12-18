@@ -332,7 +332,9 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   framed help panel.  Raw key tokens come from XBIOS `KM_KT_GET`
   (0x00DA), so EXTEND+letter and the physical cursor keys
   (Caps+5/6/7/8) stay distinct.  Text lives in a gap buffer at
-  `3000-F000`; a final `^Z` is preserved on save.
+  `3000-F000`.  F35 checks the 48 KiB limit before replacing the current
+  document. F33 checks for a separate final `^Z` record at the limit.
+  A final `^Z` is preserved on save.
 - `src/tools/screen.asm` — `SCREEN.COM`, the screen-width utility (BIOS fn 32)
 - `src/tools/set24x80.asm` — `SET24X80.COM`, enter/leave the virtual 80x24 screen
 - `src/util/date.zpa` — `DATE.COM`, CP/M 3.1 date and time utility
