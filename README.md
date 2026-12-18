@@ -94,6 +94,13 @@ These commands are built in:
 | `HELP` | list the built-ins |
 | `A:` `B:` `C:` | change drive |
 
+If the destination exists, `REN DST.TXT=SRC.TXT` asks `delete (Y/N)?`.
+Answering `N` keeps both files. After `Y`, REN refuses the replacement if
+either file is read-only. Otherwise it saves the destination under a free
+name from `RENBAK00.TMP` through `RENBAK09.TMP` until the rename succeeds.
+If all ten names are taken, both files stay in place. If REN prints
+`Check backup`, inspect the named file before deleting it.
+
 Anything else runs the program of that name, so `EDIT LETTER.TXT` runs
 `EDIT.COM`. `DIR` and `ERA` take an option list too (`DIR [FULL]`,
 `ERA *.BAK [CONFIRM]`), and several commands can go on one line separated by

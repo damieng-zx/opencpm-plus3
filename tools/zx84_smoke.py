@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import zlib
@@ -2617,6 +2618,61 @@ class Smoke:
         self.command("DIR CPM3.SYS", 500)
         self.expect("ERA wildcard kept the others", "CPM3     SYS")
 
+    def run_ren_replace(self) -> None:
+        """Confirm replacement with either file read-only, then both writable."""
+        tools = str(ROOT / "tools")
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        import mkdsk  # noqa: E402
+
+        def directory():
+            # The 720K test image has 128 entries on the first reserved
+            # track's reverse side.
+            return [self.mcp.call("sector_read", {
+                "drive": 0, "track": 0, "side": 1, "sector": i, "length": 512,
+            }) for i in range(1, 9)]
+
+        def replace():
+            self.command("REN DST.TXT=SRC.TXT", 700)
+            self.expect("REN confirmation", "delete (Y/N)?", screen=self.last_output_line())
+            self.key("y", 900)
+
+        def check_file(name, contents):
+            self.command(f"TYPE {name}", 500)
+            self.expect(f"REN {name}", contents, screen=self.last_output_line())
+
+        image = mkdsk.DSKImage().load(ROOT / "build" / "cpm3-test.dsk")
+        for name, contents in (("SRC.TXT", b"source\r\n"),
+                               ("DST.TXT", b"destination\r\n"),
+                               ("RENBAK00.TMP", b"sentinel\r\n")):
+            if not image.add_cpm_file(name, contents):
+                raise SmokeError(f"cannot stage {name} for REN")
+        with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
+            old_dsk = self.dsk
+            try:
+                self.dsk = Path(tmp) / "ren.dsk"
+                image.save(self.dsk)
+                self.boot()
+                for name in ("DST.TXT", "SRC.TXT"):
+                    self.command(f"STAT {name} $R/O", 800)
+                    before = directory()
+                    replace()
+                    self.expect(f"REN read-only {name}", "Bdos Err: R/O",
+                                screen=self.last_output_line())
+                    if directory() != before:
+                        raise SmokeError(f"REN changed directory with read-only {name}")
+                    check_file("SRC.TXT", "source")
+                    check_file("DST.TXT", "destination")
+                    self.command(f"STAT {name} $R/W", 800)
+
+                replace()
+                check_file("DST.TXT", "source")
+                check_file("SRC.TXT", "No File")
+                check_file("RENBAK00.TMP", "sentinel")
+                check_file("RENBAK01.TMP", "No File")
+            finally:
+                self.dsk = old_dsk
+
     def run_ren(self) -> None:
         """REN NEW=OLD: usage, missing old, a real rename and wildcards."""
         # No argument: the CCP asks for both names; Return leaves it be.
@@ -3556,6 +3612,7 @@ class Smoke:
         # Check before the scratch-image format test reboots the machine.
         self.check_bank6_sentinels()
         self.check_bank5_code("after the app tests")
+        self.run_ren_replace()
         self.run_profile()
         self.run_submit_input()
         self.run_editor()

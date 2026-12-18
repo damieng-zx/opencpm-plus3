@@ -3011,7 +3011,7 @@ bf_f22:
 
 ; F23: Rename File
 ;   In:  DE = FCB. Bytes 1-11 = old name, bytes 17-27 = new name.
-;   Out: HL = 0 (OK), 0xFF (not found)
+;   Out: HL = 0 (OK), 00FFh (missing, refused or I/O error), 08FFh (exists)
 ;   Clobbers: AF, BC, DE, HL
 ; @proc bf_f23
 ; @param %fcb:u16   de
@@ -3025,9 +3025,9 @@ bf_f23:
     pop bc
     ; Select drive from FCB (or cur_disk if FCB[0]=0). Don't touch cur_disk.
     call setup_select_fcb(de)
-    jr c, .ren_none            ; invalid drive → not found
+    jp c, .ren_none            ; invalid drive → not found
     call is_fcb_readonly
-    jr nz, .ren_none           ; read-only → not renamed
+    jp nz, .ren_none           ; read-only → not renamed
 
     ; The new name must not exist yet (extended error 8, as CP/M 3).
     ; Its EX slot (byte 28) is never copied, so '?' can stand in for it.
@@ -3039,6 +3039,11 @@ bf_f23:
     ex de, hl                  ; DE = FCB + 16: the new name as an FCB
     call find_name
     jr z, .ren_exists
+    ; Only a complete scan proves that the new name is free.
+    ld hl, (cached_drm)
+    xor a
+    sbc hl, bc
+    jr nc, .ren_none
 
     ; Rename every extent of the old name
     ld (ix + 12), '?'
@@ -3097,6 +3102,8 @@ bf_f23:
 
     pop bc
     pop de
+    or a
+    jr nz, .ren_none           ; a failed write must not authorise backup deletion
     inc b
     inc de
     jr .ren_scan
@@ -3114,6 +3121,12 @@ bf_f23:
     jp bdos_ret
 
 .ren_done:
+    ; read_dir_entry sets carry on both end of directory and read error.
+    ; A short scan cannot confirm that every extent was renamed.
+    ld hl, (cached_drm)
+    or a
+    sbc hl, de
+    jr nc, .ren_none
     ld a, b
     or a
     jr z, .ren_none
@@ -3374,13 +3387,14 @@ fcb_user:
 ; @proc find_name
 ; @param %fcb:u16 de
 ; @out   zero
-; @clobbers af,bc,de,hl,iy
+; @out   bc
+; @clobbers af,de,hl,iy
 ; @end
 ; find_name — Is there a directory entry matching the FCB at DE?
 ;   In:  DE = FCB in common or bank-4 memory (match_fcb rules: '?' matches
 ;        anything, so EX = '?' finds any extent of the name)
-;   Out: Z = found, NZ = none
-;   Clobbers: AF, BC, DE, HL
+;   Out: Z = found, NZ = none. BC = matching index or first unread index.
+;   Clobbers: AF, DE, HL, IY
 find_name:
     ld bc, 0                   ; BC = entry index
 .loop:

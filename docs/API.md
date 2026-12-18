@@ -393,10 +393,12 @@ BDOS function 124 (private, used by the CCP only):
 
 #### F23 - Rename File
 - **In**: DE=FCB address
-- **Out**: A=0 (renamed); A=0xFF and H=0 (not found); A=0xFF and H=8 (the
-  new name already exists)
+- **Out**: A=0 (renamed), A=0xFF and H=0 (not found, refused or directory
+  I/O error), A=0xFF and H=8 (the new name already exists)
 - **Note**: Bytes 1-11 = old name, bytes 17-27 = new name. Supports '?' in old.
-  The entries keep their attribute bits.
+  The entries keep their attribute bits. F23 checks that the new name
+  is free before writing. A directory error during the rename can leave
+  some extents under the new name.
   A read-only file (bit 7 of the filetype byte) is refused the same way as
   F19: A=0xFF in error mode, otherwise `Bdos Err: R/O` and a warm boot.
 

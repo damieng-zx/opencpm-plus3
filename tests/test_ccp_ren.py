@@ -72,10 +72,14 @@ class Handler(unittest.TestCase):
         self.assertIn("cp '?'", body)                  # '?' filled from old
         self.assertIn("ld a, (ix + 0)", body)
 
-    def test_existing_target_asks_before_deleting(self):
+    def test_existing_target_is_saved_until_the_rename_succeeds(self):
         body = self.body()
         self.assertIn("ld de, msg_not_renamed", body)
-        self.assertIn("ld c, 19", body)                # F19 deletes it on Y
+        checks = body[body.index("call ask_yes"):body.index(".ren_stage:")]
+        for fcb in ("ren_fcb", "ren_chk"):
+            self.assertIn(f"ld de, {fcb}\n    call ren_check_rw", checks)
+        self.assertLess(body.index(".ren_staged:"), body.index("ld c, 19"))
+        self.assertIn("jr z, .ren_finish\n    ld c, 23", body)  # rollback
         self.assertIn(".ren_restart:", body)           # searches start afresh
         text = source("src/ccp/miniccp.zpa")
         self.assertIn('db "Not renamed "', text)

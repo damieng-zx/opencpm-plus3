@@ -27,6 +27,7 @@ CCP_FCB_ADDR equ 0xFB21        ; common-memory FCB for the COM loader stub
 CCP_RUN_PROG equ 0xFCA4        ; common-memory ccp_run_prog (COM header check)
 CCP_CHAIN_ADDR equ 0xF607      ; SCB[0x07]: BDOS F47 chain pending
 CCP_RC_ADDR    equ 0xF608      ; SCB[0x08]: program return code (F108)
+CCP_ERR_ADDR   equ 0xF64B      ; SCB[0x4B]: F45 error mode
 CCP_COLD_ADDR  equ 0xF60A      ; SCB[0x0A]: 1 = cold start, PROFILE.SUB due
 CCP_SUB_ADDR   equ 0xF60B      ; SCB[0x0B]: drive (1-16) of the running $$$.SUB, 0 = none
 CCP_SUBU_ADDR  equ 0xF60C      ; SCB[0x0C]: the user number it is in
@@ -875,7 +876,7 @@ parse_cmd:
     inc hl
     inc de
     djnz .ren_same
-    jr .ren_left
+    jp .ren_left
 .ren_differs:
 
     ; Does the new name already exist?
@@ -887,7 +888,7 @@ parse_cmd:
     ld c, 17                   ; F17: Search First for the new name
     call BDOS
     inc a
-    jr z, .ren_do              ; nothing there
+    jp z, .ren_do              ; nothing there
     ld de, msg_not_renamed
     call pstr
     ld hl, ren_fcb + 17
@@ -895,16 +896,102 @@ parse_cmd:
     ld de, msg_exists
     call pstr
     call ask_yes
-    jr nz, .ren_left           ; keep the old file, leave this one alone
+    jp nz, .ren_left           ; keep the old file, leave this one alone
+
+    ; Check every extent before changing either name. A read-only source
+    ; must not cost the user the destination they agreed to replace.
+    ld de, ren_fcb
+    call ren_check_rw
+    jp nz, .ren_left
     ld de, ren_chk
-    ld c, 19                   ; F19: Delete the existing file
+    call ren_check_rw
+    jp nz, .ren_left
+
+    ; Keep the destination under a temporary name until F23 succeeds.
+    ; F23 refuses existing names (H=8), including the source itself.
+    ld hl, ren_temp
+    ld de, ren_chk + 17
+    ld bc, 11
+    ldir
+.ren_stage:
+    ld de, ren_chk
+    ld c, 23
     call BDOS
+    or a
+    jr z, .ren_staged
+    ld a, h
+    cp 8
+    jr z, .ren_collision
+    ld hl, ren_chk + 17        ; a disk error may have moved some extents
+    jr .ren_report_backup
+.ren_collision:
+    ld hl, ren_chk + 24        ; last digit of RENBAK00.TMP
+    inc (hl)
+    ld a, (hl)
+    cp '9' + 1
+    jr c, .ren_stage
+    jr .ren_failed
+
+.ren_staged:
+    ; Reverse ren_chk for rollback (backup -> destination). F19 also
+    ; takes its name from the first half, so it can only delete the backup.
+    ld hl, ren_chk + 17
+    ld de, ren_chk + 1
+    ld bc, 11
+    ldir
+    ld hl, ren_fcb + 17
+    ld de, ren_chk + 17
+    ld bc, 11
+    ldir
+    ; Return errors to the CCP while the backup needs attention.
+    ld a, (CCP_ERR_ADDR)
+    push af
+    ld e, 0xFE
+    ld c, 45
+    call BDOS
+    ld de, ren_fcb
+    ld c, 23                   ; source -> destination
+    call BDOS
+    or a
+    ld c, 19                   ; success: remove the backup
+    jr z, .ren_finish
+    ld c, 23                   ; failure: restore the old destination
+.ren_finish:
+    ld de, ren_chk
+    call BDOS
+    ld b, a                    ; B = result, C = delete or rollback
+    pop af
+    ld e, a
+    push bc
+    ld c, 45
+    call BDOS
+    pop bc
+    ld a, b
+    or a
+    jr nz, .ren_backup_error
+    ld a, c
+    cp 19
+    jr z, .ren_success
+.ren_failed:
+    ld de, msg_ren_failed
+    call pstr
+    jr .ren_left
+.ren_backup_error:
+    ld hl, ren_chk + 1
+.ren_report_backup:
+    push hl
+    ld de, msg_ren_backup
+    call pstr
+    pop hl
+    call print_name11
+    jp print_crlf              ; stop a wildcard pass with a backup pending
 .ren_do:
     ld de, ren_fcb
     ld c, 23                   ; F23: Rename this one file
     call BDOS
     inc a
     jr z, .ren_left            ; refused (read-only): leave it alone
+.ren_success:
     ld a, 1
     ld (ren_any), a
     jp .ren_restart
@@ -1616,6 +1703,41 @@ print_name11:
     djnz .part
     ret
 
+; ren_check_rw — check all extents of one exact name before replacement.
+;   In: DE = FCB, byte 12 available for the extent wildcard
+;   Out: Z if present and writable, NZ after reporting a refusal
+; @proc ren_check_rw
+; @param %fcb:u16 de
+; @out zero
+; @clobbers af,bc,de,hl
+; @end
+ren_check_rw:
+    ld hl, 12
+    add hl, de
+    ld (hl), '?'
+    ld c, 17
+    call BDOS
+    cp 0xFF
+    ld de, msg_no_file
+    jr z, .refuse
+.extent:
+    call dir_entry
+    ld de, 9
+    add hl, de
+    bit 7, (hl)
+    ld de, msg_ren_ro
+    jr nz, .refuse
+    ld c, 18
+    call BDOS
+    cp 0xFF
+    jr nz, .extent
+    ret
+.refuse:
+    call pstr
+    xor a
+    inc a
+    ret
+
 ; ren_new_name — parse the new name of a RENAME into ren_newname / ren_drive
 ;   In:  HL = the text
 ;   Out: CF set if the name is not valid
@@ -2133,6 +2255,14 @@ msg_not_renamed:
 
 msg_exists:
     db " file already exists", 0x0D, 0x0A, "delete (Y/N)?", '$'
+ren_temp:
+    db "RENBAK00TMP"
+msg_ren_ro:
+    db "Bdos Err: R/O", 0x0D, 0x0A, '$'
+msg_ren_failed:
+    db "Rename failed", 0x0D, 0x0A, '$'
+msg_ren_backup:
+    db "Check backup ", '$'
 
 msg_enter_user:
     db "Enter User# : ", '$'
@@ -2445,7 +2575,7 @@ cmd_buf:
 CMD_BUF_TEXT   equ cmd_buf + 2           ; 127 bytes of text
 type_fcb       equ CMD_BUF_TEXT + 127    ; FCB of the file a command names
 ren_fcb        equ type_fcb + 36         ; F23 FCB (old name 1..11, new 17..27)
-ren_chk        equ ren_fcb + 36          ; F17 FCB for "does the new name exist"
+ren_chk        equ ren_fcb + 36          ; destination search and backup FCB
 ccp_prl_header equ ren_chk + 36          ; first 128 bytes of a PRL file's
                                          ; header (spots the 0xC9 prefix)
 sub_fcb        equ ccp_prl_header + 128  ; working FCB for $$$.SUB

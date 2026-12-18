@@ -312,6 +312,9 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   `bf_f15`-`bf_f18`, `close_dir_update`); they live in bank 4 to leave the
   common stub room; see `docs/boot.md`
 - `src/ccp/miniccp.zpa` — CCP with the CP/M 3 built-ins DIR, DIRSYS, ERASE, RENAME, TYPE and USER (and their short forms DIRS, ERA, REN, TYP, USE) plus HELP, `cmd1!cmd2` chaining (the rest of the line is kept by private BDOS F125) and `.COM` loading; built as `CCP.COM`.  Its work buffers are `equ` addresses above the image, so they do not count against the 4K staging window.  On a cold start it submits `PROFILE.SUB` from the default drive — the SCB byte at `0x0A` (`scb_coldboot`) marks a cold boot and the CCP clears it, so a warm boot does not run the profile again.  Lines of a submit file that begin with `<` are queued for the running program (BDOS F124, a private CCP helper) and served by `con_in`/`con_status` as console input
+  For a confirmed replacement, REN checks both files for read-only
+  extents and keeps the destination under a free `RENBAK0?.TMP` name
+  until F23 succeeds. On failure it attempts to restore the original name.
 - `src/tools/dir.asm` — `DIR.COM`, the option form of DIR that the CCP's
   built-in hands over (`FULL`, `SIZE`, `ATT`, `DIR`/`SYS`/`RO`/`RW`,
   `DRIVE=`, `USER=`, `EXCLUDE`, `NOSORT`, `LENGTH=`, `MESSAGE`, `NOPAGE`/`FF`,

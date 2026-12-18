@@ -160,7 +160,12 @@ for any wildcard and a real delete), `REN`
 wildcards, the mismatch message and the existing-target question), `USER`
 (the `Enter User# :` prompt, `USER 3`/`USE 10` and the `3A>` prompt, range and
 junk rejection, restore to 0),
-`DATE`, invalid `D:`, and the C: prompt. They also verify that `CCP.COM` is
+`DATE`, invalid `D:`, and the C: prompt. A scratch image checks that answering
+`Y` to REN preserves both files and every directory byte when either file is
+read-only. A successful replacement must preserve an existing `RENBAK00.TMP`
+and remove its own temporary backup.
+
+The checks also verify that `CCP.COM` is
 on the disk and staged byte-for-byte at `CCP_STAGE` (bank 6, B000h), and that
 `CPM3.SYS` does not embed the CCP image. `CPM3C.SYS` is staged at `SYS2_STAGE` (bank 5, 62C0h):
 the bank-5 screen code must match the file byte for byte both after boot
