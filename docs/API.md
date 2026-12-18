@@ -505,6 +505,9 @@ BDOS restores the requested unit even when its drive parameters are cached.
   (0x63) is the high byte of `scb_tpa`, the last byte: a get there returns
   just that byte (H=0) and a set word stores only its low byte, so word
   accesses cannot run into the visible BIOS table after the SCB.
+- The Open CP/M field `scb_datefmt` at offset 0x0D controls DATE's input
+  and display order. Values 0, 1 (default) and 2 select month/day/year,
+  day/month/year and year-month-day respectively.
 
 #### F50 — Direct BIOS Call
 - **In**: DE=PB (parameter block address)
@@ -544,6 +547,9 @@ BDOS restores the requested unit even when its drive parameters are cached.
 
 #### F104 — Set Date/Time
 - **In**: DE=address of 4-byte date/time: `[days_lo, days_hi, hour_BCD, min_BCD]`
+- The day count starts at zero on Sunday, 1 January 1978. F104 clears
+  seconds. DATE S uses F49 to set explicit seconds in `scb_sec` (offset
+  0x5C, binary) or to change just the day count in `scb_date` (0x58).
 
 #### F105 — Get Date/Time
 - **In**: DE=address of a 4-byte DAT

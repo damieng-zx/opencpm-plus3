@@ -160,7 +160,13 @@ for any wildcard and a real delete), `REN`
 wildcards, the mismatch message and the existing-target question), `USER`
 (the `Enter User# :` prompt, `USER 3`/`USE 10` and the `3A>` prompt, range and
 junk rejection, restore to 0),
-`DATE`, invalid `D:`, and the C: prompt. A scratch image checks that answering
+`DATE`, invalid `D:`, and the C: prompt. The DATE checks compare known day
+counts against the displayed calendar, including leap day, March 1, 2100
+and both limits of the 16-bit counter. `DATE S` must store the expected
+day and minute, accept optional seconds, preserve skipped fields and
+reject invalid dates and times without changing the clock settings.
+
+A scratch image checks that answering
 `Y` to REN preserves both files and every directory byte when either file is
 read-only. A successful replacement must preserve an existing `RENBAK00.TMP`
 and remove its own temporary backup.

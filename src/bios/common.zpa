@@ -59,7 +59,9 @@ scb_subdrv:
     db 0                           ; 0x0B: drive (1-16) of the $$$.SUB being run, 0 = none
 scb_subusr:
     db 0                           ; 0x0C: the user number it is in (both kept by the CCP)
-    ds 13                          ; 0x0D-0x19: reserved
+scb_datefmt:
+    db 1                           ; 0x0D: DATE order (0=US, 1=UK, 2=YMD)
+    ds 12                          ; 0x0E-0x19: reserved
 scb_conwidth:
     db 50                          ; 0x1A: console width - 1
     db 0                           ; 0x1B: reserved

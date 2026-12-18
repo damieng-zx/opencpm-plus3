@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 import zlib
+from datetime import date, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -2387,6 +2388,68 @@ class Smoke:
         if any("CHAINTEST RETURNED" in l for l in self.history[-6:]):
             raise SmokeError("F47 with an argument returned instead of chaining")
 
+    def run_date(self) -> None:
+        """Compare DATE with independent day counts and check DATE S writes."""
+        clock = label_address("scb_date")
+        saved = self.memory(3, clock, 5)
+        epoch = date(1978, 1, 1)
+
+        def fields(day, hour, minute):
+            return ((day - epoch).days.to_bytes(2, "little")
+                    + (hour * 60 + minute).to_bytes(2, "little"))
+
+        def set_clock(data):
+            self.mcp.call("write_memory", {"bank": 3, "address": f"{clock:04X}",
+                                           "hex_bytes": data.hex()})
+
+        def enter(day, time):
+            self.command("DATE S")
+            self.expect("DATE date prompt", "DD/MM/YY", screen=self.last_output_line())
+            if day:
+                self.command(day, 300)
+            else:
+                self.key("enter", 300)
+            if time is not None:
+                self.expect("DATE time prompt", "HH:MM", screen=self.last_output_line())
+                if time:
+                    self.command(time)
+                else:
+                    self.key("enter", 500)
+
+        def check_clock(day, hour, minute):
+            if self.memory(3, clock, 4) != fields(day, hour, minute):
+                raise SmokeError("DATE S stored the wrong day or minute:\n" + self.text())
+
+        try:
+            for day in (epoch, date(2024, 2, 29), date(2026, 3, 1),
+                        date(2026, 12, 18), date(2100, 3, 1), epoch + timedelta(days=65535)):
+                weekday = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[day.weekday()]
+                set_clock(fields(day, 12, 34) + bytes([15]))
+                self.command("DATE")
+                self.expect("DATE display", f"{weekday} {day:%d/%m/%Y} 12:34:",
+                            screen=self.last_output_line())
+
+            enter("18/12/26", "12:34")
+            check_clock(date(2026, 12, 18), 12, 34)
+            self.expect("DATE S minutes", "Fri 18/12/2026 12:34:", screen=self.last_output_line())
+            enter("29/02/24", "05:06:17")
+            check_clock(date(2024, 2, 29), 5, 6)
+            if not re.fullmatch(r"Thu 29/02/2024 05:06:1[78]", self.last_output_line()):
+                raise SmokeError("DATE S seconds mismatch:\n" + self.text())
+            enter("01/03/26", "")
+            check_clock(date(2026, 3, 1), 5, 6)
+            enter("", "10:11")
+            check_clock(date(2026, 3, 1), 10, 11)
+            for day, time in (("29/02/26", None), ("18/12/26", "12-34"),
+                              ("18/12/26", "24:00"), ("18/12/26", "12:60"),
+                              ("18/12/26", "12:34:60")):
+                set_clock(fields(epoch, 1, 2) + bytes([0]))
+                enter(day, time)
+                self.expect("DATE S rejected input", "Error", screen=self.last_output_line())
+                check_clock(epoch, 1, 2)
+        finally:
+            set_clock(saved)
+
     def run_ccp(self) -> None:
         self.command("DIR", 500)
         listing = self.text()
@@ -2417,10 +2480,7 @@ class Smoke:
             raise SmokeError("SCREEN 51 did not restore scr_cols=51")
         self.expect("SCREEN 51 prompt", "A>")
 
-        # DATE.COM is built from source, so it is present on every image.
-        self.command("DATE", 700)
-        if not re.search(r"\d\d/\d\d/\d\d\d\d", self.text()):
-            raise SmokeError("DATE did not print a date:\n" + self.text())
+        self.run_date()
 
         # SUBMIT.COM and SMOKE.SUB are built from source, so they are on
         # every image.  Check both the explicit command and the implicit

@@ -322,6 +322,7 @@ F600  scb_base            ┐
 F600  jp bdos_stub        │  bdos_vector (page zero 0006h)
 F603  ds 2                │  (rest of the 5 reserved SCB bytes)
 F605  scb_version (0x31)  │
+F60D  scb_datefmt (1)     │
 F61A  scb_conwidth        │  100-byte SCB
 F634  scb_tempdrv         │  (offsets are publicly documented;
 F63A  scb_common ←patch   │   programs read these directly)

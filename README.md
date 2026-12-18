@@ -266,7 +266,11 @@ can check a file survived a copy to or from the +3.
 ### And the rest
 
 - `DATE` shows the date and time, `DATE S` sets them and `DATE C` keeps the
-  display running.
+  display running until you press a key. At the default `DD/MM/YY` prompt,
+  enter `18/12/26` for 18 December 2026. Two-digit years cover 1978–2077.
+  Enter a 24-hour time such as `12:34` or `12:34:56`. Omitted seconds start
+  at zero. Press Return at either prompt to keep that part of the clock.
+  Invalid input leaves both settings unchanged.
 - `DUMP file` shows a file in hex and ASCII, sized to the screen width.
 - `SUBMIT file [args]` runs a `.SUB` file of commands, with `$1`..`$9`
   replaced by the arguments. A line starting with `<` is typed into the

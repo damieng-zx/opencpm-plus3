@@ -341,7 +341,9 @@ buffers) through common-memory helpers, which page the TPA in for the access:
 - `src/tools/screen.asm` — `SCREEN.COM`, the screen-width utility (BIOS fn 32)
 - `src/tools/set24x80.asm` — `SET24X80.COM`, enter/leave the virtual 80x24 screen
 - `src/util/date.zpa` — `DATE.COM`, CP/M 3.1 date and time utility
-  (Y2K-compliant, four-digit year)
+  with four-digit year display. `DATE S` accepts two-digit years (1978–2077)
+  and `HH:MM` or `HH:MM:SS`. Input and display use the same Gregorian
+  calendar routines and `scb_datefmt` field order (default day first).
 - `src/tools/dump.asm` — `DUMP.COM`, hex/ASCII file viewer; bytes-per-line
   adapts to the console width (6 at 32 columns up to 16 in 24x80)
 - `src/tools/setdef.asm` — `SETDEF.COM`, configure system defaults:
