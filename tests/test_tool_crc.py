@@ -72,8 +72,8 @@ class CrcSmokeAssertsAgainstZlib(unittest.TestCase):
         smoke = source("tools/zx84_smoke.py")
         self.assertIn("import zlib", smoke)
         self.assertIn("zlib.crc32(records)", smoke)
-        # ...and reads RC from the image rather than the source fixture.
-        self.assertIn("entry[15] or 128", smoke)
+        # The image reader supplies the records, including final padding.
+        self.assertIn('records = image.read_cpm_file("SMOKE.TXT", user=0)', smoke)
 
 
 class Crc32Arithmetic(unittest.TestCase):

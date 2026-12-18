@@ -3404,25 +3404,17 @@ class Smoke:
             raise SmokeError("CRC printed no line for SMOKE.TXT:\n" + self.text())
         got = line[-1].split()[1]
 
-        # The expected value must be computed over exactly the records CP/M
-        # holds, i.e. RC * 128 bytes of the file as it sits on the image - not
-        # the source fixture (which is shorter) and not the block-padded
-        # length (which is longer).
+        # CRC.COM hashes the records on disk, including final record padding.
         tools = str(ROOT / "tools")
         if tools not in sys.path:
             sys.path.insert(0, tools)
         import mkdsk  # noqa: E402
 
         image = mkdsk.DSKImage().load(self.dsk)
-        records = None
-        for i in range(image.dir_entries):
-            entry = image._read_dir_entry(i)
-            if entry[1:12] == b"SMOKE   TXT" and entry[0] != 0xE5:
-                rc = entry[15] or 128
-                records = image.read_cpm_file("SMOKE.TXT")[:rc * 128]
-                break
-        if records is None:
-            raise SmokeError("SMOKE.TXT is not on the image")
+        try:
+            records = image.read_cpm_file("SMOKE.TXT", user=0)
+        except KeyError as exc:
+            raise SmokeError("SMOKE.TXT is not on the image") from exc
         want = f"{zlib.crc32(records) & 0xFFFFFFFF:08X}"
         if got != want:
             raise SmokeError(f"CRC SMOKE.TXT gave {got}, zlib says {want}")

@@ -15,6 +15,7 @@ Usage:
            [--system sys.bin] [--add FILE ...]
     python mkdsk.py add image.dsk FILE ...
     python mkdsk.py info image.dsk
+    python mkdsk.py extract image.dsk [FILE ...] [--user N] [-o DIR]
 """
 
 import struct
@@ -398,21 +399,16 @@ class DSKImage:
                 self._write_record(block_num * records_per_block + r,
                                    data[off:off + 128])
 
-        # Create directory extent entries.
-        block_idx = 0
-        extent_num = 0
+        # Even an empty file has extent zero, with RC=0 and no blocks.
         per_extent = self.blocks_per_extent
-
-        while block_idx < len(allocated):
+        starts = range(0, max(1, len(allocated)), per_extent)
+        for extent_num, block_idx in enumerate(starts):
             dir_idx = self._find_free_dir_entry()
             if dir_idx is None:
                 raise ValueError("Directory full")
 
             extent_blocks = allocated[block_idx:block_idx + per_extent]
-            extent_start = block_idx * self.block_size
-            extent_end = min(len(data), extent_start + len(extent_blocks) *
-                             self.block_size)
-            records = (extent_end - extent_start + 127) // 128
+            records = len(data) // 128 - block_idx * records_per_block
 
             entry = bytearray(DIR_ENTRY_SIZE)
             entry[0] = user
@@ -425,8 +421,6 @@ class DSKImage:
             self._set_entry_blocks(entry, extent_blocks)
 
             self._write_dir_entry(dir_idx, entry)
-            block_idx += per_extent
-            extent_num += 1
         return True
 
     # --- Reading files back out -----------------------------------------
@@ -436,7 +430,7 @@ class DSKImage:
         found = {}
         for i in range(self.dir_entries):
             entry = self._read_dir_entry(i)
-            if entry[0] == 0xE5:
+            if entry[0] > 15:  # Deleted entries and CP/M 3 metadata
                 continue
             user = entry[0]
             name = bytes(b & 0x7F for b in entry[1:9]).decode(
@@ -444,10 +438,7 @@ class DSKImage:
             ext = bytes(b & 0x7F for b in entry[9:12]).decode(
                 'ascii', 'replace').rstrip()
             key = (user, f"{name}.{ext}" if ext else name)
-            records = found.get(key, 0)
-            blocks = len(self._entry_blocks(entry))
-            records += blocks * (self.block_size // 128)
-            found[key] = records
+            found[key] = found.get(key, 0) + entry[15]  # RC (both formats use EXM=0)
         return [(label, records * 128, user)
                 for (user, label), records in sorted(found.items(),
                                                      key=lambda kv: kv[0][1])]
@@ -455,31 +446,42 @@ class DSKImage:
     def read_cpm_file(self, filename, user=None):
         """Reassemble a CP/M file from its directory extents.
 
-        CP/M records no byte length, so the result is always a whole number of
-        128-byte records; callers that need the exact length know it from the
-        source archive.
+        Return whole 128-byte records, including any final record padding.
+        If the name occurs in several user areas, the caller must select one.
         """
         want = filename.upper().strip()
         name, ext = self._parse_cpm_filename(want)
         wanted = name + ext
-        data = bytearray()
-        matched = False
-        records_per_block = self.block_size // 128
+        extents = []
         for i in range(self.dir_entries):
             entry = self._read_dir_entry(i)
-            if entry[0] == 0xE5:
+            if entry[0] > 15:  # Deleted entries and CP/M 3 metadata
                 continue
             if user is not None and entry[0] != user:
                 continue
             if bytes(b & 0x7F for b in entry[1:12]) != wanted:
                 continue
-            matched = True
-            for block_num in self._entry_blocks(entry):
-                base = block_num * records_per_block
-                for r in range(records_per_block):
-                    data.extend(self._read_record(base + r))
-        if not matched:
+            if extents and entry[0] != extents[0][0]:
+                raise ValueError(f"{filename} exists in multiple user areas. "
+                                 "Specify a user number with --user.")
+            extents.append(entry)
+        if not extents:
             raise KeyError(f"{filename} is not in the directory")
+
+        # S2 holds the high six bits of the extent number, EX the low five.
+        extents.sort(key=lambda e: (e[14] & 0x3F, e[12] & 0x1F))
+        data = bytearray()
+        records_per_block = self.block_size // 128
+        for entry in extents:
+            remaining = entry[15]
+            for block_num in self._entry_blocks(entry):
+                if not remaining:
+                    break
+                base = block_num * records_per_block
+                count = min(remaining, records_per_block)
+                for r in range(count):
+                    data.extend(self._read_record(base + r))
+                remaining -= count
         return bytes(data)
 
     # --- DSK container --------------------------------------------------
@@ -603,15 +605,16 @@ def cmd_add(args):
 def cmd_extract(args):
     """List or extract CP/M files from a DSK image."""
     dsk = DSKImage().load(args.image)
-    listing = dsk.list_files()
     if not args.names:
-        for label, size, user in listing:
+        for label, size, user in dsk.list_files():
+            if args.user is not None and user != args.user:
+                continue
             print(f"  {label:<14} {size:>7} bytes  user {user}")
         return
     out_dir = args.output or "."
     os.makedirs(out_dir, exist_ok=True)
     for name in args.names:
-        data = dsk.read_cpm_file(name)
+        data = dsk.read_cpm_file(name, user=args.user)
         dest = os.path.join(out_dir, os.path.basename(name).upper())
         with open(dest, 'wb') as f:
             f.write(data)
@@ -648,6 +651,8 @@ def main():
     ep.add_argument('names', nargs='*', metavar='FILE',
                     help='CP/M files to extract (omit to list)')
     ep.add_argument('--output', '-o', help='Output directory')
+    ep.add_argument('--user', type=int, choices=range(16), metavar='N',
+                    help='CP/M user area (0-15) to list or extract')
 
     args = parser.parse_args()
 
@@ -658,7 +663,10 @@ def main():
     elif args.command == 'info':
         DSKImage().load(args.input).info()
     elif args.command == 'extract':
-        cmd_extract(args)
+        try:
+            cmd_extract(args)
+        except (KeyError, ValueError) as exc:
+            ep.error(str(exc))
     else:
         parser.print_help()
         sys.exit(1)
