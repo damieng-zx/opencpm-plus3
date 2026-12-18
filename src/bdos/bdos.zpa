@@ -2682,16 +2682,8 @@ bf_f21_core:
     ; this operation.
     call select_fcb_drive
     jp c, .wseq_error
-    call is_fcb_readonly
-    jp nz, .wseq_ro
-    ; A file opened from a read-only directory entry carries the R/O
-    ; attribute in its filetype byte (bit 7).  Refuse the write like CP/M.
-    bit 7, (ix + 9)
-    jr z, .wseq_writable
-    ld a, 2
-    call ro_error
-    jr .wseq_ro
-.wseq_writable:
+    call check_write_access
+    jr nz, .wseq_ro
 
     ; If CR == 128 this extent is full — create a new extent first
     ld a, (ix + 32)            ; CR
@@ -2812,6 +2804,22 @@ bf_f21_core:
     call create_fcb_extent
     jp nc, .wseq_do
     jr .wseq_full
+
+; check_write_access — Check both drive and file before allocating an extent.
+;   In:  IX = open FCB, drive selected
+;   Out: A = 0/Z if writable, 2/NZ on a returning F45 read-only error
+; @proc check_write_access
+; @out   a
+; @out   zero
+; @clobbers af,bc,de,hl
+; @end
+check_write_access:
+    call is_fcb_readonly
+    ret nz
+    bit 7, (ix + 9)            ; T1' = file marked R/O by Open
+    ret z
+    ld a, 2
+    jp ro_error
 
 ; ------------------------------------------------------------------
 ; @proc wseq_close_cur
@@ -3475,7 +3483,8 @@ create_fcb_extent:
 
 ; F34: Write Random
 ;   In:  DE = FCB (R0/R1/R2 set)
-;   Out: A = 0 (OK), 5 (directory full), 6 (out of range)
+;   Out: A = 0 (OK), 2 (disk full or R/O), 5 (directory full), 6 (out of range)
+;   F34 and F40 check write access before creating a missing extent.
 ;   Clobbers: AF, BC, DE, HL
 ; @proc bf_f34
 ; @param %fcb:u16   de
@@ -3511,7 +3520,7 @@ wr_random:
     call select_fcb_drive
     ld a, 6                    ; invalid drive: random record out of range
     jr c, .wrrand_ret
-    call is_fcb_readonly
+    call check_write_access
     jr nz, .wrrand_ret
     call find_fcb_extent
     jr z, .wrrand_write

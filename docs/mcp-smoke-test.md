@@ -78,6 +78,11 @@ identify it.  The
 emulator keeps disc writes in memory rather than writing the `.dsk` back,
 so sectors are read back through the FDC with `sector_read`.
 
+`DISKTEST` T13 uses the read-only `TEST.TMP` left by T12 with extents 0
+and 1. With F45 set to FFh, F34 at record 256 and F40 at record 384 must
+each return 2. F17 then checks that neither extent 2 nor extent 3 exists,
+including empty entries that would leave the allocated size unchanged.
+
 `STAT` is checked next: the drive summary (`A:`, `K free of`, `C:`), a file
 listing with sizes (`STAT *.TXT` reports `2 file(s)`), setting and clearing
 the R/O attribute (`$R/O` shows `R/O` in the listing, `$R/W` clears it), the

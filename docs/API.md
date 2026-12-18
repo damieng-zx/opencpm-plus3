@@ -417,7 +417,10 @@ BDOS function 124 (private, used by the CCP only):
 - **Out**: A=0 (OK), 2 (disk full or write-protected), 5 (no directory
   space), 6 (random record overflow)
 - **Note**: Writes 128 bytes from DMA to arbitrary record position.  As
-  with F33, CR is left on that record.
+  with F33, CR is left on that record. F34 and F40 check the drive and
+  the open FCB's R/O attribute before creating a missing extent. A
+  read-only refusal leaves the directory unchanged. F45 selects whether
+  the call returns 2 or reports the error and warm boots.
 
 #### F35 — Compute File Size
 - **In**: DE=FCB address
@@ -433,7 +436,8 @@ BDOS function 124 (private, used by the CCP only):
 
 #### F40 — Write Random with Zero Fill
 - **In**: DE=FCB (R0/R1/R2 set)
-- **Out**: A=0 (OK), 5 (no directory space), 6 (random record overflow)
+- **Out**: A=0 (OK), 2 (disk full or write-protected), 5 (no directory
+  space), 6 (random record overflow)
 - **Note**: Same as F34, except that a newly allocated data block is
   filled with zeros before the record is written (CP/M 3 semantics, so an
   all-zero record identifies an unwritten random record). The fill writes

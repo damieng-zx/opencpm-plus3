@@ -1226,14 +1226,13 @@ test12:
 
 test13:
     ; === T13: R/O protection, then cleanup ===
-    ; T12 deliberately leaves TEST.TMP read-only.  F19 (delete) and F23
-    ; (rename) must refuse it and leave the file alone; after clearing the
-    ; R/O attribute both must succeed.
+    ; T12 leaves TEST.TMP read-only with extents 0 and 1. Delete, rename
+    ; and random writes must leave its directory entries unchanged.
     ld de, msg_t13
     ld c, 9
     call BDOS
 
-    ; F45 = FFh so a R/O error returns 0xFF instead of aborting the test.
+    ; F45 = FFh returns errors without aborting the test.
     ld e, 0xFF
     ld c, 45
     call BDOS
@@ -1277,6 +1276,36 @@ test13:
     call BDOS
     cp 0xFF
     jp z, .t13_fail         ; it must still exist
+
+    ; Both random write calls must refuse a missing extent before creating
+    ; its directory entry. F17 finds even an empty extent with RC = 0.
+    ld hl, 256              ; first record of EX=2
+    ld (FCB1 + 33), hl
+    ld de, FCB1
+    ld c, 34                ; F34: Write Random
+    call BDOS
+    cp 2
+    jp nz, .t13_fail
+    ld hl, 384              ; first record of EX=3
+    ld (FCB1 + 33), hl
+    ld de, FCB1
+    ld c, 40                ; F40: Write Random with Zero Fill
+    call BDOS
+    cp 2
+    jp nz, .t13_fail
+
+    ld a, 2
+.check_absent:
+    ld (FCB1 + 12), a
+    ld de, FCB1
+    ld c, 17                ; F17: Search First for this exact extent
+    call BDOS
+    cp 0xFF
+    jp nz, .t13_fail
+    ld a, (FCB1 + 12)
+    inc a
+    cp 4
+    jr c, .check_absent
 
     ; --- Clear R/O, then delete succeeds -------------------------------
     call clear_fcb

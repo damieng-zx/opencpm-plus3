@@ -415,7 +415,8 @@ buffers) through common-memory helpers, which page the TPA in for the access:
 - `src/test/*.asm` — the on-disk test programs (`SYSTEST`, `XTETEST`,
   `TERMTEST`, `DISKTEST`, `BDOSTEST`, `BIOSTEST`, `CHAINTST`, `FONTTEST`,
   `REGTEST`, `INPTEST`, `FIXTEST`, `CKBENCH`, `SCREENBM`) built onto
-  `build/cpm3-test.dsk` only
+  `build/cpm3-test.dsk` only. `DISKTEST` T13 checks that rejected F34/F40
+  writes to a read-only file leave no new directory extents.
 - `tests/test_*.py` — the host-side suite (no emulator needed).  Run it with
   `python3 -m unittest discover -s tests -t .`; CI runs the same command.
   Several tests read the docs and assert on their text, so a doc edit can
