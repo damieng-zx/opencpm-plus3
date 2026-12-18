@@ -258,7 +258,11 @@ runner mounts it on B: after boot, lists and types `HELLO16.TXT`, then runs
 2K-block/16-bit-block disk).  T30 creates a file, writes 20 records, checks
 F35, the F46 free-space delta (two blocks = 32 records), reads records back,
 truncates with F99 to last record 4 (one block comes back) and deletes it, requiring
-`T30 B16 16-bit blocks PASS`.
+`T30 B16 16-bit blocks PASS`. T30 also selects A: with BIOS `SELDSK`
+through F50 while BDOS has B: cached. F20 must still read the test file's
+data from B:. When the same BIOS call falls between F17 and F18 in a
+`'?'` drive scan, the first two entries must return the same 128-byte
+directory record from B:.
 
 `tools/zx84_negative.py` builds corrupted copies of the image and requires
 that they do **not** reach `A>`:

@@ -1756,13 +1756,15 @@ bf_f37:
 ; BDOS file functions that hold IX = fcb_buf don't have to.
 ; ==========================================================================
 select_drive:
-    ; Fast path: same drive as last successful select — cached_* still apply,
-    ; and ALV is up to date (F13 invalidates cached_drive on Reset). Skip
-    ; sel_disk / DPB refetch / build_alv entirely.
+    ; The cached DPB and ALV survive a program's BIOS SELDSK, but the
+    ; selected unit can change. Restore it even on a cache hit.
     ld c, a                    ; C = drive — preserved across BIOS calls
     ld a, (cached_drive)
     cp c
-    ret z
+    jr nz, .miss
+    ld (disk_drive), a         ; same selection as SELDSK with E=1
+    ret
+.miss:
     ld a, c
     push ix                    ; fdc_login (via BIOS) clobbers IX
     push bc                    ; .select_body/build_alv clobbers BC; keep requested drive in C
@@ -5605,37 +5607,32 @@ bf_f17:
     ld hl, 0
     ld (search_pos), hl        ; Start from entry 0
 
-    ; Make sure drive is selected ('?' is the match-all directory scan)
-    call f17_select_drive
-    jr c, .f17_bad
-
     jr search_next_entry
 
-.f17_bad:
-    ld a, 0xFF
-    ld l, a
-    ld h, 0
-    jp bdos_ret
-
-; F18: Search Next
+; F18: Search Next — resume on the search FCB's drive even after BIOS SELDSK.
 ; @proc bf_f18
 ; @param %param:u16 de
 ; @param %func:u8   c
 ; @out   a
 ; @out   hl
-; @clobbers af,bc,de,hl,iy
+; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f18:
     pop de
     pop bc
-    ; Continue from search_pos
+    ld ix, (search_fcb)
 
+; search_next_entry — IX = search FCB. Select its drive and scan from search_pos.
 ; @proc search_next_entry
 ; @out   a
 ; @out   hl
 ; @clobbers af,bc,de,hl,iy
 ; @end
 search_next_entry:
+    ; A BIOS SELDSK can intervene between F17 and F18. Both calls use
+    ; the search FCB's drive, including '?' for the default drive.
+    call f17_select_drive
+    jr c, .not_found
     ld de, (search_pos)
 .loop:
     push de

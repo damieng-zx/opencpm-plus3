@@ -312,6 +312,11 @@ BDOS function 124 (private, used by the CCP only):
 
 ### File Operations
 
+BDOS file operations use the drive in the FCB, or the BDOS default drive
+when the drive byte is zero. A BIOS `SELDSK` call, made directly or through
+F50, selects a unit for BIOS I/O. It leaves the BDOS default unchanged.
+BDOS restores the requested unit even when its drive parameters are cached.
+
 #### F15 — Open File
 - **In**: DE=FCB address
 - **Out**: A=0 (found) or 0xFF (not found)
@@ -352,7 +357,8 @@ BDOS function 124 (private, used by the CCP only):
 #### F18 — Search Next
 - **Out**: A=entry index (0-3) or 0xFF (no more matches)
 - **Note**: Continues from previous F17. Same FCB must remain at 005Ch.
-  A `'?'` drive byte from F17 keeps matching every entry.
+  A `'?'` drive byte from F17 keeps matching every entry. An intervening
+  BIOS `SELDSK` leaves the search on the drive specified by F17.
 
 #### F19 - Delete File
 - **In**: DE=FCB address (supports wildcards)

@@ -832,9 +832,8 @@ xbios_handler:
     pop hl                         ; caller HL back
 .xb_jump:
     call 0                         ; patched: call the handler
-    ; Put back the unit the BDOS selected: it skips SELDSK while its
-    ; cached drive is unchanged, so a DD_* call on unit 1 would otherwise
-    ; send A:'s next file I/O to B:.
+    ; DD_* calls take their own unit. Preserve the caller's BIOS selection
+    ; for subsequent BIOS reads and writes.
     push af
 .xb_drive:
     ld a, 0                        ; patched: disk_drive on entry
