@@ -1387,4 +1387,31 @@ dev_out:
     ld a, %char
     jp scr_putchar
 
-
+; @proc bdos_con_out_text
+;   F9/F111 only, in system mode. Keep rendering the visible window while
+;   tracking automatic page changes separately. Finish before ESC so the
+;   parser can change modes, attributes or cursor position immediately.
+; @param %char:u8 c
+; @clobbers af,bc,de,hl,ix
+; @end
+bdos_con_out_text:
+    ld a, (mode80)
+    or a
+    jp z, bdos_con_out
+    ld a, (lg_pending)
+    or a
+    jr nz, .active
+    ld a, (esc_state)
+    or a
+    jp nz, bdos_con_out
+    ld a, (lg_off)
+    or 0x80
+    ld (lg_pending), a
+.active:
+    ld a, c
+    cp 0x1B
+    jp nz, bdos_con_out
+    push bc
+    call _lg_flush
+    pop bc
+    jp bdos_con_out

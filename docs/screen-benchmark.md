@@ -49,58 +49,54 @@ boot, so without this the same workload would not be doing the same work.
 | 9 | `erase` | 1000 x `ESC K` from column 0 (a whole row of cells) |
 
 Phase 6 isolates the per-call cost from the per-glyph cost.  Phase 8 minus
-phase 7 (and one glyph) is the cost of a 24x80 page flip.
+phase 7 (and one glyph) estimates the extra cost of automatic paging
+during single-character output. F9 and F111 can combine page changes
+within a string or block. These phases use F2, so OpenCP/M displays
+each page change immediately.
 
 ## Results
 
-Measured with this build against Locomotive's CP/M Plus 1.0 (`relative` =
-this system / Locomotive; above 1.0 means this system spends more T-states).
-The T-state totals move by well under 0.1% between runs, because the boot
-state the measurement starts from is the same every time:
+Both columns use `tools/screen_bench.py` in zx84. Drive A held the 180K
+OpenCP/M +3 distribution or Locomotive CP/M Plus 1.0. Both systems ran
+the same `SCREENBM.COM` from the 720K test disk on B. Relative cost is
+OpenCP/M T-states divided by Locomotive T-states.
 
 | Phase | OpenCP/M +3 | Locomotive | Relative |
 |-------|------------:|-----------:|---------:|
-| `glyphs` | 39,535,547 | 79,544,264 | **0.50x** |
-| `scroll` | 152,289,125 | 181,510,689 | **0.84x** |
-| `clear` | 10,189,128 | 13,092,522 | **0.78x** |
-| `cursor` | 10,253,981 | 35,453,957 | **0.29x** |
-| `page` | 19,763,054 | 39,851,546 | **0.50x** |
-| `call` | 2,149,835 | 9,299,178 | **0.23x** |
-| `noflip` | 12,980,073 | 29,430,039 | **0.44x** |
-| `flip` | 25,731,030 | 30,099,588 | **0.85x** |
-| `erase` | 15,421,499 | 33,945,174 | **0.45x** |
-
-Per glyph, this system costs 4213 T-states and Locomotive 8477; per BDOS
-console call, 1075 against 4650.
-
-One page flip, isolated as phase 8 minus phase 7 minus one glyph, costs about
-506,000 T-states here against 18,305 on Locomotive - about 28x.  That is
-consistent with the `flip` row: phase 8 is dominated by drawing 1,275
-characters, and in 24x80 mode a character costs 10,181 T-states here against
-23,082 on Locomotive (2.3x cheaper), which absorbs most of the flip's cost.  So
-the phase as a whole wins at 0.85x while each individual flip loses.
-(`screen_bench.py` labels this derived figure `(flip)`; its cross-image ratio
-reads 19x because it divides the two phase 8 minus phase 7 totals without
-removing the per-flip glyph, and this system's cheaper glyph flatters the
-ratio.)
+| `glyphs` | 33,708,262 | 79,649,484 | **0.42x** |
+| `scroll` | 128,433,574 | 181,510,689 | **0.71x** |
+| `clear` | 10,188,197 | 13,089,420 | **0.78x** |
+| `cursor` | 10,250,462 | 35,454,124 | **0.29x** |
+| `page` | 16,851,204 | 39,875,847 | **0.42x** |
+| `call` | 2,148,146 | 9,299,088 | **0.23x** |
+| `noflip` | 12,189,543 | 29,430,039 | **0.41x** |
+| `flip` | 15,449,367 | 30,099,588 | **0.51x** |
+| `erase` | 15,419,927 | 33,943,021 | **0.45x** |
 
 ## What the numbers say
 
-- **Per-call overhead dominates small output.**  A BDOS console call costs
-  1075 T-states here against 4650 on Locomotive, so anything that writes a
-  character at a time is much cheaper.  This is the single biggest reason
-  `glyphs`, `cursor` and `page` come out ahead.
-- **Erasing a row does not render glyphs.**  `ESC E` and `ESC K` blank the
-  row's bitmap, attribute cells and logical buffer directly
-  (`_blank_row_direct`) instead of re-rendering one space glyph per cell, so
-  `clear` costs 254,728 T-states per call and `erase` 15,422 per row.  Both
-  are ahead of Locomotive.
-- **A page flip is the one operation still behind.**  A flip shifts 24 rows x
-  8 scan lines of bitmap, stamps a whole attribute row, mirrors the window
-  into `char_buffer` and draws only the non-blank cells of the exposed strip.
-  Locomotive's 18,305 T-states per flip shows it does not re-render the
-  exposed columns at all; closing the remaining 28x needs the strip maintained
-  incrementally in `LG_BUF` rather than drawn at flip time.
+- **Character output** costs 3,592 T-states per glyph in 51 columns,
+  including the BDOS call. An ignored control character costs
+  1,074 T-states. The renderer walks eight font bytes in sequence
+  and merges the pixels under masks selected by the column.
+- **Scrolling** costs 200,677 T-states per line feed at the bottom row.
+  Both scroll directions copy each 32-byte scan line with a fixed sequence
+  of `LDI` instructions.
+- **Erasing** costs 254,705 T-states per viewport and 15,420 per row.
+  `ESC E` and `ESC K` clear whole rows directly through `_blank_row_direct`.
+- **Automatic paging** adds about 126,801 T-states per row on OpenCP/M
+  and 18,294 on Locomotive in this workload. The estimate subtracts
+  phase 7 from phase 8, divides by 25 and subtracts one phase 1 glyph.
+  The comparison ratio printed by `screen_bench.py` includes that extra glyph.
+  Locomotive can leave the left page visible during output, so the
+  difference measures the cost during the calls. It does not establish
+  how long a physical page change takes on Locomotive.
+
+The flip benchmark fills only one row. A full-window flip skips rows
+containing 80 spaces because both windows are blank there. For each other
+row it shifts the bitmap, updates `char_buffer` and draws the non-space
+characters in the exposed strip. A populated screen therefore costs more
+to flip. The attribute fills cover the entire viewport in either case.
 
 ## Adding a phase
 
@@ -117,20 +113,14 @@ its seven pages at 32, 51 and 64 columns.  The program writes 1 to `0x3F00`
 as a draw starts and 2 when it ends, and the tool reads the emulator's
 T-state counter at each write, the same way `screen_bench.py` does.
 
-A page draw costs most of a second at 51 columns.  A page is about a thousand
-characters, and the console costs around 4,000 T-states for each rendered
-glyph, so the program's own overhead is the smaller part:
+The table gives T-states for all seven pages. The shipped program uses
+function 111. For the single-byte comparison, a temporary build sends
+each `putc` byte through function 2 and makes `flush` return immediately.
 
-| | 32 col | 51 col | 64 col |
+| Output method | 32 col | 51 col | 64 col |
 |---|---:|---:|---:|
-| One BDOS function 2 call per byte | 17.1M | 23.5M | 20.9M |
-| One BDOS function 111 call per page | 15.4M | 21.7M | 19.0M |
+| One BDOS function 2 call per byte | 15,913,502 | 20,728,367 | 19,428,670 |
+| One BDOS function 111 call per page | 14,863,679 | 19,559,671 | 18,215,103 |
 
-(T-states for all seven pages.)  Buffering the output and sending it with
-function 111 saves about 8%: it removes a BDOS call per byte, and four per
-cursor move, but not the time the BIOS spends rendering.  Replacing each space
-with a cursor-forward escape makes no difference, since blanks are already
-cheap in the BIOS.  An instruction trace of a page draw puts about 56% of the
-executed instructions in the bank-5 glyph renderer, with the attribute stamp
-and the page-in/page-out port writes next, so further gains are in the
-console path, where they would speed up every program.
+Buffering saves about 6% across the three widths. The BIOS renders the same
+glyphs with either output method.

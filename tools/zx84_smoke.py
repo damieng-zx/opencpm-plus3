@@ -2077,9 +2077,18 @@ class Smoke:
     def _check_m80_bitmap(self, label: str, off: int, cols: int) -> None:
         """Compare the 24x80 window with a render of LG_BUF (stride 80)."""
         buf = self.memory(5, 0x5B00, 80 * 24)
-        for row in range(3):
+        if buf[16 * 80:17 * 80] != b" " * 79 + b"Z":
+            raise SmokeError(f"{label}: expected only Z at logical row 16, column 79")
+        visible = self.memory(self.cb_bank, self.cb, cols * 24)
+        bitmap = b"".join(self.memory(5, addr, 0x800)
+                          for addr in range(0x4000, 0x5800, 0x800))
+        for row in range(24):
+            start = row * 80 + off
+            if visible[row * cols:(row + 1) * cols] != buf[start:start + cols]:
+                raise SmokeError(f"{label}: character buffer mismatch at row {row}")
             for scan in range(8):
-                got = self.memory(5, self._row_addr(row, scan), 32)
+                pos = self._row_addr(row, scan) - 0x4000
+                got = bitmap[pos:pos + 32]
                 want = self._row_ref(buf, 80, off, row, scan, cols)
                 if got != want:
                     raise SmokeError(
