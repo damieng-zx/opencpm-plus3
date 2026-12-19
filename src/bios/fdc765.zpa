@@ -1316,56 +1316,8 @@ fdc_retry:
     ld bc, PORT_FDC_ST
     ld de, 0x0200              ; D = two pages, E wraps after 256 bytes
 fdc_exec:
-    jp 0                       ; PATCHED by fdc_read_sector/fdc_write_sector
-
-; Keep the ready path short. IN sets S from RQM (status bit 7). Only start
-; the timeout counter after a miss, with 254 of the 255 checks remaining.
-; Count bytes, not EXM, which can still be clear after the command.
-fdc_exec_rd:
-    in a, (c)
-    jp p, .wait
-.ready:
-    ld b, high PORT_FDC_DT
-    ini                        ; read from 3FFD before B is decremented
-    ld b, high PORT_FDC_ST
-    dec e
-    jr nz, fdc_exec_rd
-    dec d
-    jr nz, fdc_exec_rd
-    jr fdc_result
-.wait:
-    ld a, 254
-.poll:
-    ld (fdc_poll), a
-    in a, (c)
-    jp m, .ready
-    ld a, (fdc_poll)
-    dec a
-    jr nz, .poll
-    jr fdc_result              ; timed out: let the result phase report it
-
-fdc_exec_wr:
-    in a, (c)
-    jp p, .wait
-.ready:
-    ld b, (high PORT_FDC_DT) + 1
-    outi                       ; B decrements before the write to 3FFD
-    ld b, high PORT_FDC_ST
-    dec e
-    jr nz, fdc_exec_wr
-    dec d
-    jr nz, fdc_exec_wr
-    jr fdc_result
-.wait:
-    ld a, 254
-.poll:
-    ld (fdc_poll), a
-    in a, (c)
-    jp m, .ready
-    ld a, (fdc_poll)
-    dec a
-    jr nz, .poll
-    ; timed out: fall through
+    jp 0                       ; PATCHED: fdc_exec_rd or fdc_exec_wr (common)
+    ; Both loops are in common memory and come back through fdc_result.
 
 ; ---- Result phase: seven bytes, then ST0/ST1 decide success ----
 fdc_result:
@@ -1390,7 +1342,7 @@ fdc_error:
     ld a, (fdc_tries)
     dec a
     ld (fdc_tries), a
-    jp nz, fdc_retry           ; retries left
+    jr nz, fdc_retry           ; retries left
     or 1                       ; NZ = permanent error
     ret
 .readonly:

@@ -84,6 +84,13 @@ DI not yet asserted.
   so the last sector can never spill into bank 6 at `8000`.
 - Records what it staged in `LF_FLAGS`/`LF_CCP_LEN` in bank 6 (`A860h`),
   which survive the system-image copy into bank 4.
+- Reads every sector with a data loop (`xfer_read`) copied to `FF80` in
+  bank 3 at start-up.  The loader itself runs from bank 4, which is
+  contended: fetched from there while the screen is drawn, a polled loop
+  is slower per byte than the 32 µs the disc allows, and the read overruns.
+  The last sector of `CPM3.SYS` (`FE00-FFFF`) would overwrite the loop,
+  so it is read into `dir_buffer` and copied up after the result phase; it
+  is always the final read of the boot.
 - Finally finds `CPM3    SYS`, walks its allocation map to `BIOS_ADDR`, and
   jumps there.  The common stub is a separate file, so the head can use the
   whole `C000-FFFF` window (see *Image headroom* below).
@@ -129,12 +136,12 @@ addresses before computing the file offsets.
 
 | Region                  | Used   | Window               | Slack |
 |-------------------------|--------|----------------------|-------|
-| `CPM3.SYS` head         | 16,155 | 16,384 (`C000-FFFF`) | 229   |
-| common stub             | 1,936  | 2,048 (`F600-FDFF`)  | 112   |
+| `CPM3.SYS` head         | 16,082 | 16,384 (`C000-FFFF`) | 302   |
+| common stub             | 2,022  | 2,048 (`F600-FDFF`)  | 26    |
 | bank-5 screen code      | 3,393  | 7,488 (`62C0-7FFF`)  | 4,095 |
-| `CPM3C.SYS` (both)      | 5,329  | 7,168 (staging)      | 1,839 |
-| loader (180K)           | 1,399  | 8,704 (17 sectors)   | 7,305 |
-| loader (720K, `-DDS720`)| 1,410  | 8,704 (17 sectors)   | 7,294 |
+| `CPM3C.SYS` (both)      | 5,415  | 7,168 (staging)      | 1,753 |
+| loader (180K)           | 1,448  | 8,704 (17 sectors)   | 7,256 |
+| loader (720K, `-DDS720`)| 1,459  | 8,704 (17 sectors)   | 7,245 |
 
 The build prints these budgets on every run (`tools/check_layout.py`); the
 table is a snapshot.
@@ -157,6 +164,15 @@ The smoke test checks that bank 5 still matches `CPM3C.SYS` byte for byte after
 the application tests.  Programs that page bank 5 in themselves
 (`SCR_RUN_ROUTINE` callers) must not write above `5AFF`, which is where the
 24x80 buffer starts.
+
+The floppy driver's data loops, `fdc_exec_rd` and `fdc_exec_wr`, are the
+exception: they are in the common stub, because there the cost of a fetch
+*does* matter.  The disc delivers a byte every 32 µs (113 T-states), and a
+polled loop fetched from a contended bank misses that while the screen is
+drawn.  Bank 3 is never contended.  The rest of the driver stays in bank 4
+and reaches them through the patched jump at `fdc_exec`.  Their wait for
+the first byte is bounded at about 0.7 s, longer than the two revolutions
+the controller takes to report a missing sector.
 
 The BDOS directory/FCB block (`find_free_block`, `read_dir_entry`,
 `write_dir_entry`, `dir_sector_to_bios`, `search_next_entry`, `match_fcb`,

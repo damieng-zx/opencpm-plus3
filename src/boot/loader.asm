@@ -72,6 +72,12 @@ SIDED       equ 0             ; single sided
     ld a, PAGING_M2
     out (c), a
 
+    ; The sector data loop runs from bank 3 (see xfer_image).
+    ld hl, xfer_image
+    ld de, XFER_ADDR
+    ld bc, xfer_image_end - xfer_image
+    ldir
+
     ; No fonts/CCP/FID found yet.  These flags live in bank 6 at A860 so
     ; they survive the system-image copy into bank 4.
     xor a
@@ -585,28 +591,22 @@ fdc_read_common:
     ld a, 0xFF
     call fdc_send              ; DTL
 
-    ; Read 512 bytes (2 pages of 256)
+    ; Read 512 bytes with the loop in bank 3.  A sector bound for the top
+    ; of bank 3 would overwrite that loop, so it goes through dir_buffer and
+    ; is copied up once the read is over (see XFER_ADDR).
     pop hl                     ; Destination
-    ld bc, PORT_FDC_ST
-    ld d, 2
-.page:
-    ld e, 0
-.byte:
-    in a, (c)
-    jp p, .byte
-    bit 5, a                   ; EXM = 0 → command left execution phase
-    jr z, .read_done
-    ld b, high PORT_FDC_DT
-    in a, (c)
-    ld (hl), a
-    inc hl
-    ld b, high PORT_FDC_ST
-    dec e
-    jr nz, .byte
-    dec d
-    jr nz, .page
+    ld de, 0                   ; no copy afterwards
+    push hl
+    ld bc, 0 - (XFER_ADDR - 511)
+    add hl, bc                 ; C: the sector would reach XFER_ADDR
+    pop hl
+    jr nc, .direct
+    ex de, hl                  ; DE = destination to copy to afterwards
+    ld hl, dir_buffer
+.direct:
+    ld (bounce_dest), de       ; 0 = read in place
+    call XFER_ADDR
 
-.read_done:
     ; Read 7 result bytes — save ST0/ST1 before fdc_recv clobbers BC
     call fdc_recv              ; ST0
     push af
@@ -624,10 +624,61 @@ fdc_read_common:
     jr nc, .read_err
     ld a, b                    ; ST1
     and 0x37
-    ret                        ; Z = no errors
+    ret nz                     ; NZ = error
+    ld de, (bounce_dest)
+    ld a, d
+    or e
+    ret z                      ; read in place: Z = no errors
+    ld hl, dir_buffer
+    ld bc, 512
+    ldir                       ; overwrites the bank-3 loop (see XFER_ADDR)
+    xor a                      ; Z = no errors
+    ret
 .read_err:
     or 1                       ; NZ = error
     ret
+
+; xfer_read — the data phase of one 512-byte READ DATA, run from bank 3
+;   In:       HL = destination
+;   Out:      HL = first byte past the data read
+;   Clobbers: AF, BC, DE, HL
+;
+; The loader runs from bank 4, which the ULA contends on the +2A/+3.
+; While the screen is being drawn, a polled loop there takes longer per
+; byte than the 32 us between bytes from the disc, and the read overruns.
+; Bank 3 is never contended, so this loop is copied to XFER_ADDR at the top
+; of it and runs from there.
+;
+; XFER_ADDR sits above everything the loader stages except the last sector
+; of CPM3.SYS (FE00-FFFF).  fdc_read_common reads that sector into
+; dir_buffer and copies it up after the result phase.  It is always the
+; last read: it uses up the final 512 bytes of the 16K budget, so
+; load_file stops without reading the directory again, and CPM3.SYS is
+; the last file loaded.  The copy overwriting this loop is therefore
+; harmless.
+XFER_ADDR equ 0xFF80
+
+xfer_image:
+    PHASE XFER_ADDR
+xfer_read:
+    ld bc, PORT_FDC_ST
+    ld de, 0x0200              ; D = two pages, E wraps after 256 bytes
+.byte:
+    in a, (c)
+    jp p, .byte                ; RQM = 0: not yet
+    and 0x20                   ; EXM = 0: the command left execution phase
+    ret z
+    ld b, high PORT_FDC_DT
+    ini                        ; reads BC before decrementing B
+    ld b, high PORT_FDC_ST
+    dec e
+    jr nz, .byte
+    dec d
+    jr nz, .byte
+    ret
+    DEPHASE
+xfer_image_end:
+    assert xfer_image_end - xfer_image <= 0x10000 - XFER_ADDR, "xfer_read does not fit above XFER_ADDR"
 
 
 ; fdc_send — Send byte in A to FDC
@@ -658,6 +709,7 @@ fdc_recv:
 
 ; Variables
 cur_track: db 0xFF             ; Cached cylinder position
+bounce_dest: dw 0              ; where a bounced sector goes (0 = none)
 
 ; 512-byte buffer for directory sector reads
 dir_buffer: ds 512
