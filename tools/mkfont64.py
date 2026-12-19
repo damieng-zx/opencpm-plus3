@@ -8,8 +8,10 @@ uses 5 pixels; 80 columns would need 3).
 The typeface is "Compression" from the ZX Origins collection by Damien Guard
 (https://damieng.com/typography/zx-origins/compression/), drawn for exactly
 this: 4-pixel cells rendered half-width.  The .ch8 holds all 256 glyphs, one
-byte per scan line, eight scan lines per glyph, pixels in bits 7..4, with a
-1-pixel left bearing so consecutive glyphs keep a gap.  It covers the same
+byte per scan line, eight scan lines per glyph, pixels in bits 7..4.  The
+gap between glyphs is the right-hand column (bit 4), as in the 51-column
+font; only `_`, `~` and the box-drawing glyphs reach into it, so underlines
+and frame lines join up.  It covers the same
 code points as the 51-column set: ASCII, the 0x80-0x9F box-drawing codes and
 the accented letters and symbols above them.
 
