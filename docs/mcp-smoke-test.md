@@ -727,6 +727,11 @@ not by `TERMTEST`: `scb_minute` (bank 3) is written through `write_memory`,
 the keyboard is polled so `_clk_tick` runs, and row 23 of `char_buffer` must
 show `HH:MM` for minutes 0, 59, 60, 725 and 1439 — right-aligned, and one
 cell short of the edge so 24x80's `>` marker still lands in the last column.
+In 24x80 the runner then flips to the right page and back with EXTEND+Enter:
+the row must show `<` in the first cell and then `>` in the last, and all 32
+attribute cells of row 23 (bank 5, `5AE0h`) must hold `scr_attr`.  The flip
+redraws the row while the page is hidden with ink = paper, so a marker drawn
+in that form is in `char_buffer` but invisible on screen.
 The row is then read back at 32, 51 and 64 columns and in 24x80, and must be
 blank once `ESC 0` disables the line.
 
