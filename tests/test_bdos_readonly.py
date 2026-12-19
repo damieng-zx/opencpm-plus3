@@ -1,4 +1,4 @@
-"""The R/O attribute is enforced on delete (F19) and rename (F23)."""
+"""The R/O attribute is enforced on delete, rename and writes."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ from .layout import source
 
 
 def body(text: str, start: str, end: str) -> str:
-    return text[text.index(start):text.index(end)]
+    begin = text.index(start)
+    return text[begin:text.index(end, begin)]
 
 
 class ErrorMode(unittest.TestCase):
@@ -65,12 +66,18 @@ class ReadOnlyDelete(unittest.TestCase):
         self.assertIn("jp warm_boot", ro)
 
     def test_writes_refuse_the_file_attribute(self):
-        # F21/F34/F40 share bf_f21_core; an FCB opened from a read-only
-        # entry carries bit 7 in its filetype byte.
-        core = body(source("src/bdos/bdos.zpa"), "bf_f21_core:", ".wseq_do:")
-        self.assertIn("bit 7, (ix + 9)", core)
-        self.assertIn("call ro_error", core)
-        self.assertIn(".wseq_writable", core)
+        text = source("src/bdos/bdos.zpa")
+        check = body(text, "check_write_access:", "; @proc wseq_close_cur")
+        self.assertIn("call is_fcb_readonly", check)
+        self.assertIn("bit 7, (ix + 9)", check)
+        self.assertIn("jp ro_error", check)
+        core = body(text, "bf_f21_core:", ".wseq_do:")
+        self.assertIn("call check_write_access", core)
+
+    def test_random_writes_check_access_before_creating_an_extent(self):
+        text = source("src/bdos/bdos.zpa")
+        random = body(text, "wr_random:", "call create_fcb_extent")
+        self.assertRegex(random, r"call check_write_access\s+j[pr] nz, \.wrrand_ret")
 
     def test_disktest_covers_ro_delete_and_rename(self):
         text = source("src/test/disktest.asm")

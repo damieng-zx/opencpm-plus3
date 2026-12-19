@@ -14,14 +14,12 @@
 ; XBIOS disc calls (DD_LOGIN, DD_READ_SECTOR, DD_WRITE, DD_CHECK_SECTOR),
 ; the same path FORMAT, DISKCOPY and SYSGEN use.
 ;
-; Restoring is that one byte: put a user number back.  Two things make it
-; fail loudly instead of returning a corrupt file:
+; Restoring a file puts a user number back in each deleted entry.
 ;
-;   * the user number is genuinely gone - the delete overwrote it - so the
-;     tool asks for one and defaults to 0;
-;   * the freed blocks may have been handed to something written since.
-;     Every block of every candidate extent is checked against every live
-;     directory entry first, and the restore is refused if any is in use.
+; The original user number is lost, so U=n selects the destination and
+; defaults to 0. Refuse a live name in that user area even when the blocks
+; differ. Otherwise the BDOS could open an older extent of the same name.
+; Also refuse any block claimed by a live file in any user area.
 ;
 ; Every extent of the name is restored together or none is, since restoring
 ; some of them would give back a truncated file.  Each rewritten sector is
@@ -144,6 +142,9 @@ start:
 
     call collect_matches
     jp c, no_matches
+    ld a, (target_exists)
+    or a
+    jp nz, name_in_use
     call check_blocks             ; Cy = a block is in use
     jp c, blocks_in_use
     call confirm_restore          ; Cy = declined
@@ -805,12 +806,14 @@ print_entry:
 ; ==========================================================================
 ; Restore
 ; ==========================================================================
-; collect_matches - count the matching deleted entries
-;   Out:      cand_count, carry set if none
-;   Clobbers: everything
+; collect_matches - count deleted extents and check the destination name
+;   In:       DIRBUF, dir_entries, exact filespec, restore_user
+;   Out:      cand_count, carry set if none, target_exists if a live match
+;   Clobbers: AF, BC, DE, HL
 collect_matches:
     xor a
     ld (cand_count), a
+    ld (target_exists), a
     ld hl, 0
     ld (ent_idx), hl
 .loop:
@@ -819,7 +822,16 @@ collect_matches:
     jr c, .done
     ld a, (hl)
     cp DELETED
+    jr z, .deleted
+    ld a, (restore_user)
+    cp (hl)
     jr nz, .next
+    call entry_matches
+    jr c, .next
+    ld a, 1
+    ld (target_exists), a
+    jr .next
+.deleted:
     call is_deleted_file
     jr c, .next
     call entry_matches
@@ -1126,6 +1138,11 @@ no_matches:
     call pstr
     jp finish
 
+name_in_use:
+    ld de, msg_exists
+    call pstr
+    jp finish
+
 blocks_in_use:
     ld de, msg_busy
     call pstr
@@ -1415,6 +1432,7 @@ sector_first:   dw 0
 sector_n:       db 0
 sector_dirty:   db 0
 cand_count:     db 0
+target_exists:  db 0
 matches:        db 0
 blk_ptr:        dw 0
 blk_idx:        db 0
@@ -1454,6 +1472,9 @@ msg_need_name:
     db 0x0D, 0x0A, "UNDELETE: a restore needs a file name.", 0x0D, 0x0A, '$'
 msg_need_exact:
     db 0x0D, 0x0A, "UNDELETE: a restore needs one specific name, not a wildcard."
+    db 0x0D, 0x0A, '$'
+msg_exists:
+    db 0x0D, 0x0A, "UNDELETE: file already exists in target user area."
     db 0x0D, 0x0A, '$'
 msg_busy:
     db 0x0D, 0x0A, "UNDELETE: refused - a block this file owned now belongs to"

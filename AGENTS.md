@@ -312,6 +312,9 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   `bf_f15`-`bf_f18`, `close_dir_update`); they live in bank 4 to leave the
   common stub room; see `docs/boot.md`
 - `src/ccp/miniccp.zpa` — CCP with the CP/M 3 built-ins DIR, DIRSYS, ERASE, RENAME, TYPE and USER (and their short forms DIRS, ERA, REN, TYP, USE) plus HELP, `cmd1!cmd2` chaining (the rest of the line is kept by private BDOS F125) and `.COM` loading; built as `CCP.COM`.  Its work buffers are `equ` addresses above the image, so they do not count against the 4K staging window.  On a cold start it submits `PROFILE.SUB` from the default drive — the SCB byte at `0x0A` (`scb_coldboot`) marks a cold boot and the CCP clears it, so a warm boot does not run the profile again.  Lines of a submit file that begin with `<` are queued for the running program (BDOS F124, a private CCP helper) and served by `con_in`/`con_status` as console input
+  For a confirmed replacement, REN checks both files for read-only
+  extents and keeps the destination under a free `RENBAK0?.TMP` name
+  until F23 succeeds. On failure it attempts to restore the original name.
 - `src/tools/dir.asm` — `DIR.COM`, the option form of DIR that the CCP's
   built-in hands over (`FULL`, `SIZE`, `ATT`, `DIR`/`SYS`/`RO`/`RW`,
   `DRIVE=`, `USER=`, `EXCLUDE`, `NOSORT`, `LENGTH=`, `MESSAGE`, `NOPAGE`/`FF`,
@@ -332,11 +335,15 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   framed help panel.  Raw key tokens come from XBIOS `KM_KT_GET`
   (0x00DA), so EXTEND+letter and the physical cursor keys
   (Caps+5/6/7/8) stay distinct.  Text lives in a gap buffer at
-  `3000-F000`; a final `^Z` is preserved on save.
+  `3000-F000`.  F35 checks the 48 KiB limit before replacing the current
+  document. F33 checks for a separate final `^Z` record at the limit.
+  A final `^Z` is preserved on save.
 - `src/tools/screen.asm` — `SCREEN.COM`, the screen-width utility (BIOS fn 32)
 - `src/tools/set24x80.asm` — `SET24X80.COM`, enter/leave the virtual 80x24 screen
 - `src/util/date.zpa` — `DATE.COM`, CP/M 3.1 date and time utility
-  (Y2K-compliant, four-digit year)
+  with four-digit year display. `DATE S` accepts two-digit years (1978–2077)
+  and `HH:MM` or `HH:MM:SS`. Input and display use the same Gregorian
+  calendar routines and `scb_datefmt` field order (default day first).
 - `src/tools/dump.asm` — `DUMP.COM`, hex/ASCII file viewer; bytes-per-line
   adapts to the console width (6 at 32 columns up to 16 in 24x80)
 - `src/tools/setdef.asm` — `SETDEF.COM`, configure system defaults:
@@ -360,8 +367,9 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   deleted. CP/M's delete writes `0E5h` over the first byte of each directory
   entry, so the name, extents and block pointers survive but F17/F18 skip
   them; the tool reads the directory sectors with `DD_LOGIN` /
-  `DD_READ_SECTOR`, refuses if any of the file's blocks now belong to a live
-  entry, restores the byte, writes back with `DD_WRITE` and verifies with
+  `DD_READ_SECTOR` and refuses recovery if the target user area already
+  contains the name or a live entry owns any of the file's blocks.
+  It restores the byte, writes back with `DD_WRITE` and verifies with
   `DD_CHECK_SECTOR`, then calls F13 to drop the BDOS's cached directory
   sector.  8-bit block layouts only (a 720K disc is refused), A:/B: only
 - `src/tools/crc.asm` — `CRC.COM`, per-file CRC-32. The standard reflected
@@ -412,7 +420,9 @@ buffers) through common-memory helpers, which page the TPA in for the access:
 - `src/test/*.asm` — the on-disk test programs (`SYSTEST`, `XTETEST`,
   `TERMTEST`, `DISKTEST`, `BDOSTEST`, `BIOSTEST`, `CHAINTST`, `FONTTEST`,
   `REGTEST`, `INPTEST`, `FIXTEST`, `CKBENCH`, `SCREENBM`) built onto
-  `build/cpm3-test.dsk` only
+  `build/cpm3-test.dsk` only. `DISKTEST` T13 checks that rejected F34/F40
+  writes to a read-only file leave no new directory extents. T30 checks
+  that F20 and F18 still access B: after a BIOS SELDSK of A:.
 - `tests/test_*.py` — the host-side suite (no emulator needed).  Run it with
   `python3 -m unittest discover -s tests -t .`; CI runs the same command.
   Several tests read the docs and assert on their text, so a doc edit can

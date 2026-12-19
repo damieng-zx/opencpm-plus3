@@ -275,6 +275,18 @@ This means CP/M file sizes are always a multiple of 128 bytes. There is no conce
 
 This 128-byte granularity is a well-known limitation of the CP/M filesystem. A 1-byte file consumes a full 128-byte record and one entire allocation block (typically 1 KB or 2 KB).
 
+### Host-side disk images
+
+`tools/mkdsk.py` stores an empty file as extent zero with RC = 0 and no
+allocated blocks. On both 180K and 720K images, `extract` reads extents in
+logical order and copies RC records from each. A three-byte file occupies
+128 bytes in the listing and on extraction, including the final record's
+padding.
+
+Run `python3 tools/mkdsk.py extract image.dsk` to list files and their user
+areas. If a name occurs in multiple areas, select one explicitly with
+`python3 tools/mkdsk.py extract image.dsk FILE.TXT --user 7`.
+
 ### Byte-Level File Size in CP/M 3
 
 CP/M 3 introduced an optional mechanism for byte-level file sizes using **byte 13 (S1)** of the directory entry, sometimes called the "bytes in last record" field. When non-zero, S1 gives the number of valid bytes in the final 128-byte record (1-128). The true file size can then be calculated as:

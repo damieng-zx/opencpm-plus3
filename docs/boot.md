@@ -128,7 +128,7 @@ addresses before computing the file offsets.
 
 | Region                  | Used   | Window               | Slack |
 |-------------------------|--------|----------------------|-------|
-| `CPM3.SYS` head         | 15,345 | 16,384 (`C000-FFFF`) | 1,039 |
+| `CPM3.SYS` head         | 15,367 | 16,384 (`C000-FFFF`) | 1,017 |
 | common stub             | 1,828  | 2,560 (`F600-FFFF`)  | 732   |
 | bank-5 screen code      | 2,602  | 7,488 (`62C0-7FFF`)  | 4,886 |
 | `CPM3C.SYS` (both)      | 4,430  | 7,168 (staging)      | 2,738 |
@@ -322,6 +322,7 @@ F600  scb_base            ┐
 F600  jp bdos_stub        │  bdos_vector (page zero 0006h)
 F603  ds 2                │  (rest of the 5 reserved SCB bytes)
 F605  scb_version (0x31)  │
+F60D  scb_datefmt (1)     │
 F61A  scb_conwidth        │  100-byte SCB
 F634  scb_tempdrv         │  (offsets are publicly documented;
 F63A  scb_common ←patch   │   programs read these directly)

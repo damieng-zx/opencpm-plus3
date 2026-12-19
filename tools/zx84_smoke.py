@@ -21,9 +21,11 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import zlib
+from datetime import date, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1217,7 +1219,7 @@ class Smoke:
                 pass
 
     def run_editor(self) -> None:
-        """EDIT.COM: normal save and failed-save safety.
+        """EDIT.COM: normal save, failed-save safety and oversized files.
 
         The editor writes a temporary file and renames it over the target
         only after every record is written.  A normal save must show the new
@@ -1249,6 +1251,7 @@ class Smoke:
 
         scratch = ROOT / "build" / "editor-test.dsk"
         full = ROOT / "build" / "editor-full-test.dsk"
+        large = ROOT / "build" / "editor-size-test.dsk"
         make_image(scratch, False)
         make_image(full, True)
 
@@ -1311,9 +1314,48 @@ class Smoke:
             if "$$$$$$$" in self.text():
                 raise SmokeError(
                     "EDIT.COM left a temporary file after a failed save")
+
+            self.log("EDIT.COM 48 KiB buffer limit")
+            img = mkdsk.DSKImage().load(ROOT / "build" / "cpm3-dist720.dsk")
+            limit = b"At the limit!!\r\n" * 3072  # 48 KiB
+            for name, data in (
+                    ("BIG.TXT", b"0123456789abcdefg\r\n" * 2700),  # 51,300 bytes
+                    ("EXACT.TXT", limit),
+                    ("MAX.TXT", limit + b"\x1a"),
+                    ("OVER.TXT", limit + b"x")):
+                img.delete_cpm_file(name)
+                if not img.add_cpm_file(name, data):
+                    raise SmokeError(f"cannot stage {name} for EDIT.COM")
+            crc = zlib.crc32(img.read_cpm_file("BIG.TXT"))
+            img.save(large)
+            self.dsk = large
+            self.boot()
+            self.command("edit big.txt", 900)
+            self.expect("EDIT.COM rejects oversized file", "File too large")
+            self.key("x", 300)
+            self.expect("EDIT.COM has no save target", "[No Name]")
+            self.key("shift+sym+s", 300)
+            self.expect("EDIT.COM save needs a name", "Save as:")
+            self.key("shift+space", 300)  # Cancel Save as.
+
+            # A separate ^Z record fits. A single extra text byte does not.
+            for name in ("EXACT.TXT", "MAX.TXT"):
+                self.key("shift+sym+o", 200)
+                self.command(name.lower(), 2000)
+                self.expect("EDIT.COM opens full buffer", f"A:{name}", "the limit!!")
+            self.key("shift+sym+o", 200)
+            self.command("over.txt", 900)
+            self.expect("EDIT.COM rejects one extra byte", "File too large")
+            self.key("x", 300)
+            self.expect("EDIT.COM keeps previous document", "A:MAX.TXT", "the limit!!")
+            self.key("shift+sym+q", 800)
+            self.wait_for(["A>"], frames=300)
+            # Read the mounted disk: emulator writes are private to zx84.
+            self.command("crc big.txt", 2300)
+            self.expect("EDIT.COM original intact", f"BIG.TXT {crc:08X}")
         finally:
             self.dsk = old_dsk
-            for path in (scratch, full):
+            for path in (scratch, full, large):
                 try:
                     path.unlink()
                 except OSError:
@@ -2346,6 +2388,68 @@ class Smoke:
         if any("CHAINTEST RETURNED" in l for l in self.history[-6:]):
             raise SmokeError("F47 with an argument returned instead of chaining")
 
+    def run_date(self) -> None:
+        """Compare DATE with independent day counts and check DATE S writes."""
+        clock = label_address("scb_date")
+        saved = self.memory(3, clock, 5)
+        epoch = date(1978, 1, 1)
+
+        def fields(day, hour, minute):
+            return ((day - epoch).days.to_bytes(2, "little")
+                    + (hour * 60 + minute).to_bytes(2, "little"))
+
+        def set_clock(data):
+            self.mcp.call("write_memory", {"bank": 3, "address": f"{clock:04X}",
+                                           "hex_bytes": data.hex()})
+
+        def enter(day, time):
+            self.command("DATE S")
+            self.expect("DATE date prompt", "DD/MM/YY", screen=self.last_output_line())
+            if day:
+                self.command(day, 300)
+            else:
+                self.key("enter", 300)
+            if time is not None:
+                self.expect("DATE time prompt", "HH:MM", screen=self.last_output_line())
+                if time:
+                    self.command(time)
+                else:
+                    self.key("enter", 500)
+
+        def check_clock(day, hour, minute):
+            if self.memory(3, clock, 4) != fields(day, hour, minute):
+                raise SmokeError("DATE S stored the wrong day or minute:\n" + self.text())
+
+        try:
+            for day in (epoch, date(2024, 2, 29), date(2026, 3, 1),
+                        date(2026, 12, 18), date(2100, 3, 1), epoch + timedelta(days=65535)):
+                weekday = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[day.weekday()]
+                set_clock(fields(day, 12, 34) + bytes([15]))
+                self.command("DATE")
+                self.expect("DATE display", f"{weekday} {day:%d/%m/%Y} 12:34:",
+                            screen=self.last_output_line())
+
+            enter("18/12/26", "12:34")
+            check_clock(date(2026, 12, 18), 12, 34)
+            self.expect("DATE S minutes", "Fri 18/12/2026 12:34:", screen=self.last_output_line())
+            enter("29/02/24", "05:06:17")
+            check_clock(date(2024, 2, 29), 5, 6)
+            if not re.fullmatch(r"Thu 29/02/2024 05:06:1[78]", self.last_output_line()):
+                raise SmokeError("DATE S seconds mismatch:\n" + self.text())
+            enter("01/03/26", "")
+            check_clock(date(2026, 3, 1), 5, 6)
+            enter("", "10:11")
+            check_clock(date(2026, 3, 1), 10, 11)
+            for day, time in (("29/02/26", None), ("18/12/26", "12-34"),
+                              ("18/12/26", "24:00"), ("18/12/26", "12:60"),
+                              ("18/12/26", "12:34:60")):
+                set_clock(fields(epoch, 1, 2) + bytes([0]))
+                enter(day, time)
+                self.expect("DATE S rejected input", "Error", screen=self.last_output_line())
+                check_clock(epoch, 1, 2)
+        finally:
+            set_clock(saved)
+
     def run_ccp(self) -> None:
         self.command("DIR", 500)
         listing = self.text()
@@ -2376,10 +2480,7 @@ class Smoke:
             raise SmokeError("SCREEN 51 did not restore scr_cols=51")
         self.expect("SCREEN 51 prompt", "A>")
 
-        # DATE.COM is built from source, so it is present on every image.
-        self.command("DATE", 700)
-        if not re.search(r"\d\d/\d\d/\d\d\d\d", self.text()):
-            raise SmokeError("DATE did not print a date:\n" + self.text())
+        self.run_date()
 
         # SUBMIT.COM and SMOKE.SUB are built from source, so they are on
         # every image.  Check both the explicit command and the implicit
@@ -2576,6 +2677,61 @@ class Smoke:
         self.expect("ERA wildcard deleted the file", "No File")
         self.command("DIR CPM3.SYS", 500)
         self.expect("ERA wildcard kept the others", "CPM3     SYS")
+
+    def run_ren_replace(self) -> None:
+        """Confirm replacement with either file read-only, then both writable."""
+        tools = str(ROOT / "tools")
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        import mkdsk  # noqa: E402
+
+        def directory():
+            # The 720K test image has 128 entries on the first reserved
+            # track's reverse side.
+            return [self.mcp.call("sector_read", {
+                "drive": 0, "track": 0, "side": 1, "sector": i, "length": 512,
+            }) for i in range(1, 9)]
+
+        def replace():
+            self.command("REN DST.TXT=SRC.TXT", 700)
+            self.expect("REN confirmation", "delete (Y/N)?", screen=self.last_output_line())
+            self.key("y", 900)
+
+        def check_file(name, contents):
+            self.command(f"TYPE {name}", 500)
+            self.expect(f"REN {name}", contents, screen=self.last_output_line())
+
+        image = mkdsk.DSKImage().load(ROOT / "build" / "cpm3-test.dsk")
+        for name, contents in (("SRC.TXT", b"source\r\n"),
+                               ("DST.TXT", b"destination\r\n"),
+                               ("RENBAK00.TMP", b"sentinel\r\n")):
+            if not image.add_cpm_file(name, contents):
+                raise SmokeError(f"cannot stage {name} for REN")
+        with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
+            old_dsk = self.dsk
+            try:
+                self.dsk = Path(tmp) / "ren.dsk"
+                image.save(self.dsk)
+                self.boot()
+                for name in ("DST.TXT", "SRC.TXT"):
+                    self.command(f"STAT {name} $R/O", 800)
+                    before = directory()
+                    replace()
+                    self.expect(f"REN read-only {name}", "Bdos Err: R/O",
+                                screen=self.last_output_line())
+                    if directory() != before:
+                        raise SmokeError(f"REN changed directory with read-only {name}")
+                    check_file("SRC.TXT", "source")
+                    check_file("DST.TXT", "destination")
+                    self.command(f"STAT {name} $R/W", 800)
+
+                replace()
+                check_file("DST.TXT", "source")
+                check_file("SRC.TXT", "No File")
+                check_file("RENBAK00.TMP", "sentinel")
+                check_file("RENBAK01.TMP", "No File")
+            finally:
+                self.dsk = old_dsk
 
     def run_ren(self) -> None:
         """REN NEW=OLD: usage, missing old, a real rename and wildcards."""
@@ -3320,7 +3476,7 @@ class Smoke:
             raise SmokeError("FDC retry/error lines:\n" + "\n".join(bad[:20]))
 
     def run_undelete(self) -> None:
-        """UNDELETE: list a deleted file, restore it, refuse a reused block.
+        """UNDELETE: list and restore a deleted file, protect live names.
 
         The restore is the F19 counterpart: CP/M marks an entry deleted by
         writing E5h over its first byte and leaves the name, extents and
@@ -3345,13 +3501,61 @@ class Smoke:
         self.expect("UNDELETE refuses the 16-bit block layout",
                     "16-bit block numbers", "only the 8-bit")
 
-        # Put DUMP.COM back via a 180K scratch image for the real check.
+        # Allocate all three versions before deleting the first. The old
+        # entry precedes the live ones and all three use distinct blocks.
+        tools = str(ROOT / "tools")
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        import mkdsk  # noqa: E402
+
         scratch = ROOT / "build" / "undelete-test.dsk"
-        shutil.copyfile(ROOT / "build" / "cpm3.dsk", scratch)
+        img = mkdsk.DSKImage().load(ROOT / "build" / "cpm3.dsk")
+        img.delete_cpm_file("DUP.TXT")
+        for user, data in ((3, b"old"), (0, b"current"), (7, b"other")):
+            slot = img._find_free_dir_entry()
+            if not img.add_cpm_file("DUP.TXT", data + b"\r\n", user=user):
+                raise SmokeError("cannot stage DUP.TXT for UNDELETE")
+            if user == 7:
+                entry = bytearray(img._read_dir_entry(slot))
+                entry[9] |= 0x80  # R/O is an attribute, not part of the name.
+                img._write_dir_entry(slot, entry)
+        img.save(scratch)
+
+        def directory():
+            return [self.mcp.call("sector_read", {
+                "drive": 0, "track": 1, "side": 0, "sector": sector,
+                "length": 512}) for sector in range(1, 5)]
+
         old_dsk = self.dsk
         self.dsk = scratch
         try:
             self.boot()
+            self.command("USER 3")
+            self.command("ERA DUP.TXT")
+            self.command("USER 0")
+            before = directory()
+            for option in ("", " U=7"):
+                self.command("UNDELETE DUP.TXT R" + option, 700)
+                self.expect("UNDELETE protects live names", "file already exists",
+                            screen=self.last_output_line())
+                if directory() != before:
+                    raise SmokeError("UNDELETE changed the directory on refusal")
+            self.command("TYPE DUP.TXT")
+            if self.last_output_line() != "current":
+                raise SmokeError("UNDELETE hid the live DUP.TXT:\n" + self.text())
+
+            self.command("UNDELETE DUP.TXT R U=3", 700)
+            self.expect("UNDELETE free destination", "Restore DUP.TXT to user 3")
+            self.command("Y", 900)
+            self.expect("UNDELETE restores separately", "Restored DUP.TXT to user 3")
+            self.command("USER 3")
+            self.command("TYPE DUP.TXT")
+            self.expect("UNDELETE recovered contents", "3A>TYPE DUP.TXT\nold")
+            self.command("USER 0")
+            self.command("TYPE DUP.TXT")
+            if self.last_output_line() != "current":
+                raise SmokeError("UNDELETE changed user 0's DUP.TXT:\n" + self.text())
+
             self.command("DIR DUMP.COM", 500)
             self.expect("180K: DUMP.COM is there", "A: DUMP     COM")
             self.command("ERA DUMP.COM", 600)
@@ -3404,25 +3608,17 @@ class Smoke:
             raise SmokeError("CRC printed no line for SMOKE.TXT:\n" + self.text())
         got = line[-1].split()[1]
 
-        # The expected value must be computed over exactly the records CP/M
-        # holds, i.e. RC * 128 bytes of the file as it sits on the image - not
-        # the source fixture (which is shorter) and not the block-padded
-        # length (which is longer).
+        # CRC.COM hashes the records on disk, including final record padding.
         tools = str(ROOT / "tools")
         if tools not in sys.path:
             sys.path.insert(0, tools)
         import mkdsk  # noqa: E402
 
         image = mkdsk.DSKImage().load(self.dsk)
-        records = None
-        for i in range(image.dir_entries):
-            entry = image._read_dir_entry(i)
-            if entry[1:12] == b"SMOKE   TXT" and entry[0] != 0xE5:
-                rc = entry[15] or 128
-                records = image.read_cpm_file("SMOKE.TXT")[:rc * 128]
-                break
-        if records is None:
-            raise SmokeError("SMOKE.TXT is not on the image")
+        try:
+            records = image.read_cpm_file("SMOKE.TXT", user=0)
+        except KeyError as exc:
+            raise SmokeError("SMOKE.TXT is not on the image") from exc
         want = f"{zlib.crc32(records) & 0xFFFFFFFF:08X}"
         if got != want:
             raise SmokeError(f"CRC SMOKE.TXT gave {got}, zlib says {want}")
@@ -3476,6 +3672,7 @@ class Smoke:
         # Check before the scratch-image format test reboots the machine.
         self.check_bank6_sentinels()
         self.check_bank5_code("after the app tests")
+        self.run_ren_replace()
         self.run_profile()
         self.run_submit_input()
         self.run_editor()

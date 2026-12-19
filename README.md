@@ -94,6 +94,13 @@ These commands are built in:
 | `HELP` | list the built-ins |
 | `A:` `B:` `C:` | change drive |
 
+If the destination exists, `REN DST.TXT=SRC.TXT` asks `delete (Y/N)?`.
+Answering `N` keeps both files. After `Y`, REN refuses the replacement if
+either file is read-only. Otherwise it saves the destination under a free
+name from `RENBAK00.TMP` through `RENBAK09.TMP` until the rename succeeds.
+If all ten names are taken, both files stay in place. If REN prints
+`Check backup`, inspect the named file before deleting it.
+
 Anything else runs the program of that name, so `EDIT LETTER.TXT` runs
 `EDIT.COM`. `DIR` and `ERA` take an option list too (`DIR [FULL]`,
 `ERA *.BAK [CONFIRM]`), and several commands can go on one line separated by
@@ -168,9 +175,13 @@ menu:
 
 EXTEND+C in the find and replace prompts switches between matching case
 (`[Aa]`) and ignoring it (`[aa]`). EDIT asks before throwing away unsaved
-changes, and saving is safe: the new text is written in full before it
-replaces the old file, so a full disc never costs you the original. Files can
-be up to about 48K.
+changes. It writes the new text in full before replacing the old file, so a
+full disc leaves the original intact.
+
+EDIT holds up to 48 KiB (49,152 bytes) of text plus an optional final Ctrl-Z.
+If you see `File too large`, press a key to dismiss it. Open keeps your
+current document. If you started EDIT with that filename, you get an empty,
+unnamed page and Save asks for a filename.
 
 ### DIR
 
@@ -236,12 +247,15 @@ to swap discs.
 
 ### UNDELETE
 
-`UNDELETE` lists the deleted files that can still be recovered
-(`UNDELETE B:` or `UNDELETE *.TXT` to narrow the list).
-`UNDELETE LETTER.TXT R` brings one back, and `R U=n` restores it into user
-area *n*. A file is only restored if nothing written since has reused its
-space, so what comes back is intact. Works on A: and B: with the standard
-+3 formats (not 720K discs).
+`UNDELETE` lists deleted directory entries. Use `UNDELETE B:` or
+`UNDELETE *.TXT` to narrow the list. `UNDELETE LETTER.TXT R` restores
+the file into user area 0. If that area already contains `LETTER.TXT`,
+UNDELETE refuses the restore. Use `UNDELETE LETTER.TXT R U=3` to recover
+the old copy separately if the name is free in user area 3.
+
+UNDELETE also refuses recovery if a live file uses any of the deleted
+file's blocks. Check the recovered contents before relying on them.
+UNDELETE works on A: and B: with standard +3 formats (not 720K discs).
 
 ### CRC
 
@@ -252,7 +266,11 @@ can check a file survived a copy to or from the +3.
 ### And the rest
 
 - `DATE` shows the date and time, `DATE S` sets them and `DATE C` keeps the
-  display running.
+  display running until you press a key. At the default `DD/MM/YY` prompt,
+  enter `18/12/26` for 18 December 2026. Two-digit years cover 1978–2077.
+  Enter a 24-hour time such as `12:34` or `12:34:56`. Omitted seconds start
+  at zero. Press Return at either prompt to keep that part of the clock.
+  Invalid input leaves both settings unchanged.
 - `DUMP file` shows a file in hex and ASCII, sized to the screen width.
 - `SUBMIT file [args]` runs a `.SUB` file of commands, with `$1`..`$9`
   replaced by the arguments. A line starting with `<` is typed into the

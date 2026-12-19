@@ -312,6 +312,11 @@ BDOS function 124 (private, used by the CCP only):
 
 ### File Operations
 
+BDOS file operations use the drive in the FCB, or the BDOS default drive
+when the drive byte is zero. A BIOS `SELDSK` call, made directly or through
+F50, selects a unit for BIOS I/O. It leaves the BDOS default unchanged.
+BDOS restores the requested unit even when its drive parameters are cached.
+
 #### F15 — Open File
 - **In**: DE=FCB address
 - **Out**: A=0 (found) or 0xFF (not found)
@@ -352,7 +357,8 @@ BDOS function 124 (private, used by the CCP only):
 #### F18 — Search Next
 - **Out**: A=entry index (0-3) or 0xFF (no more matches)
 - **Note**: Continues from previous F17. Same FCB must remain at 005Ch.
-  A `'?'` drive byte from F17 keeps matching every entry.
+  A `'?'` drive byte from F17 keeps matching every entry. An intervening
+  BIOS `SELDSK` leaves the search on the drive specified by F17.
 
 #### F19 - Delete File
 - **In**: DE=FCB address (supports wildcards)
@@ -393,10 +399,12 @@ BDOS function 124 (private, used by the CCP only):
 
 #### F23 - Rename File
 - **In**: DE=FCB address
-- **Out**: A=0 (renamed); A=0xFF and H=0 (not found); A=0xFF and H=8 (the
-  new name already exists)
+- **Out**: A=0 (renamed), A=0xFF and H=0 (not found, refused or directory
+  I/O error), A=0xFF and H=8 (the new name already exists)
 - **Note**: Bytes 1-11 = old name, bytes 17-27 = new name. Supports '?' in old.
-  The entries keep their attribute bits.
+  The entries keep their attribute bits. F23 checks that the new name
+  is free before writing. A directory error during the rename can leave
+  some extents under the new name.
   A read-only file (bit 7 of the filetype byte) is refused the same way as
   F19: A=0xFF in error mode, otherwise `Bdos Err: R/O` and a warm boot.
 
@@ -417,7 +425,10 @@ BDOS function 124 (private, used by the CCP only):
 - **Out**: A=0 (OK), 2 (disk full or write-protected), 5 (no directory
   space), 6 (random record overflow)
 - **Note**: Writes 128 bytes from DMA to arbitrary record position.  As
-  with F33, CR is left on that record.
+  with F33, CR is left on that record. F34 and F40 check the drive and
+  the open FCB's R/O attribute before creating a missing extent. A
+  read-only refusal leaves the directory unchanged. F45 selects whether
+  the call returns 2 or reports the error and warm boots.
 
 #### F35 — Compute File Size
 - **In**: DE=FCB address
@@ -433,7 +444,8 @@ BDOS function 124 (private, used by the CCP only):
 
 #### F40 — Write Random with Zero Fill
 - **In**: DE=FCB (R0/R1/R2 set)
-- **Out**: A=0 (OK), 5 (no directory space), 6 (random record overflow)
+- **Out**: A=0 (OK), 2 (disk full or write-protected), 5 (no directory
+  space), 6 (random record overflow)
 - **Note**: Same as F34, except that a newly allocated data block is
   filled with zeros before the record is written (CP/M 3 semantics, so an
   all-zero record identifies an unwritten random record). The fill writes
@@ -493,6 +505,9 @@ BDOS function 124 (private, used by the CCP only):
   (0x63) is the high byte of `scb_tpa`, the last byte: a get there returns
   just that byte (H=0) and a set word stores only its low byte, so word
   accesses cannot run into the visible BIOS table after the SCB.
+- The Open CP/M field `scb_datefmt` at offset 0x0D controls DATE's input
+  and display order. Values 0, 1 (default) and 2 select month/day/year,
+  day/month/year and year-month-day respectively.
 
 #### F50 — Direct BIOS Call
 - **In**: DE=PB (parameter block address)
@@ -532,6 +547,9 @@ BDOS function 124 (private, used by the CCP only):
 
 #### F104 — Set Date/Time
 - **In**: DE=address of 4-byte date/time: `[days_lo, days_hi, hour_BCD, min_BCD]`
+- The day count starts at zero on Sunday, 1 January 1978. F104 clears
+  seconds. DATE S uses F49 to set explicit seconds in `scb_sec` (offset
+  0x5C, binary) or to change just the day count in `scb_date` (0x58).
 
 #### F105 — Get Date/Time
 - **In**: DE=address of a 4-byte DAT

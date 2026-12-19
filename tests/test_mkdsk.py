@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -66,6 +67,8 @@ class AddAndDelete(unittest.TestCase):
         self.assertIsNone(dsk._find_free_dir_entry())
         with self.assertRaises(ValueError):
             dsk.add_cpm_file("OVER.TXT", b"x")
+        with self.assertRaises(ValueError):
+            dsk.add_cpm_file("EMPTY.TXT", b"")
 
         # Deleting one entry makes room again.
         self.assertTrue(dsk.delete_cpm_file("F00.TXT"))
@@ -113,6 +116,68 @@ class Extents(unittest.TestCase):
 
 
 class RoundTrip(unittest.TestCase):
+    def test_empty_and_short_files_use_only_their_records(self):
+        for fmt in ("180k", "720k"):
+            with self.subTest(fmt=fmt), tempfile.TemporaryDirectory() as tmp:
+                dsk = mkdsk.DSKImage(fmt)
+                self.assertTrue(dsk.add_cpm_file("EMPTY.TXT", b""))
+                self.assertTrue(dsk.add_cpm_file("TINY.BIN", b"abc"))
+                path = Path(tmp) / "files.dsk"
+                dsk.save(path)
+                loaded = mkdsk.DSKImage().load(path)
+
+                self.assertEqual(loaded.list_files(),
+                                 [("EMPTY.TXT", 0, 0), ("TINY.BIN", RECORD, 0)])
+                [(_, empty)] = entries_for(loaded, b"EMPTY   TXT")
+                self.assertEqual(empty[12:], bytes(20))
+                self.assertEqual(loaded.read_cpm_file("EMPTY.TXT"), b"")
+                self.assertEqual(loaded.read_cpm_file("TINY.BIN"),
+                                 b"abc" + b"\x1a" * (RECORD - 3))
+
+    def test_out_of_order_extents_across_ex_rollover(self):
+        dsk = mkdsk.DSKImage("720k")
+        data = b"".join(bytes([i]) * 16384 for i in range(32)) + b"!" * RECORD
+        self.assertTrue(dsk.add_cpm_file("BIG.BIN", data))
+        extents = entries_for(dsk, b"BIG     BIN")
+        for (index, _), (_, entry) in zip(extents, reversed(extents)):
+            dsk._write_dir_entry(index, entry)
+        self.assertEqual(dsk.list_files(), [("BIG.BIN", len(data), 0)])
+        self.assertEqual(dsk.read_cpm_file("BIG.BIN"), data)
+
+    def test_user_required_only_when_name_is_ambiguous(self):
+        dsk = mkdsk.DSKImage()
+        first, second = b"A" * RECORD, b"B" * RECORD
+        self.assertTrue(dsk.add_cpm_file("SAME.TXT", first, user=7))
+        self.assertEqual(dsk.read_cpm_file("same.txt"), first)
+        self.assertTrue(dsk.add_cpm_file("SAME.TXT", second, user=0))
+        with self.assertRaisesRegex(ValueError, "user"):
+            dsk.read_cpm_file("SAME.TXT")
+        self.assertEqual(dsk.read_cpm_file("SAME.TXT", user=7), first)
+        self.assertEqual(dsk.read_cpm_file("SAME.TXT", user=0), second)
+        with self.assertRaises(KeyError):
+            dsk.read_cpm_file("SAME.TXT", user=1)
+
+    def test_extract_cli_selects_one_user_area(self):
+        dsk = mkdsk.DSKImage()
+        dsk.add_cpm_file("SAME.TXT", b"A" * RECORD, user=7)
+        dsk.add_cpm_file("SAME.TXT", b"B" * RECORD, user=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "users.dsk"
+            dsk.save(path)
+            extract = [sys.executable, mkdsk.__file__, "extract", str(path)]
+            listing = subprocess.run(extract + ["--user", "0"], check=True,
+                                     capture_output=True, text=True)
+            self.assertEqual(listing.stdout.split(), ["SAME.TXT", "128", "bytes", "user", "0"])
+
+            cmd = extract + ["SAME.TXT", "-o", tmp]
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--user", result.stderr)
+            output = Path(tmp) / "SAME.TXT"
+            self.assertFalse(output.exists())
+            subprocess.run(cmd + ["--user", "7"], check=True, capture_output=True)
+            self.assertEqual(output.read_bytes(), b"A" * RECORD)
+
     def test_save_and_load_preserve_directory_and_data(self):
         dsk = mkdsk.DSKImage("180k")
         dsk.set_disc_spec()
@@ -126,6 +191,7 @@ class RoundTrip(unittest.TestCase):
 
         self.assertEqual(loaded.dsm, 174)
         self.assertEqual(file_bytes(loaded, b"ROUND   BIN", len(data)), data)
+        self.assertEqual(loaded.read_cpm_file("ROUND.BIN"), data.ljust(24 * RECORD, b"\x1a"))
         # The AMSDOS spec written by set_disc_spec survives the round trip.
         self.assertEqual(loaded.tracks[0][0][0], 0)
         self.assertEqual(loaded.tracks[0][0][7], loaded.dir_blocks)

@@ -1226,14 +1226,13 @@ test12:
 
 test13:
     ; === T13: R/O protection, then cleanup ===
-    ; T12 deliberately leaves TEST.TMP read-only.  F19 (delete) and F23
-    ; (rename) must refuse it and leave the file alone; after clearing the
-    ; R/O attribute both must succeed.
+    ; T12 leaves TEST.TMP read-only with extents 0 and 1. Delete, rename
+    ; and random writes must leave its directory entries unchanged.
     ld de, msg_t13
     ld c, 9
     call BDOS
 
-    ; F45 = FFh so a R/O error returns 0xFF instead of aborting the test.
+    ; F45 = FFh returns errors without aborting the test.
     ld e, 0xFF
     ld c, 45
     call BDOS
@@ -1277,6 +1276,36 @@ test13:
     call BDOS
     cp 0xFF
     jp z, .t13_fail         ; it must still exist
+
+    ; Both random write calls must refuse a missing extent before creating
+    ; its directory entry. F17 finds even an empty extent with RC = 0.
+    ld hl, 256              ; first record of EX=2
+    ld (FCB1 + 33), hl
+    ld de, FCB1
+    ld c, 34                ; F34: Write Random
+    call BDOS
+    cp 2
+    jp nz, .t13_fail
+    ld hl, 384              ; first record of EX=3
+    ld (FCB1 + 33), hl
+    ld de, FCB1
+    ld c, 40                ; F40: Write Random with Zero Fill
+    call BDOS
+    cp 2
+    jp nz, .t13_fail
+
+    ld a, 2
+.check_absent:
+    ld (FCB1 + 12), a
+    ld de, FCB1
+    ld c, 17                ; F17: Search First for this exact extent
+    call BDOS
+    cp 0xFF
+    jp nz, .t13_fail
+    ld a, (FCB1 + 12)
+    inc a
+    cp 4
+    jr c, .check_absent
 
     ; --- Clear R/O, then delete succeeds -------------------------------
     call clear_fcb
@@ -3429,6 +3458,18 @@ test30:
 
     ld a, 7
     ld (t30_step), a
+    ; BDOS has B: cached. An intervening BIOS SELDSK of A: must not
+    ; redirect a sequential read from the open B: file.
+    call .t30_select_a
+    jp z, .t30_fail
+    ld de, FCB1
+    ld c, 20
+    call BDOS
+    or a
+    jp nz, .t30_fail
+    ld a, (DMA)
+    cp 0x5A
+    jp nz, .t30_fail
     xor a
     call .t30_read
     jp nz, .t30_fail
@@ -3530,6 +3571,39 @@ test30:
     cp e
     jp nz, .t30_fail
 
+    ; The '?' drive scan returns consecutive entries, so the first two
+    ; results must deliver the same 128-byte directory record from B:.
+    ld a, 13
+    ld (t30_step), a
+    call clear_fcb
+    ld a, '?'
+    ld (FCB1), a
+    ld de, FCB1
+    ld c, 17
+    call BDOS
+    or a
+    jp nz, .t30_fail
+    ld hl, DMA
+    ld de, t44_buf
+    ld bc, 128
+    ldir
+    call .t30_select_a
+    jp z, .t30_fail
+    ld c, 18
+    call BDOS
+    cp 1
+    jp nz, .t30_fail
+    ld hl, DMA
+    ld de, t44_buf
+    ld b, 128
+.t30_compare:
+    ld a, (de)
+    cp (hl)
+    jp nz, .t30_fail
+    inc hl
+    inc de
+    djnz .t30_compare
+
     ld a, (t30_save_drive)
     ld e, a
     ld c, 14
@@ -3581,6 +3655,20 @@ test30:
     ld c, 9
     call BDOS
     ret
+
+; .t30_select_a - BIOS SELDSK via F50, leaving the BDOS default at B:.
+;   In:       none
+;   Out:      HL = DPH, Z on failure
+;   Clobbers: AF, BC, DE
+.t30_select_a:
+    ld de, .t30_select_pb
+    ld c, 50
+    call BDOS
+    ld a, h
+    or l
+    ret
+.t30_select_pb:
+    db 9, 0, 0, 0, 1, 0, 0, 0  ; C=0 (A:), E=1 (already logged in)
 
 ; .t30_free - B: free records (128-byte units) in HL; carry = error.
 .t30_free:

@@ -1756,13 +1756,15 @@ bf_f37:
 ; BDOS file functions that hold IX = fcb_buf don't have to.
 ; ==========================================================================
 select_drive:
-    ; Fast path: same drive as last successful select — cached_* still apply,
-    ; and ALV is up to date (F13 invalidates cached_drive on Reset). Skip
-    ; sel_disk / DPB refetch / build_alv entirely.
+    ; The cached DPB and ALV survive a program's BIOS SELDSK, but the
+    ; selected unit can change. Restore it even on a cache hit.
     ld c, a                    ; C = drive — preserved across BIOS calls
     ld a, (cached_drive)
     cp c
-    ret z
+    jr nz, .miss
+    ld (disk_drive), a         ; same selection as SELDSK with E=1
+    ret
+.miss:
     ld a, c
     push ix                    ; fdc_login (via BIOS) clobbers IX
     push bc                    ; .select_body/build_alv clobbers BC; keep requested drive in C
@@ -2682,16 +2684,8 @@ bf_f21_core:
     ; this operation.
     call select_fcb_drive
     jp c, .wseq_error
-    call is_fcb_readonly
-    jp nz, .wseq_ro
-    ; A file opened from a read-only directory entry carries the R/O
-    ; attribute in its filetype byte (bit 7).  Refuse the write like CP/M.
-    bit 7, (ix + 9)
-    jr z, .wseq_writable
-    ld a, 2
-    call ro_error
-    jr .wseq_ro
-.wseq_writable:
+    call check_write_access
+    jr nz, .wseq_ro
 
     ; If CR == 128 this extent is full — create a new extent first
     ld a, (ix + 32)            ; CR
@@ -2812,6 +2806,22 @@ bf_f21_core:
     call create_fcb_extent
     jp nc, .wseq_do
     jr .wseq_full
+
+; check_write_access — Check both drive and file before allocating an extent.
+;   In:  IX = open FCB, drive selected
+;   Out: A = 0/Z if writable, 2/NZ on a returning F45 read-only error
+; @proc check_write_access
+; @out   a
+; @out   zero
+; @clobbers af,bc,de,hl
+; @end
+check_write_access:
+    call is_fcb_readonly
+    ret nz
+    bit 7, (ix + 9)            ; T1' = file marked R/O by Open
+    ret z
+    ld a, 2
+    jp ro_error
 
 ; ------------------------------------------------------------------
 ; @proc wseq_close_cur
@@ -3003,7 +3013,7 @@ bf_f22:
 
 ; F23: Rename File
 ;   In:  DE = FCB. Bytes 1-11 = old name, bytes 17-27 = new name.
-;   Out: HL = 0 (OK), 0xFF (not found)
+;   Out: HL = 0 (OK), 00FFh (missing, refused or I/O error), 08FFh (exists)
 ;   Clobbers: AF, BC, DE, HL
 ; @proc bf_f23
 ; @param %fcb:u16   de
@@ -3017,9 +3027,9 @@ bf_f23:
     pop bc
     ; Select drive from FCB (or cur_disk if FCB[0]=0). Don't touch cur_disk.
     call setup_select_fcb(de)
-    jr c, .ren_none            ; invalid drive → not found
+    jp c, .ren_none            ; invalid drive → not found
     call is_fcb_readonly
-    jr nz, .ren_none           ; read-only → not renamed
+    jp nz, .ren_none           ; read-only → not renamed
 
     ; The new name must not exist yet (extended error 8, as CP/M 3).
     ; Its EX slot (byte 28) is never copied, so '?' can stand in for it.
@@ -3031,6 +3041,11 @@ bf_f23:
     ex de, hl                  ; DE = FCB + 16: the new name as an FCB
     call find_name
     jr z, .ren_exists
+    ; Only a complete scan proves that the new name is free.
+    ld hl, (cached_drm)
+    xor a
+    sbc hl, bc
+    jr nc, .ren_none
 
     ; Rename every extent of the old name
     ld (ix + 12), '?'
@@ -3089,6 +3104,8 @@ bf_f23:
 
     pop bc
     pop de
+    or a
+    jr nz, .ren_none           ; a failed write must not authorise backup deletion
     inc b
     inc de
     jr .ren_scan
@@ -3106,6 +3123,12 @@ bf_f23:
     jp bdos_ret
 
 .ren_done:
+    ; read_dir_entry sets carry on both end of directory and read error.
+    ; A short scan cannot confirm that every extent was renamed.
+    ld hl, (cached_drm)
+    or a
+    sbc hl, de
+    jr nc, .ren_none
     ld a, b
     or a
     jr z, .ren_none
@@ -3366,13 +3389,14 @@ fcb_user:
 ; @proc find_name
 ; @param %fcb:u16 de
 ; @out   zero
-; @clobbers af,bc,de,hl,iy
+; @out   bc
+; @clobbers af,de,hl,iy
 ; @end
 ; find_name — Is there a directory entry matching the FCB at DE?
 ;   In:  DE = FCB in common or bank-4 memory (match_fcb rules: '?' matches
 ;        anything, so EX = '?' finds any extent of the name)
-;   Out: Z = found, NZ = none
-;   Clobbers: AF, BC, DE, HL
+;   Out: Z = found, NZ = none. BC = matching index or first unread index.
+;   Clobbers: AF, DE, HL, IY
 find_name:
     ld bc, 0                   ; BC = entry index
 .loop:
@@ -3475,7 +3499,8 @@ create_fcb_extent:
 
 ; F34: Write Random
 ;   In:  DE = FCB (R0/R1/R2 set)
-;   Out: A = 0 (OK), 5 (directory full), 6 (out of range)
+;   Out: A = 0 (OK), 2 (disk full or R/O), 5 (directory full), 6 (out of range)
+;   F34 and F40 check write access before creating a missing extent.
 ;   Clobbers: AF, BC, DE, HL
 ; @proc bf_f34
 ; @param %fcb:u16   de
@@ -3511,7 +3536,7 @@ wr_random:
     call select_fcb_drive
     ld a, 6                    ; invalid drive: random record out of range
     jr c, .wrrand_ret
-    call is_fcb_readonly
+    call check_write_access
     jr nz, .wrrand_ret
     call find_fcb_extent
     jr z, .wrrand_write
@@ -5582,37 +5607,32 @@ bf_f17:
     ld hl, 0
     ld (search_pos), hl        ; Start from entry 0
 
-    ; Make sure drive is selected ('?' is the match-all directory scan)
-    call f17_select_drive
-    jr c, .f17_bad
-
     jr search_next_entry
 
-.f17_bad:
-    ld a, 0xFF
-    ld l, a
-    ld h, 0
-    jp bdos_ret
-
-; F18: Search Next
+; F18: Search Next — resume on the search FCB's drive even after BIOS SELDSK.
 ; @proc bf_f18
 ; @param %param:u16 de
 ; @param %func:u8   c
 ; @out   a
 ; @out   hl
-; @clobbers af,bc,de,hl,iy
+; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f18:
     pop de
     pop bc
-    ; Continue from search_pos
+    ld ix, (search_fcb)
 
+; search_next_entry — IX = search FCB. Select its drive and scan from search_pos.
 ; @proc search_next_entry
 ; @out   a
 ; @out   hl
 ; @clobbers af,bc,de,hl,iy
 ; @end
 search_next_entry:
+    ; A BIOS SELDSK can intervene between F17 and F18. Both calls use
+    ; the search FCB's drive, including '?' for the default drive.
+    call f17_select_drive
+    jr c, .not_found
     ld de, (search_pos)
 .loop:
     push de

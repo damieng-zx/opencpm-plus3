@@ -7,11 +7,11 @@
 ;   DATE C         — continuous display (press any key to exit)
 ;
 ; Date system: 16-bit days since 1978-01-01 in SCB.
-;   Day 1 = Sunday, January 1, 1978.
-;   Time stored as BCD hour, BCD min, BCD sec.
+;   Day 0 = Sunday, January 1, 1978.
+;   F105 returns BCD hours and minutes in the DAT, BCD seconds in A.
 ;
 ; Build:
-;   sjasmplus --raw=build/date.com src/util/date.asm
+;   sjasmplus --raw=build/date.com build/zpa/date.asm
 
     ORG 0100h
 
@@ -23,12 +23,11 @@ F_CWRITE    EQU 2
 F_CWSTR     EQU 9
 F_CRSTR     EQU 10
 F_CSTAT     EQU 11
-F_SETDMA    EQU 26
-F_GETSCB    EQU 49
+F_SCB       EQU 49
 F_SETTOD    EQU 104
 F_GETTOD    EQU 105
 
-SCB_DATEFMT EQU 0Ch         ; SCB date format: 0=US, 1=UK, 2=YMD
+SCB_DATEFMT EQU 0Dh         ; SCB date format: 0=US, 1=UK, 2=YMD
 
 ; ============================================================
 ; Entry point
@@ -98,12 +97,12 @@ do_set:
 .pdate:
     ld c, F_CWSTR
     call BDOS_ENTRY
-    call read_line          ; read into inbuf, returns length in A
-    ld (saved_len), a
-    call crlf
-    ld a, (saved_len)
+    call read_line
+    ld (date_len), a
     or a
     jr z, .ask_time
+    cp 8
+    jr nz, .err
     ld hl, inbuf + 2
     call parse_date
     jr c, .err
@@ -113,20 +112,42 @@ do_set:
     ld c, F_CWSTR
     call BDOS_ENTRY
     call read_line
-    ld (saved_len), a
-    call crlf
-    ld a, (saved_len)
     or a
-    jr z, .commit
+    jr z, .date_only
     ld hl, inbuf + 2
     call parse_time
     jr c, .err
 
+    ; Take today's date at commit time if the date prompt was skipped.
+    ld a, (date_len)
+    or a
+    jr nz, .commit
+    ld de, tod_buf
+    ld c, F_GETTOD
+    call BDOS_ENTRY
+    ld hl, (tod_buf)
+    ld (tod_set), hl
 .commit:
     ld de, tod_set
     ld c, F_SETTOD
     call BDOS_ENTRY
-    jr do_display
+    ; F104 clears seconds. Only an explicit HH:MM:SS needs another write.
+    ld a, (set_sec)
+    or a
+    jp z, do_display
+    ld de, scb_sec_pb
+    jr .write_scb
+
+.date_only:
+    ; Leave the ticking clock alone. Two empty answers only show the time.
+    ld a, (date_len)
+    or a
+    jp z, do_display
+    ld de, scb_date_pb
+.write_scb:
+    ld c, F_SCB
+    call BDOS_ENTRY
+    jp do_display
 
 .err:
     ld de, str_err
@@ -143,12 +164,10 @@ do_set:
 ; @clobbers af,bc,de,hl
 ; @end
 display_tod:
-    ; Get date/time → DMA buffer tod_buf
     ld de, tod_buf
-    ld c, F_SETDMA
-    call BDOS_ENTRY
     ld c, F_GETTOD
     call BDOS_ENTRY
+    ld (tod_buf + 4), a     ; F105 returns BCD seconds separately
 
     ; Decode day count into year/month/day/weekday
     ld hl, (tod_buf)        ; HL = days (LE word)
@@ -237,175 +256,125 @@ display_tod:
     jp print_bcd2
 
 ; ============================================================
-; print_year4 — print 4-digit year from year_v (78=1978, 126=2026)
-; Y2K: century = 19 + year/100
-; ============================================================
+; print_year4 — print the calendar year, including 2156 and 2157
 ; @proc print_year4
-; @clobbers af,bc,de
+; @clobbers af,bc,de,hl
 ; @end
 print_year4:
     ld a, (year_v)
-    ld b, a
-    ld c, 100
-    call div_bc             ; A = quotient (0/1/2), B = year mod 100
-    push bc                 ; save B=year_mod100 (BDOS calls in print_d2 clobber B)
-    add a, 19               ; century (19 or 20...)
-    call print_d2
-    pop bc                  ; restore B = year mod 100
+    ld l, a
+    ld h, 0
+    ld de, 1978
+    add hl, de
+    ld de, 100
+    ld b, 0
+.century:
+    or a
+    sbc hl, de
+    jr c, .done
+    inc b
+    jr .century
+.done:
+    add hl, de
+    push hl
     ld a, b
+    call print_d2
+    pop hl
+    ld a, l
     jp print_d2
 
-; ============================================================
-; compute_date — convert 16-bit days in HL to
-;   year_v (78=1978), month_v (1-12), day_v (1-31), wday_v (0=Sun)
-;
+; compute_date — split a zero-based day count into calendar fields.
 ; @proc compute_date
-; @param %days:u16  hl             ; day count (day 1 = Jan 1 1978 = Sunday)
-; @out   year_v                    ; year since 1900 (78=1978)
-; @out   month_v                   ; month 1-12
-; @out   day_v                     ; day 1-31
-; @out   wday_v                    ; weekday 0=Sun
+; @param %days:u16 hl        ; day 0 = Sunday, 1 January 1978
+; @out year_v                ; years since 1978
+; @out month_v               ; 1..12
+; @out day_v                 ; 1..31
+; @out wday_v                ; 0=Sun
 ; @clobbers af,bc,de,hl
 ; @end
 compute_date:
-    inc hl                  ; scb_date is 0-based; compute uses 1-based
-    ; weekday = (HL - 1) mod 7  (day 1 = index 0 = Sunday)
     push hl
-    dec %days
-    call mod7_hl            ; A = HL mod 7
+    call mod7_hl
     ld (wday_v), a
-    pop hl                  ; restore HL = days
-
-    ; Subtract year lengths from HL until HL <= year_length
-    ld a, 78
-    ld (year_v), a
-
-.yr_loop:
-    ld a, (year_v)
-    and 3
-    jr nz, .yr_365
-    ld bc, 366
-    jr .yr_cmp
-.yr_365:
-    ld bc, 365
-.yr_cmp:
-    ; if HL <= BC: done
-    call hl_le_bc
-    jr c, .yr_done          ; HL <= BC → stop
-    ; HL -= BC; year++
+    pop hl
+    ld d, 0
+.year:
+    call year_length
     xor a
     sbc hl, bc
-    ld a, (year_v)
-    inc a
+    jr c, .in_year
+    inc d
+    jr .year
+.in_year:
+    add hl, bc
+    ld a, d
     ld (year_v), a
-    jr .yr_loop
-.yr_done:
-    ; HL = day-of-year (1..366)
-    ld (doy_v), hl
-
-    ; leap_bias: year%4==0 AND doy>59 → 1 else 0
+    ld e, 1
+.month:
+    call month_length
     xor a
-    ld (leap_v), a
-    ld a, (year_v)
-    and 3
-    jr nz, .no_lb
-    ld hl, (doy_v)
-    ld de, 59
-    call hl_gt_de           ; HL > 59?
-    jr nc, .no_lb
-    ld a, 1
-    ld (leap_v), a
-.no_lb:
-
-    ; Find month: scan from 12 down to 1
-    ; Find largest m such that month_days[m-1] + leap_bias < doy
-    ld b, 12
-.mon_loop:
-    ; effective leap bias: 0 if month index < 2 (Jan=0, Feb=1)
-    ld a, b
-    dec a                   ; 0-based month index
-    cp 2
-    jr c, .lb0
-    ld a, (leap_v)
-    jr .lb_ok
-.lb0:
-    xor a
-.lb_ok:
-    push af                 ; save leap bias (in A)
-
-    ; HL = month_days[b-1]
-    ld a, b
-    dec a                   ; 0-based
-    call mdays              ; HL = cumul days before this month
-
-    ; HL += leap_bias
-    pop de                  ; E = leap bias
-    ld a, l
-    add a, e
-    ld l, a
-    ld a, h
-    adc a, 0
-    ld h, a
-
-    ; if HL < doy_v: found this month
-    ld de, (doy_v)
-    call hl_lt_de           ; HL < DE?
-    jr c, .mon_ok
-    dec b
-    jr nz, .mon_loop
-    ld b, 1
-.mon_ok:
-    ld a, b
+    sbc hl, bc
+    jr c, .in_month
+    inc e
+    jr .month
+.in_month:
+    add hl, bc
+    ld a, e
     ld (month_v), a
-
-    ; day = doy - (month_days[month-1] + leap_bias)
-    ld a, b
-    dec a
-    call mdays              ; HL = month_days[month-1]
-    ld a, b
-    dec a
-    cp 2
-    jr c, .lb0b
-    ld a, (leap_v)
-    jr .lb_ok2
-.lb0b:
-    xor a
-.lb_ok2:
-    ld e, a
-    ld a, l
-    add a, e
-    ld l, a
-    ld a, h
-    adc a, 0
-    ld h, a                 ; HL = month_days[m-1] + leap_bias
-    ld de, (doy_v)
-    ; day = DE - HL
-    ex de, hl               ; HL = doy_v, DE = m_days+lb
-    xor a
-    sbc hl, de              ; HL = doy - (m_days+lb)
+    inc l
     ld a, l
     ld (day_v), a
     ret
 
-; ============================================================
-; mdays — get cumulative days before month A (0-based)
-;
-; @proc mdays
-; @param %month:u8  a              ; 0-based month index
-; @out   hl                        ; month_days_tbl[A] (word)
-; @clobbers af,de,hl
+; leap_year — 2100 is the only skipped leap year in 1978..2157.
+; @proc leap_year
+; @param %year:u8 d          ; years since 1978
+; @out zero                  ; Z for a leap year
+; @clobbers af
 ; @end
-mdays:
-    and 0Fh
-    ld hl, month_days_tbl
-    ld e, a
-    ld d, 0
-    add hl, de
-    add hl, de              ; HL += A*2 (each entry is word)
-    ld a, (hl)
-    inc hl
-    ld h, (hl)
-    ld l, a
+leap_year:
+    ld a, %year
+    cp 2100 - 1978
+    jr nz, .regular
+    inc a                   ; NZ
+    ret
+.regular:
+    add a, 2                ; 1978 mod 4 = 2
+    and 3
+    ret
+
+; @proc year_length
+; @param %year:u8 d          ; years since 1978
+; @out bc                    ; days in year
+; @clobbers af
+; @end
+year_length:
+    ld bc, 365
+    call leap_year
+    ret nz
+    inc bc
+    ret
+
+; @proc month_length
+; @param %year:u8 d          ; years since 1978
+; @param %month:u8 e         ; 1..12
+; @out bc                    ; days in month
+; @clobbers af
+; @end
+month_length:
+    push hl
+    ld hl, month_lengths - 1
+    ld c, %month
+    ld b, 0
+    add hl, bc
+    ld c, (hl)
+    pop hl
+    ld a, %month
+    cp 2
+    ret nz
+    call leap_year
+    ret nz
+    inc c
     ret
 
 ; ============================================================
@@ -456,81 +425,6 @@ div_bc:
     jr .lp
 .done:
     ld a, d
-    ret
-
-; ============================================================
-; hl_le_bc — test HL <= BC  (carry set if true)
-;
-; @proc hl_le_bc
-; @param %lhs:u16  hl
-; @param %rhs:u16  bc
-; @out   carry                     ; set if HL <= BC
-; @clobbers af
-; @end
-hl_le_bc:
-    ; HL <= BC  ⟺  NOT (HL > BC)
-    ld a, h
-    cp b
-    jr c, .yes              ; H < B → HL < BC → HL <= BC ✓
-    jr nz, .no              ; H > B → HL > BC
-    ld a, l
-    cp c
-    jr z, .yes              ; H==B, L==C → HL==BC ✓
-    jr nc, .no              ; L > C → HL > BC
-.yes:
-    scf
-    ret
-.no:
-    or a
-    ret
-
-; ============================================================
-; hl_gt_de — test HL > DE  (carry set if true)
-;
-; @proc hl_gt_de
-; @param %lhs:u16  hl
-; @param %rhs:u16  de
-; @out   carry                     ; set if HL > DE
-; @clobbers af
-; @end
-hl_gt_de:
-    ld a, h
-    cp d
-    jr c, .no
-    jr nz, .yes
-    ld a, l
-    cp e
-    jr z, .no               ; HL == DE → not >
-    jr nc, .yes
-.no:
-    or a
-    ret
-.yes:
-    scf
-    ret
-
-; ============================================================
-; hl_lt_de — test HL < DE  (carry set if true)
-;
-; @proc hl_lt_de
-; @param %lhs:u16  hl
-; @param %rhs:u16  de
-; @out   carry                     ; set if HL < DE
-; @clobbers af
-; @end
-hl_lt_de:
-    ld a, h
-    cp d
-    jr c, .yes
-    jr nz, .no
-    ld a, l
-    cp e
-    jr c, .yes
-.no:
-    or a
-    ret
-.yes:
-    scf
     ret
 
 ; ============================================================
@@ -610,7 +504,7 @@ crlf:
     jp BDOS_ENTRY
 
 ; ============================================================
-; get_datefmt — SCB[0Ch] → A (0=US, 1=UK, 2=YMD)
+; get_datefmt — SCB[0Dh] → A (0=US, 1=UK, 2=YMD)
 ;
 ; @proc get_datefmt
 ; @out a                           ; 0=US, 1=UK, 2=YMD
@@ -618,10 +512,12 @@ crlf:
 ; @end
 get_datefmt:
     ld de, scb_fmt_pb
-    ld c, F_GETSCB
+    ld c, F_SCB
     call BDOS_ENTRY
     ld a, l
-    and 3
+    cp 3
+    ret c
+    ld a, 1                 ; default UK
     ret
 
 ; ============================================================
@@ -629,7 +525,7 @@ get_datefmt:
 ;
 ; @proc read_line
 ; @out a                           ; length of input
-; @clobbers af,bc,de
+; @clobbers af,bc,de,hl
 ; @end
 read_line:
     ld a, 20
@@ -639,6 +535,7 @@ read_line:
     ld de, inbuf
     ld c, F_CRSTR
     call BDOS_ENTRY
+    call crlf
     ld a, (inbuf + 1)
     ret
 
@@ -657,7 +554,9 @@ parse_date:
     ld b, a
     call skip_sep
     jr c, .err
+    push bc                 ; p2d uses B and C for its two digits
     call p2d                ; second field → A
+    pop bc
     jr c, .err
     ld c, a
     call skip_sep
@@ -701,41 +600,68 @@ parse_date:
     ld (cd_day), a
     ld a, b
 .got_y:
-    ; Pivot 2-digit year: < 78 → add 100 (so "26" → 126 = 2026)
-    cp 78
-    jr nc, .no_pivot
+    ; Two-digit input spans 1978..2077. Store the offset from 1978.
+    sub 78
+    jr nc, .year
     add a, 100
-.no_pivot:
+.year:
     ld (cd_year), a
-    call days_from_ymd      ; → tod_set[0..1]
-    xor a                   ; clear carry = success
-    ret
+    jp days_from_ymd
 .err:
     scf
     ret
 
 ; ============================================================
-; parse_time — parse HH:MM[:SS] at HL
-;   Fills tod_set[2..3] (hour BCD, min BCD)
-;
+; parse_time — HH:MM or HH:MM:SS, with binary seconds for SCB[5Ch].
 ; @proc parse_time
-; @param %buf:u16  hl
-; @out   carry                     ; set on error
+; @param %buf:u16 hl
+; @out carry                 ; set on error
 ; @clobbers af,bc,de,hl
 ; @end
 parse_time:
+    ld a, (inbuf + 1)
+    cp 5
+    jr z, .hour
+    cp 8
+    jr nz, .err
+.hour:
     call p2d
     jr c, .err
-    call bcd2               ; A = BCD
+    cp 24
+    jr nc, .err
+    call bcd2
     ld (tod_set + 2), a
-    call skip_sep
-    jr c, .err
-    call p2d
+    call parse_mm_ss
     jr c, .err
     call bcd2
     ld (tod_set + 3), a
-    ; Optional seconds — ignore (F104 only takes hour/min)
-    or a
+    ld a, (inbuf + 1)
+    cp 5
+    ret z                   ; F104 sets seconds to zero
+    call parse_mm_ss
+    ret c
+    ld (set_sec), a
+    ret
+.err:
+    scf
+    ret
+
+; @proc parse_mm_ss
+; @param %ptr:u16 hl         ; colon followed by two digits
+; @out a                     ; 0..59
+; @out hl                    ; next input byte
+; @out carry                 ; set on error
+; @clobbers f,bc
+; @end
+parse_mm_ss:
+    ld a, (%ptr)
+    cp ':'
+    jr nz, .err
+    inc %ptr
+    call p2d
+    ret c
+    cp 60
+    ccf
     ret
 .err:
     scf
@@ -816,87 +742,48 @@ skip_sep:
     ret
 
 ; ============================================================
-; days_from_ymd — compute day count from cd_year/month/day
-;   → stores 16-bit result in tod_set[0..1]
-;
+; days_from_ymd — validate cd_year/month/day and store the zero-based
+; day count in tod_set. Use the same lengths as compute_date.
 ; @proc days_from_ymd
+; @out carry                 ; set for an invalid month or day
 ; @clobbers af,bc,de,hl
 ; @end
 days_from_ymd:
-    ld a, (cd_year)
-    ld b, a                 ; B = year (78..255)
-
-    ; 365 * (year - 78)
-    ld a, b
-    sub 78
-    ld l, a
-    ld h, 0                 ; HL = year-78
-    ; Multiply HL by 365
-    push bc
-    ld b, h
-    ld c, l                 ; BC = year-78
+    ld a, (cd_month)
+    dec a
+    cp 12
+    jr nc, .err
     ld hl, 0
-    ld de, 365
-.mul:
-    ld a, b
-    or c
-    jr z, .mul_done
-    add hl, de
-    dec bc
-    jr .mul
-.mul_done:
-    pop bc                  ; B = year
-
-    ; DE = 365*(year-78); HL will accumulate total
-    ex de, hl
-
-    ; Add month_days[month-1]
-    ld a, (cd_month)
-    dec a                   ; 0-based
-    push bc
-    push de
-    call mdays              ; HL = month_days[m-1]
-    pop de
-    pop bc
-    add hl, de              ; HL += 365*(y-78)
-
-    ; Add day
-    ld a, (cd_day)
-    ld e, a
     ld d, 0
-    add hl, de
-
-    ; Subtract ld(78, 0) = 19
-    ld de, 19
-    xor a
-    sbc hl, de
-
-    ; Add ld(year, month-1)
-    ; ld(y,m) = y/4  (logical right shift, carry-independent)
-    ld a, b
-    srl a
-    srl a                   ; A = year >> 2 = year/4
-    ; y=78: 19 ✓   y=80: 20 ✓   y=126: 31 ✓
-    ld e, a
-    ld d, 0                 ; DE = year/4
-    ; Subtract 1 if year%4==0 AND month_days[m-1] < 59
-    ld a, b
-    and 3
-    jr nz, .no_ldadj
+.year:
+    ld a, (cd_year)
+    cp d
+    jr z, .in_year
+    call year_length
+    add hl, bc
+    inc d
+    jr .year
+.in_year:
+    ld e, 1
+.month:
+    call month_length
     ld a, (cd_month)
-    dec a                   ; 0-based
-    push de
-    push hl
-    call mdays              ; HL = month_days[m-1]
-    ld a, l
-    pop hl
-    pop de
-    cp 59
-    jr nc, .no_ldadj        ; >= 59: no adjustment
-    dec de                  ; month_days[m-1] < 59: subtract 1
-.no_ldadj:
-    add hl, de
+    cp e
+    jr z, .in_month
+    add hl, bc
+    inc e
+    jr .month
+.in_month:
+    ld a, (cd_day)
+    dec a
+    cp c
+    jr nc, .err
+    ld c, a                 ; B = 0 from month_length
+    add hl, bc
     ld (tod_set), hl
+    ret                     ; dates through 2077 never carry
+.err:
+    scf
     ret
 
 ; ============================================================
@@ -907,20 +794,21 @@ days_from_ymd:
 day_names:
     db "Sun ", "Mon ", "Tue ", "Wed ", "Thu ", "Fri ", "Sat "
 
-; Cumulative days before each month (0-based index, non-leap year)
-month_days_tbl:
-    dw 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334
+month_lengths:
+    db 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
 
-; SCB F49 parameter block: [offset, value_to_set] (0xFF = read)
 scb_fmt_pb:
-    db SCB_DATEFMT, 0FFh
+    db SCB_DATEFMT, 0       ; F49 read
+scb_sec_pb:
+    db 5Ch, 0FEh            ; F49 write byte
+set_sec: db 0
 
 ; Strings
 str_crlf:   db 0Dh, 0Ah, '$'
 str_pus:    db "Enter date (MM/DD/YY): $"
 str_puk:    db "Enter date (DD/MM/YY): $"
 str_pymd:   db "Enter date (YY-MM-DD): $"
-str_ptime:  db "Enter time (HH:MM:SS): $"
+str_ptime:  db "Enter time (HH:MM[:SS]): $"
 str_err:    db "Error$"
 
 ; Work variables (date decomposition results)
@@ -928,18 +816,18 @@ year_v:     db 0
 month_v:    db 0
 day_v:      db 0
 wday_v:     db 0
-doy_v:      dw 0
-leap_v:     db 0
 
 ; Set-date intermediates
-saved_len:   db 0
-cd_year:    db 78
+date_len:   db 0
+cd_year:    db 0
 cd_month:   db 1
 cd_day:     db 1
 
-; F105 DMA buffer: [days_lo, days_hi, hour, min, sec]
+; F105 DAT plus seconds from A: [days_lo, days_hi, hour, min, sec]
 tod_buf:    db 0, 0, 0, 0, 0
 
+scb_date_pb:
+    db 58h, 0FFh            ; F49 write word from the first two DAT bytes
 ; F104 set buffer: [days_lo, days_hi, hour, min]
 tod_set:    db 0, 0, 0, 0
 

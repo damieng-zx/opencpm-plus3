@@ -78,6 +78,11 @@ identify it.  The
 emulator keeps disc writes in memory rather than writing the `.dsk` back,
 so sectors are read back through the FDC with `sector_read`.
 
+`DISKTEST` T13 uses the read-only `TEST.TMP` left by T12 with extents 0
+and 1. With F45 set to FFh, F34 at record 256 and F40 at record 384 must
+each return 2. F17 then checks that neither extent 2 nor extent 3 exists,
+including empty entries that would leave the allocated size unchanged.
+
 `STAT` is checked next: the drive summary (`A:`, `K free of`, `C:`), a file
 listing with sizes (`STAT *.TXT` reports `2 file(s)`), setting and clearing
 the R/O attribute (`$R/O` shows `R/O` in the listing, `$R/W` clears it), the
@@ -91,6 +96,14 @@ profile runs `INPTEST` (a test program that reads a line with F10 and prints
 it back) followed by a `<` line and then `STAT`: the program must print
 `GOT: HELLO FROM PROFILE`, and `STAT` must still run afterwards, which covers
 program input from a submit file and the return to the CCP.
+
+`EDIT.COM` saves a change on a scratch disc and preserves the original when
+the disc is full. On a 720K scratch disc, opening a 51,300-byte `BIG.TXT`
+at startup must report `File too large` and leave an unnamed page. Save
+must prompt for a name. The runner cancels the prompt and checks the
+original file's CRC on the mounted disc. Open accepts 48 KiB of text with
+or without a separate Ctrl-Z record. One more text byte must trigger the
+warning and leave the previous document open.
 
 `INPTEST EDIT` checks the F10 line editor directly: `ABC` + BACKSPACE + `D`
 must echo and return `GOT1: ABD`, a five-character buffer fed `ABCDEFGH`
@@ -147,7 +160,18 @@ for any wildcard and a real delete), `REN`
 wildcards, the mismatch message and the existing-target question), `USER`
 (the `Enter User# :` prompt, `USER 3`/`USE 10` and the `3A>` prompt, range and
 junk rejection, restore to 0),
-`DATE`, invalid `D:`, and the C: prompt. They also verify that `CCP.COM` is
+`DATE`, invalid `D:`, and the C: prompt. The DATE checks compare known day
+counts against the displayed calendar, including leap day, March 1, 2100
+and both limits of the 16-bit counter. `DATE S` must store the expected
+day and minute, accept optional seconds, preserve skipped fields and
+reject invalid dates and times without changing the clock settings.
+
+A scratch image checks that answering
+`Y` to REN preserves both files and every directory byte when either file is
+read-only. A successful replacement must preserve an existing `RENBAK00.TMP`
+and remove its own temporary backup.
+
+The checks also verify that `CCP.COM` is
 on the disk and staged byte-for-byte at `CCP_STAGE` (bank 6, B000h), and that
 `CPM3.SYS` does not embed the CCP image. `CPM3C.SYS` is staged at `SYS2_STAGE` (bank 5, 62C0h):
 the bank-5 screen code must match the file byte for byte both after boot
@@ -209,7 +233,14 @@ record tail, then restore 51 columns.
 `UNDELETE.COM` is checked last, because it boots a 180K scratch image.  On
 the 720K test image it must refuse the layout (`16-bit block numbers`,
 `only the 8-bit`), since it will not half-support a directory it cannot
-safely scan for block conflicts.  On the 180K scratch image `DUMP.COM` is
+safely scan for block conflicts. On the 180K scratch image, three copies of
+`DUP.TXT` occupy separate blocks. After deleting the first copy in user 3,
+restores into user 0 (default) and user 7 (read-only copy) must both report
+`file already exists` and leave all four directory sectors unchanged.
+`UNDELETE DUP.TXT R U=3` must recover the deleted copy. `TYPE DUP.TXT`
+must then show `old` in user 3 and `current` in user 0.
+
+On the same scratch image `DUMP.COM` is
 erased, then `UNDELETE` must list it (`A: DUMP.COM`, `extent 0`, a record
 count); `UNDELETE *.COM R` must refuse a wildcard and `UNDELETE NOSUCH.COM R`
 must report no match.  `UNDELETE DUMP.COM R` plus `Y` must report
@@ -233,7 +264,11 @@ runner mounts it on B: after boot, lists and types `HELLO16.TXT`, then runs
 2K-block/16-bit-block disk).  T30 creates a file, writes 20 records, checks
 F35, the F46 free-space delta (two blocks = 32 records), reads records back,
 truncates with F99 to last record 4 (one block comes back) and deletes it, requiring
-`T30 B16 16-bit blocks PASS`.
+`T30 B16 16-bit blocks PASS`. T30 also selects A: with BIOS `SELDSK`
+through F50 while BDOS has B: cached. F20 must still read the test file's
+data from B:. When the same BIOS call falls between F17 and F18 in a
+`'?'` drive scan, the first two entries must return the same 128-byte
+directory record from B:.
 
 `tools/zx84_negative.py` builds corrupted copies of the image and requires
 that they do **not** reach `A>`:
