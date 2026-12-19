@@ -6,7 +6,7 @@ top-level label with its logical address. Groups them into sections:
 
   - Init           : physical file addresses before the first PHASE
   - System bank 4  : PHASE 0x0000 .. DEPHASE (logical 0x0000..0x3FFF)
-  - Common stub    : PHASE 0xF600 .. DEPHASE (logical 0xF600..0xFFFF)
+  - Common stub    : PHASE 0xF600 .. DEPHASE (logical 0xF600..0xFDFF)
   - Screen bank 5  : PHASE SCREEN5_BASE .. DEPHASE (logical 0x62C0..0x7FFF)
   - Image tail     : physical addresses after the last DEPHASE
 
@@ -86,7 +86,8 @@ def parse_listing(path: Path) -> list[Section]:
     # into CPM3C.SYS after assembly (tools/split_sys.py).  Keep the labels.
     file_section = Section("CPM3.SYS file layout", base=0xC000, limit=0x20000, labels=[])
     system_section = Section("System bank 4", base=0x0000, limit=0x4000, labels=[])
-    common_section = Section("Common memory", base=0xF600, limit=0x10000, labels=[])
+    # FE00-FFFF holds the runtime floppy data sector, absent from CPM3C.SYS.
+    common_section = Section("Common memory", base=0xF600, limit=0xFE00, labels=[])
     screen5_section = Section("Screen bank 5", base=SCREEN5_BASE, limit=0x8000, labels=[])
 
     section_stack: list[Section] = [file_section]

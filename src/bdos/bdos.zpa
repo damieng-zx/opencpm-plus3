@@ -140,12 +140,18 @@ f46_ptr:    equ 0xA6BF         ; current ALV byte pointer
 f46_mask:   equ 0xA6C1         ; bit mask within the current byte
 f46_byte:   equ 0xA6C2         ; current ALV byte
 
+; F21 and F46 never nest. Use the free-space scanner's scratch for the
+; current extent. Keep ms_left and the caller's DMA unchanged until commit.
+batch_slots: equ f46_ptr        ; bit n = FCB slot n allocated by this batch
+batch_left:  equ f46_mask       ; records still to write
+batch_count: equ f46_byte       ; records awaiting directory commit
+
 ; --- F40 zero-fill scratch ---
 f40_zfill:  equ 0xA6C3         ; request flags for the next bf_f21_core:
 f40_pending: equ 0xA6C4        ; the request bf_f21_core is carrying out
 WR_ZFILL    equ 0x01           ; zero a newly allocated block (F40)
 WR_RANDOM   equ 0x02           ; random write: CR is not advanced (F34/F40)
-f40_block:  equ 0xA6C5         ; block being filled
+write_block: equ 0xA6C5        ; newly allocated block, also the F40 fill target
 f40_left:   equ 0xA6C7         ; records still to write
 f40_rec:    equ 0xA6C8         ; next absolute record in that block
 
@@ -176,6 +182,9 @@ search_pos: equ 0xA6E1         ; Next directory entry to examine
 search_fcb: equ 0xA6E3         ; FCB being searched for
 last_dir_sec: equ 0xA6E5       ; Directory sector of last read_dir_entry (0xFF=invalid)
 last_dir_drv: equ 0xA6E6       ; Drive of last read_dir_entry cache (0xFF=invalid)
+free_entry: dw 0xFFFF          ; first reusable slot found by find_name
+dir_end:    dw 0xFFFF          ; first slot beyond all known entries for cached_drive
+                               ; FFh in the high byte forces a full scan
 
 ; Cached DPB values for current disk (avoid repeated pointer chasing)
 cached_spt: equ 0xA6E7         ; Sectors per track
@@ -584,6 +593,7 @@ bdos_con_out:
 ; @clobbers af,bc,de,hl,ix
 ; @end
 bdos_page_pause:
+    call _lg_flush             ; prompt and keyboard input need the real page
     ld hl, bdos_pause_msg
 .msg_loop:
     ld a, (hl)
@@ -793,6 +803,7 @@ bf_f08:
     ld h, 0
     jp bdos_ret
 
+; F9: Print up to out_delim. Finish any automatic 24x80 flip before return.
 ; @proc bf_f09
 ; @param %str:u16   de
 ; @param %func:u8   c
@@ -807,13 +818,20 @@ bf_f09:
     ld b, a
     ld a, (out_delim)
     cp b
-    jp z, bdos_ret
+    jr z, .done
     ld c, b
     push de
-    call bdos_con_out
+    call bdos_con_out_text
     pop de
     inc de
     jr .ploop
+.done:
+    push af
+    push hl
+    call _lg_flush
+    pop hl
+    pop af
+    jp bdos_ret
 
 ; ==========================================================================
 ; F10: Read console buffer, with the CP/M 3 line editor
@@ -846,6 +864,7 @@ bf_f09:
 bf_f10:
     pop de
     pop bc
+    call drop_directory_sector ; F10_WORK borrows 9E00
     xor a
     ld (bdos_page_row), a
     ld (f10_len), a
@@ -2142,6 +2161,7 @@ build_alv:
 
     ; Scan directory entries and mark their blocks
     ld de, 0                   ; DE = directory entry index
+    ld (dir_end), de           ; no occupied slots yet
 .dir_scan:
     push de
     call read_dir_entry        ; Read entry DE into dir_buf, HL = entry addr
@@ -2151,7 +2171,12 @@ build_alv:
     ; Only file entries (user 0-15) own blocks.  Deleted (E5h) entries,
     ; XFCBs (16-31), the disc label (20h), SFCB date stamps (21h) and
     ; never-written garbage hold no allocation map.
+    inc de                     ; next entry, also the exclusive search bound
     ld a, (hl)
+    cp 0xE5
+    jr z, .dir_next
+    ; Include labels, timestamps and other users when bounding searches.
+    ld (dir_end), de
     cp 16
     jr nc, .dir_next
 
@@ -2185,7 +2210,6 @@ build_alv:
     pop de
 
 .dir_next:
-    inc de
     ld hl, (cached_drm)
     inc hl                     ; HL = DRM+1 = total entries
     or a                       ; lint: ignore — clear carry for sbc, A value irrelevant
@@ -2519,7 +2543,10 @@ bf_f19:
 ;   Out: A = 0 (OK), 1 (EOF), 0xFF (error); H = records transferred
 ;   Reads up to F44's count records (default 1), advancing the DMA by 128
 ;   per record.  At EOF A=1 and H reports how many records arrived before
-;   the end, so a short transfer is visible to the caller.
+;   the end, so a short transfer is visible to the caller. Four aligned
+;   records within RC can be copied from one 512-byte floppy sector.
+;   Keep the FCB shadow through an extent and publish the completed
+;   position before advancing to another extent or returning an error.
 ; @proc bf_f20
 ; @param %fcb:u16   de
 ; @param %func:u8   c
@@ -2532,7 +2559,7 @@ bf_f20:
     pop bc
     jp multi_read
 
-; f20_body - read one sequential record (single-record core)
+; f20_body - read the requested records up to the next extent boundary
 ; @proc f20_body
 ; @param %fcb:u16   de
 ; @out   a
@@ -2545,7 +2572,7 @@ f20_body:
     ; this operation (and unaffected by what some earlier BDOS call left
     ; cached for a different drive).
     call setup_select_fcb(de)
-    jr c, .read_drv_err
+    jp c, bdos_efail_x
 
     ; Get current position from FCB
     ; CR (byte 32) = current record within extent (0-127)
@@ -2554,7 +2581,8 @@ f20_body:
     ; The block = allocation_map[record / records_per_block]
     ; Where records_per_block = block_size / 128
 
-    push ix
+    ld a, (ms_left)
+    ld (ms_result), a          ; detect a partial read if a later sector fails
 
     ; Check if we've reached the end of this extent
     ld a, (ix + 32)            ; CR
@@ -2590,20 +2618,45 @@ f20_body:
     ; use the same helper.
     call map_record
 
-    ; Read
+    ; Do not copy padding past RC, including in a newly opened extent.
+    ld a, (ix + 15)
+    sub (ix + 32)
+    jr c, .single
+    cp 4
+    jr c, .single
+    call can_group_sector
+    jr nz, .single
+    call fdc_read_group
+    ld b, 4
+    jr .read_done
+.single:
     call disk_read
+    ld b, 1
+.read_done:
     or a
     jr nz, .read_err
-
-    ; Advance CR
-    pop ix                     ; Restore FCB pointer
-    inc (ix + 32)              ; CR++
-
+    ld a, (ix + 32)
+    add a, b
+    ld (ix + 32), a
+    dec b
+    jr z, .check_more
+.extra:
+    call multi_record_done
+    djnz .extra
+.check_more:
+    ; The wrapper counts the final record. F59 also calls us with one
+    ; record and manages its own DMA, so leave that case to the caller.
+    ld a, (ms_left)
+    dec a
+    jr z, .publish
+    ld a, (ix + 32)
+    cp (ix + 15)
+    jr nc, .publish
+    call multi_record_done
+    jr .do_read
+.publish:
     call writeback_fcb()
-    ld a, 0                    ; Success
-    ld l, a
-    ld h, 0
-    jp bdos_exit
+    jp bdos_eok_x
 
 ; ------------------------------------------------------------------
 ; Open next extent when current extent is exhausted
@@ -2612,39 +2665,39 @@ f20_body:
 ; ------------------------------------------------------------------
 .next_extent:
     ; Step to the next extent (EX, then S2) and load its RC and allocation
-    ; map.  IX still holds fcb_buf (pushed at f20_body's entry).
+    ; map.  IX still holds fcb_buf.
     call next_extent
     call find_fcb_extent
     jr z, .do_read
 
 .eof:
-    pop ix
-    ld a, 1                    ; EOF / error
-    ld l, a
-    ld h, 0
-    jp bdos_exit
-
-.read_drv_err:
-    ld a, 0xFF
-    ld l, a
-    ld h, 0
-    jp bdos_exit
-
+    ld a, 1
+    jr .read_stop
 .read_err:
-    pop ix
     ld a, 0xFF
+.read_stop:
+    ; On a short transfer the FCB must agree with the advanced DMA.
+    ; With no data, leave the user's original EX, RC and map untouched.
+    push af
+    ld a, (ms_left)
+    ld b, a
+    ld a, (ms_result)
+    cp b
+    call nz, writeback_fcb
+    pop af
     ld l, a
-    ld h, 0xFF
+    ld h, 0
     jp bdos_exit
 
 
 ; F21: Write Sequential
 ;   In:  DE = FCB
-;   Out: A = 0 (OK), 1 (directory full), 2 (disk full), 0xFF (error);
-;        H = records transferred
-;   Writes up to F44's count records (default 1), advancing the DMA by 128
-;   per record.  A failure stops the transfer and H reports how many records
-;   were written before it.
+;   Out: A = 0 (OK), 1 (directory full), 2 (disk full or R/O), 0xFF (error)
+;        H = 0 on success, records committed before a failure otherwise
+;   F44 counts above one advance DMA by 128 per completed record. Floppy
+;   writes share one metadata update per extent. On a data error or full
+;   disk commit the successful prefix. A failed commit releases only the
+;   blocks newly allocated in this batch and leaves the caller at its start.
 ;   Clobbers: AF, BC, DE, HL
 ; @proc bf_f21
 ; @param %fcb:u16   de
@@ -2658,7 +2711,7 @@ bf_f21:
     pop bc
     jp multi_write
 
-; f21_body - write one sequential record (single-record core)
+; f21_body - write up to one extent of a sequential request
 ; @proc f21_body
 ; @param %fcb:u16   de
 ; @out   a
@@ -2685,7 +2738,7 @@ bf_f21_core:
     call select_fcb_drive
     jp c, .wseq_error
     call check_write_access
-    jr nz, .wseq_ro
+    jp nz, .wseq_ro
 
     ; If CR == 128 this extent is full — create a new extent first
     ld a, (ix + 32)            ; CR
@@ -2693,6 +2746,16 @@ bf_f21_core:
     jp z, .wseq_new_extent
 
 .wseq_do:
+    ld hl, 0
+    ld (batch_slots), hl
+    xor a
+    ld (batch_count), a
+    ld (ms_result), a
+    ld a, (ms_left)
+    ld (batch_left), a
+.wseq_next:
+    ld hl, 0
+    ld (write_block), hl       ; no new allocation unless the slot is empty
     ; Compute block_index = CR >> BSH
     ld a, (ix + 32)            ; CR
     ld c, a
@@ -2711,49 +2774,98 @@ bf_f21_core:
     call get_fcb_block         ; HL = block number
     ld a, h
     or l
-    jr z, .wseq_alloc          ; Zero = unallocated, need a new block
+    jp z, .wseq_alloc          ; Zero = unallocated, need a new block
 
 .wseq_have_block:
     ; HL = block number; point the BIOS at this record
     call map_record
 
-    ; Write the 128-byte record
-    ld c, 0                    ; Write type: normal
-    call disk_write
+    ; Offset the BIOS DMA by the successful prefix, in units of 128 bytes.
+    ld a, (batch_count)
     or a
-    jr nz, .wseq_error
+    jr z, .wseq_write
+    ld l, 0
+    srl a
+    rr l
+    ld h, a
+    ld de, (disk_dma)
+    add hl, de
+    ld (disk_dma), hl
+.wseq_write:
+    call write_seq_data        ; B = records written in this block
+    or a
+    jp nz, .wseq_stop
 
-    ; RC = max(RC, CR+1): record count tracks how many records are in extent
-    ld a, (ix + 32)            ; CR (current, before increment)
-    inc a                      ; A = CR + 1
-    ld b, a
+    ; A new block is part of the prefix only after its first write.
+    ld hl, (write_block)
+    ld a, h
+    or l
+    call nz, reserve_write_block
+    ld a, (batch_count)
+    add a, b
+    ld (batch_count), a
+
+    ; RC = max(RC, CR + records written)
+    ld a, (ix + 32)
+    add a, b
+    ld c, a
     ld a, (ix + 15)            ; RC
-    cp b
-    jr nc, .wseq_no_rc         ; RC >= CR+1 already
-    ld (ix + 15), b            ; RC = CR + 1
+    cp c
+    jr nc, .wseq_no_rc
+    ld (ix + 15), c
 .wseq_no_rc:
     ; A random write leaves CR on the record it wrote, so a sequential
     ; call after it starts there, as CP/M specifies.
     ld a, (f40_pending)
     and WR_RANDOM
     jr nz, .wseq_no_adv
-    inc (ix + 32)              ; CR++
+    ld (ix + 32), c
+    ; Stop at the extent boundary. multi_write can then publish this
+    ; extent before stepping to the next one, even if that step fails.
+    ld a, (batch_left)
+    sub b
+    ld (batch_left), a
+    jr z, .wseq_no_adv
+    ld a, (ms_result)
+    or a
+    jr nz, .wseq_no_adv
+    ld a, (disk_drive)
+    cp 2
+    jr nc, .wseq_no_adv        ; RAM disk uses its own record driver
+    ld a, c
+    cp 128
+    jp c, .wseq_next           ; look up each block, including fragmented files
+
 .wseq_no_adv:
+    ; Publish the extent only after its directory write succeeds.
+    call close_dir_update
+    or a
+    call nz, release_write_blocks
+    jr nz, .wseq_error
+    ld a, (batch_count)
+    ld b, a
+    dec b
+    jr z, .wseq_publish
+.wseq_extra:
+    call multi_record_done     ; multi_write accounts for the final record
+    djnz .wseq_extra
+.wseq_publish:
     call writeback_fcb()
-    call close_dir_update      ; Persist RC/alloc for this extent
-    jp bdos_eok_x
+    ld a, (ms_result)
+    or a
+    jp z, bdos_eok_x
+    ; A later allocation or write failed. The wrapper counts the last record
+    ; on success, so count it here before returning the saved error.
+    push af
+    call multi_record_done
+    pop af
+    jr .wseq_error
 
 .wseq_alloc:
     ; Slot map_idx is unallocated — allocate a block here.
     call find_free_block       ; HL = free block, carry = disk full
     jr c, .wseq_diskfull
-    push hl
-    call set_alloc_bit         ; Mark block as used in ALV
-    pop hl
-    push hl
-    ld a, (map_idx)
-    call put_fcb_block         ; Store block number in the FCB map
-    pop hl                     ; HL = block number
+    ld (write_block), hl
 
     ; F40 zero fill: a newly allocated block is filled with zeros before
     ; the record is written, so unwritten records read back as zeros.
@@ -2766,7 +2878,7 @@ bf_f21_core:
     or a
     jr nz, .wseq_error         ; A = BIOS WRITE error code
 .wseq_alloc_nofill:
-    jr .wseq_have_block        ; HL = block
+    jp .wseq_have_block        ; HL = block
 
 .wseq_full:
     ld a, 1                    ; Directory full
@@ -2774,6 +2886,13 @@ bf_f21_core:
 
 .wseq_diskfull:
     ld a, 2                    ; Disk full
+.wseq_stop:
+    ld (ms_result), a
+    ld a, (batch_count)
+    or a
+    jr nz, .wseq_no_adv        ; preserve the successful prefix
+    ld a, (ms_result)
+    jr .wseq_error
 
 .wseq_ret:
     ld l, a
@@ -2791,21 +2910,188 @@ bf_f21_core:
     jp bdos_efail_x
 
 .wseq_new_extent:
-    ; CR == 128: current extent is full.
-    ; Must close the current extent (flush alloc map to directory).
-    call flush_deblock
-    call writeback_fcb()         ; Save FCB to TPA for close to read
-    call wseq_close_cur        ; Close current extent via directory update
+    call wseq_close_cur        ; keep the current shadow until close succeeds
+    or a
+    jr nz, .wseq_error
 
     ; Step to the next extent.  A file being rewritten already has it:
     ; carry on in its blocks, as CP/M does, rather than adding a second
     ; entry for the same extent.  Otherwise start a new, empty one.
     call next_extent
     call find_fcb_extent       ; Z: RC and allocation map loaded
+    jr c, .wseq_error          ; failed lookup must not create a duplicate
     jp z, .wseq_do
     call create_fcb_extent
     jp nc, .wseq_do
+    or a
+    jr nz, .wseq_error
     jr .wseq_full
+
+; reserve_write_block - Install a newly written block in the shadow map.
+;   In: HL = block, IX = shadow FCB, map_idx = slot
+;   Out: block reserved in ALV, slot recorded for rollback
+;   Clobbers: AF, DE, HL
+; @proc reserve_write_block
+; @param %block:u16 hl
+; @clobbers af,de,hl
+; @end
+reserve_write_block:
+    push bc
+    call set_alloc_bit
+    ld a, (map_idx)
+    call put_fcb_block
+    ld hl, 1
+    ld a, (map_idx)
+    or a
+    jr z, .mark
+    ld b, a
+.shift:
+    add hl, hl
+    djnz .shift
+.mark:
+    ld de, (batch_slots)
+    add hl, de                 ; each newly filled slot is recorded once
+    ld (batch_slots), hl
+    pop bc
+    ret
+
+; release_write_blocks - Undo only this batch's reservations on commit error.
+;   In: IX = shadow FCB, AF = directory error
+;   Out: AF preserved, original user FCB still untouched
+;   Clobbers: BC, DE, HL
+; @proc release_write_blocks
+; @clobbers bc,de,hl
+; @end
+release_write_blocks:
+    push af
+    ld de, (batch_slots)
+    xor a
+.slot:
+    srl d
+    rr e
+    jr nc, .next
+    push af
+    call get_fcb_block
+    call clear_alloc_bit
+    pop af
+.next:
+    inc a
+    ld b, a
+    ld a, d
+    or e
+    ld a, b
+    jr nz, .slot
+    pop af
+    ret
+
+; can_group_sector - Z if the next four records share a floppy sector,
+; allocation block and extent. F20 checks RC separately. A non-standard
+; geometry or a pending dirty buffer takes the normal single-record path.
+;   In: IX = FCB, BIOS positioned by map_record
+; @proc can_group_sector
+; @out zero
+; @clobbers af
+; @end
+can_group_sector:
+    ld a, (ms_left)
+    cp 4
+    ret c
+    ld a, (disk_drive)
+    cp 2
+    jr nc, .no
+    ld a, (cached_blm)
+    cp 3
+    ret c
+    ld a, (ix + 32)
+    and 0x83                   ; high bit clear and multiple of four
+    ret nz
+    ld a, (disk_sector)
+    and 3
+    ret nz
+    ld a, (cached_spt)
+    and 3
+    ret nz
+    jp fdc_group_ready
+.no:
+    or a                       ; drive >= 2, NZ
+    ret
+
+
+; write_seq_data - Write full sectors up to the end of the current block.
+;   In: IX = FCB, BIOS positioned by map_record
+;   Out: A = immediate failure or zero, B = records to commit. ms_result
+;        holds a later sector's error until the prefix has been committed.
+; @proc write_seq_data
+; @out a
+; @out b
+; @clobbers f,c,de,hl,iy
+; @end
+write_seq_data:
+    ld a, (f40_pending)
+    and WR_RANDOM
+    jr nz, .single
+    ld a, (batch_left)
+    cp 4
+    jr c, .single
+    call can_group_sector
+    jr nz, .single
+    ld b, 0
+.sector:
+    push bc
+    call fdc_write_group
+    pop bc
+    or a
+    jr nz, .failed
+    ld a, b
+    add a, 4
+    ld b, a
+    ld a, (batch_left)
+    sub b
+    cp 4
+    jr c, .done
+    ld a, (ix + 32)
+    add a, b
+    cp 128
+    jr nc, .done
+    ld c, a
+    ld a, (cached_blm)
+    and c
+    jr z, .done                ; next block may not be contiguous
+
+    ; Advance only the BIOS position. The caller's DMA and FCB must
+    ; still describe the start of this run if the directory write fails.
+    ld hl, (disk_dma)
+    inc h
+    inc h
+    ld (disk_dma), hl
+    ld hl, (disk_sector)
+    ld de, 4
+    add hl, de
+    ld (disk_sector), hl
+    ld de, (cached_spt)
+    or a
+    sbc hl, de
+    jr nz, .sector
+    ld (disk_sector), hl       ; sector zero of the next logical track
+    ld hl, (disk_track)
+    inc hl
+    ld (disk_track), hl
+    jr .sector
+.failed:
+    ld c, a
+    ld a, b
+    or a
+    ld a, c
+    ret z                      ; nothing to commit
+    ld (ms_result), a
+.done:
+    xor a
+    ret
+.single:
+    ld c, 0
+    call disk_write
+    ld b, 1
+    ret
 
 ; check_write_access — Check both drive and file before allocating an extent.
 ;   In:  IX = open FCB, drive selected
@@ -2825,25 +3111,26 @@ check_write_access:
 
 ; ------------------------------------------------------------------
 ; @proc wseq_close_cur
-; @clobbers af,bc,de,hl,iy
+; @out a
+; @clobbers f,bc,de,hl,iy
 ; @end
-; wseq_close_cur — Close current extent by calling bf_f16 logic
-;   Saves FCB to TPA, re-loads into fcb_buf, runs the close scan.
-;   In:  IX = fcb_buf (writeback_fcb already called)
-;   Out: IX = fcb_buf (reloaded)
-;   Clobbers: AF, BC, DE, HL
+; wseq_close_cur — Commit the extent directly from the shadow FCB.
+;   In:  IX = fcb_buf (preserved)
+;   Out: A = close status
+;   Clobbers: F, BC, DE, HL, IY
 ; ------------------------------------------------------------------
 wseq_close_cur:
-    ; Reload FCB into fcb_buf from TPA (writeback already done)
-    ld de, (fcb_user_addr)
-    call setup_fcb(de)         ; IX = fcb_buf
-
-    ; Run the close directory scan (inline version that returns here)
-    call close_dir_update
-
-    ; Reload FCB again (close may have changed fcb_buf)
-    ld de, (fcb_user_addr)
-    jp setup_fcb               ; DE = FCB; IX = fcb_buf
+    push ix
+    call flush_deblock
+    pop ix
+    or a
+    jr z, .commit
+    cp 2
+    ret z
+    ld a, 0xFF
+    ret
+.commit:
+    jp close_dir_update
 
 ; zero_fill_block — Fill a newly allocated data block with zeros
 ;   Writes every record in the block from the common zero buffer, so the
@@ -2858,7 +3145,7 @@ wseq_close_cur:
 ; @clobbers af,bc,de,hl
 ; @end
 zero_fill_block:
-    ld (f40_block), hl
+    ld (write_block), hl
 
     ; Clear the common zero buffer (a stray write cannot poison the fill).
     ld hl, f40_zero
@@ -2869,7 +3156,7 @@ zero_fill_block:
     djnz .zf_clear
 
     ; First absolute record: block << BSH
-    ld hl, (f40_block)
+    ld hl, (write_block)
     ld a, (cached_bsh)
     ld b, a
     or a
@@ -2907,8 +3194,9 @@ zero_fill_block:
 
 
 ; F22: Make File
+;   Check through the last occupied slot, then recheck the first free slot.
 ;   In:  DE = FCB (filename in bytes 1-11)
-;   Out: HL = 0 (success), 0xFF (directory full)
+;   Out: HL = 0 (success), 00FFh (full, refused or I/O error), 08FFh (exists)
 ;   Clobbers: AF, BC, DE, HL
 ; @proc bf_f22
 ; @param %fcb:u16   de
@@ -2938,49 +3226,21 @@ bf_f22:
     ld h, 8                    ; file already exists
     jp bdos_ret
 .mk_new:
-
-    ; Scan directory for a free (E5h) entry
-    ld de, 0
+    jr c, .mk_full             ; I/O error: cannot rule out a duplicate
+    ld de, (free_entry)        ; recheck the slot, including a known-empty tail
 .mk_scan:
     push de
-    call read_dir_entry        ; HL = entry, carry = past end
+    call read_dir_entry
     pop de
     jr c, .mk_full
-
-    push de
     ld a, (hl)
     cp 0xE5
-    jr nz, .mk_next
+    jr nz, .mk_full
 
-    ; Found a free directory slot — initialise it
-    push hl
-    ld b, 32                   ; Zero all 32 bytes
-.mk_zero:
-    ld (hl), 0
-    inc hl
-    djnz .mk_zero
-    pop hl                     ; HL = entry base
-
-    ; Byte 0 = user number
-    ld a, (cur_user)
-    ld (hl), a
-
-    ; Copy FCB[1..11] → entry[1..11], masking off attribute high bits
-    inc hl                     ; HL = &entry[1]
-    push ix
-    pop de
-    inc de                     ; DE = &FCB[1]
-    ex de, hl                  ; HL = &FCB[1], DE = &entry[1]
-    ld b, 11
-.mk_copy_name:
-    ld a, (hl)
-    and 0x7F                   ; Strip attribute bit
-    ld (de), a
-    inc hl
-    inc de
-    djnz .mk_copy_name        ; Bytes 12-31 remain zero: EX=0, RC=0, alloc=0
-
+    call init_dir_slot
     call write_dir_entry
+    or a
+    jr nz, .mk_full
 
     ; Zero FCB fields: EX, S1, S2, RC, alloc map, CR, random record
     push ix
@@ -2993,25 +3253,14 @@ bf_f22:
     inc hl
     djnz .mk_zero_fcb
 
-    pop de                     ; Balance push de from scan
     call writeback_fcb()
-    xor a
-    ld l, a
-    ld h, 0
-    jp bdos_ret
-
-.mk_next:
-    pop de
-    inc de
-    jr .mk_scan
+    jp bdos_eok
 
 .mk_full:
-    ld a, 0xFF
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_efail
 
 ; F23: Rename File
+;   Use the same bounded destination check as F22 before renaming extents.
 ;   In:  DE = FCB. Bytes 1-11 = old name, bytes 17-27 = new name.
 ;   Out: HL = 0 (OK), 00FFh (missing, refused or I/O error), 08FFh (exists)
 ;   Clobbers: AF, BC, DE, HL
@@ -3027,9 +3276,9 @@ bf_f23:
     pop bc
     ; Select drive from FCB (or cur_disk if FCB[0]=0). Don't touch cur_disk.
     call setup_select_fcb(de)
-    jp c, .ren_none            ; invalid drive → not found
+    jr c, .ren_none            ; invalid drive → not found
     call is_fcb_readonly
-    jp nz, .ren_none           ; read-only → not renamed
+    jr nz, .ren_none           ; read-only → not renamed
 
     ; The new name must not exist yet (extended error 8, as CP/M 3).
     ; Its EX slot (byte 28) is never copied, so '?' can stand in for it.
@@ -3041,11 +3290,7 @@ bf_f23:
     ex de, hl                  ; DE = FCB + 16: the new name as an FCB
     call find_name
     jr z, .ren_exists
-    ; Only a complete scan proves that the new name is free.
-    ld hl, (cached_drm)
-    xor a
-    sbc hl, bc
-    jr nc, .ren_none
+    jr c, .ren_none            ; I/O error: cannot rule out a duplicate
 
     ; Rename every extent of the old name
     ld (ix + 12), '?'
@@ -3079,16 +3324,8 @@ bf_f23:
 
     ; Match — the new name (FCB bytes 17-27) replaces entry bytes 1-11;
     ; the entry keeps its own attribute bits.
-    push hl                    ; save entry base
     inc hl                     ; HL = &entry[1]
-    push ix
-    pop de
-    ld a, e
-    add a, 17
-    ld e, a
-    jr nc, .ren_nc
-    inc d                      ; DE = &FCB[17]
-.ren_nc:
+    ld de, fcb_buf + 17        ; new name in the shadow set up by F23
     ld b, 11
 .ren_copy:
     ld a, (de)
@@ -3099,7 +3336,6 @@ bf_f23:
     inc hl
     inc de
     djnz .ren_copy
-    pop hl                     ; HL = entry base
     call write_dir_entry
 
     pop bc
@@ -3132,15 +3368,9 @@ bf_f23:
     ld a, b
     or a
     jr z, .ren_none
-    xor a
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_eok
 .ren_none:
-    ld a, 0xFF
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_efail
 .ren_ro_err:
     ; File R/O (same convention as delete: error_mode bit 0 -> A=0xFF,
     ; otherwise print the classic message and warm boot).
@@ -3344,14 +3574,64 @@ find_fcb_extent:
 ; @end
 ; find_fcb_entry — Find the directory entry for IX's user, name, EX and S2.
 ;   In:  IX = FCB (fcb_buf)
-;   Out: Z = found, HL = the entry in dirbuf; NZ = none
+;   Out: Z = found, HL = entry. NZ = absent or read error (carry, A=FFh).
 ;   Clobbers: AF, BC, DE, HL
 find_fcb_entry:
+    ; F15, F22 and the preceding write usually left the exact extent in
+    ; dirbuf. Only probe that record for literal names. Wildcard searches
+    ; must retain directory order. read_dir_entry still checks DRM.
+    ld a, (last_dir_drv)
+    ld b, a
+    ld a, (disk_drive)
+    cp b
+    jr nz, .scan
+    push ix
+    pop hl
+    ld bc, 13                  ; drive, name, type and EX
+    ld a, '?'
+    cpir
+    jr z, .scan
+    ld a, (last_dir_sec)
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    ex de, hl
+    ld b, 4
+.probe:
+    push bc
+    call .match_fcb
+    pop bc
+    jr c, .scan
+    ret z
+    inc de
+    djnz .probe
+.scan:
     ld de, 0
 .loop:
+    call .match_fcb
+    jr c, .none
+    ret z
+    inc de
+    jr .loop
+.none:
+    ; An out-of-range index is normal EOF. A missing directory sector
+    ; inside DRM is an error and must not turn a write into success.
+    ld hl, (cached_drm)
+    xor a
+    sbc hl, de
+    jr c, .absent
+    ld a, 0xFF
+    or a
+    scf
+    ret
+.absent:
+    or 1                       ; NZ, carry clear
+    ret
+.match_fcb:
     push de                    ; entry index across the read and the match
     call read_dir_entry
-    jr c, .none
+    jr c, .return
     push hl
     call fcb_user
     ld c, a
@@ -3359,13 +3639,8 @@ find_fcb_entry:
     pop de
     call match_fcb_user        ; Z = this entry is the extent
     pop hl
+.return:
     pop de
-    ret z
-    inc de
-    jr .loop
-.none:
-    pop de
-    or 1                       ; NZ
     ret
 
 
@@ -3389,17 +3664,26 @@ fcb_user:
 ; @proc find_name
 ; @param %fcb:u16 de
 ; @out   zero
-; @out   bc
-; @clobbers af,de,hl,iy
+; @out   carry
+; @clobbers af,bc,de,hl,iy
 ; @end
 ; find_name — Is there a directory entry matching the FCB at DE?
 ;   In:  DE = FCB in common or bank-4 memory (match_fcb rules: '?' matches
 ;        anything, so EX = '?' finds any extent of the name)
-;   Out: Z = found, NZ = none. BC = matching index or first unread index.
-;   Clobbers: AF, DE, HL, IY
+;   Out: Z = found. On NZ, carry means read error, clear means absent.
+;   Clobbers: AF, BC, DE, HL, IY
 find_name:
+    ; The allocation scan established that the tail is empty. Its first
+    ; slot is a candidate until we see an earlier hole. An invalid bound
+    ; exceeds DRM, so read_dir_entry will check the entire directory.
+    ld hl, (dir_end)
+    ld (free_entry), hl
     ld bc, 0                   ; BC = entry index
 .loop:
+    ld hl, (dir_end)
+    or a
+    sbc hl, bc
+    jr z, .complete
     push de                    ; FCB (search_fcb belongs to F17/F18)
     push bc
     ld d, b
@@ -3407,49 +3691,57 @@ find_name:
     call read_dir_entry        ; HL = entry
     pop bc
     pop de
-    jr c, .none
+    jr c, .check_end
+    ; Keep scanning after a hole: the name may already exist after it.
+    ld a, (hl)
+    cp 0xE5
+    jr nz, .compare
+    ld hl, (free_entry)
+    or a
+    sbc hl, bc
+    jr c, .next
+    ld (free_entry), bc
+    jr .next
+.compare:
     push de
     push bc
     call match_fcb             ; Z = match
     pop bc
     pop de
     ret z
+.next:
     inc bc
     jr .loop
-.none:
-    or 1                       ; NZ
+.check_end:
+    ; With no cached bound, only BC past DRM proves the name is absent.
+    ld hl, (cached_drm)
+    or a
+    sbc hl, bc
+    ccf                        ; carry if a real slot was unreadable
+.complete:
+    ld a, 0
+    inc a                      ; NZ, preserve carry (clear at dir_end)
     ret
 
 
 ; ==========================================================================
-; @proc create_fcb_extent
-; @out   carry
-; @clobbers af,bc,de,hl,iy
+; @proc init_dir_slot
+;   Copy the name from IX (fcb_buf) into a verified E5h slot. Grow the
+;   bound before writing. A failed write can only leave it too large.
+; @param %slot:u16 de
+; @param %entry:u16 hl
+; @out de                      ; EX field of the new entry
+; @clobbers af,bc,hl
 ; @end
-; create_fcb_extent — Create an empty directory extent for IX's current EX.
-;   In:  IX = FCB (fcb_buf) with user/name and EX set
-;   Out: CF=1 = directory full; CF=0 = entry created, FCB RC/alloc cleared
-;   Clobbers: AF, BC, DE, HL
-create_fcb_extent:
-    push ix
-    ld de, 0
-.scan:
-    push de
-    call read_dir_entry
-    pop de
-    jr c, .full
-    ld a, (hl)
-    cp 0xE5
-    jr z, .found
-    inc de
-    jr .scan
-.found:
+init_dir_slot:
     push hl
-    ld b, 32
-.zero:
-    ld (hl), 0
-    inc hl
-    djnz .zero
+    inc de
+    ld hl, (dir_end)
+    or a
+    sbc hl, de
+    jr nc, .within
+    ld (dir_end), de
+.within:
     pop hl                     ; HL = entry base
     ld a, (cur_user)
     ld (hl), a
@@ -3466,6 +3758,42 @@ create_fcb_extent:
     inc hl
     inc de
     djnz .copy                 ; DE = &entry[12]
+    push de
+    xor a
+    ld b, 20                   ; clear EX through the last allocation byte
+.zero:
+    ld (de), a
+    inc de
+    djnz .zero
+    pop de
+    ret
+
+
+; @proc create_fcb_extent
+; @out   carry
+; @out   a
+; @clobbers f,bc,de,hl,iy
+; @end
+; create_fcb_extent — Create an empty directory extent for IX's current EX.
+;   In:  IX = FCB (fcb_buf) with user/name and EX set
+;   Out: CF=1, A=0 if directory full, FFh on I/O error
+;        CF=0 = entry created, FCB RC/alloc cleared
+;   Clobbers: AF, BC, DE, HL
+create_fcb_extent:
+    push ix
+    ld de, 0
+.scan:
+    push de
+    call read_dir_entry
+    pop de
+    jr c, .full
+    ld a, (hl)
+    cp 0xE5
+    jr z, .found
+    inc de
+    jr .scan
+.found:
+    call init_dir_slot
     ld a, (ix + 12)
     ld (de), a                 ; entry.EX = FCB.EX
     inc de
@@ -3474,6 +3802,8 @@ create_fcb_extent:
     and 0x3F
     ld (de), a                 ; entry.S2 = FCB.S2 (extent bits only)
     call write_dir_entry
+    or a
+    jr nz, .io_error
 
     ; The new extent starts with no records and no allocated blocks.
     xor a
@@ -3492,6 +3822,13 @@ create_fcb_extent:
     xor a                      ; CF=0
     ret
 .full:
+    ld hl, (cached_drm)
+    xor a
+    sbc hl, de
+    jr c, .failed
+.io_error:
+    ld a, 0xFF
+.failed:
     pop ix
     scf
     ret
@@ -3499,7 +3836,8 @@ create_fcb_extent:
 
 ; F34: Write Random
 ;   In:  DE = FCB (R0/R1/R2 set)
-;   Out: A = 0 (OK), 2 (disk full or R/O), 5 (directory full), 6 (out of range)
+;   Out: A = 0 (OK), 2 (disk full or R/O), 5 (directory full),
+;        6 (out of range), FFh (I/O error)
 ;   F34 and F40 check write access before creating a missing extent.
 ;   Clobbers: AF, BC, DE, HL
 ; @proc bf_f34
@@ -3539,10 +3877,14 @@ wr_random:
     call check_write_access
     jr nz, .wrrand_ret
     call find_fcb_extent
+    jr c, .wrrand_ret
     jr z, .wrrand_write
     call create_fcb_extent
+    jr nc, .wrrand_write
+    or a
+    jr nz, .wrrand_ret
     ld a, 5                    ; no directory space for the extent
-    jr c, .wrrand_ret
+    jr .wrrand_ret
 
 .wrrand_write:
     ; Set the request only now, so an error above leaves none behind.
@@ -4082,6 +4424,7 @@ bf_f59:
 
     ld a, 1
     ld (ms_active), a
+    ld (ms_left), a            ; F59 advances its own destination one record at a time
 .f59_loop:
     ld hl, (f59_dest)
     ld (bdos_dma), hl
@@ -4870,6 +5213,7 @@ bf_f108:
 
 
 ; F111: Send Block of Text to Console
+;   Shares F9's automatic 24x80 page handling, including pagination pauses.
 ;   In:  DE = character control block in the TPA: [addr lo, addr hi, len lo, len hi]
 ;   Out: A = 0
 ; @proc bf_f111
@@ -4910,12 +5254,13 @@ bf_f111:
     ld de, (f111_addr)
     call read_user_byte
     ld c, a
-    call bdos_con_out
+    call bdos_con_out_text
     ld hl, (f111_addr)
     inc hl
     ld (f111_addr), hl
     jr .f111_loop
 .f111_done:
+    call _lg_flush
     jp bdos_eok
 
 ; F112: Send Block of Text to the Printer
@@ -5532,6 +5877,7 @@ read_dir_entry:
     ld a, 0xFF
     ld (last_dir_sec), a
     ld (last_dir_drv), a
+    ld (dir_end + 1), a        ; a partial allocation scan proves no upper bound
     pop bc                     ; discard saved directory sector
     pop af                     ; entry-number af pushed at top of routine
     scf
@@ -5551,7 +5897,12 @@ write_dir_entry:
     call dir_sector_to_bios
     ld bc, dirbuf
     call set_dma
-    jp disk_write
+    call disk_write
+    or a
+    ret z
+    ld hl, last_dir_drv
+    ld (hl), 0xFF              ; dirbuf contains an uncommitted edit
+    ret
 
 
 ; @proc dir_sector_to_bios
@@ -5879,7 +6230,7 @@ bf_f15:
 
 ; F16: Close File
 ;   In:  DE = FCB (EX must reflect the extent being closed)
-;   Out: HL = 0 (OK)
+;   Out: HL = 0 (OK), 2 (read-only drive), 00FFh (I/O error)
 ;   Clobbers: AF, BC, DE, HL
 ; @proc bf_f16
 ; @param %fcb:u16   de
@@ -5898,11 +6249,10 @@ bf_f16:
     call select_fcb_drive
     jr c, .f16_err
 
-    call flush_deblock         ; Flush any pending write data
     ; A = 0, 2 (read-only drive) or 0xFF (write error).  An FCB whose
     ; extent is not in the directory closes successfully, as CP/M's does
     ; for an unmodified FCB: reading to EOF leaves EX one past the file.
-    call close_dir_update
+    call wseq_close_cur
     or a
     jr nz, .f16_ret
     call writeback_fcb()
@@ -5929,6 +6279,7 @@ bf_f16:
 ; ------------------------------------------------------------------
 close_dir_update:
     call find_fcb_entry        ; HL = the extent's entry
+    ret c                      ; directory read error (A = FFh)
     jr nz, .cl_ok              ; none: nothing to record (see bf_f16)
     ld de, 15
     add hl, de                 ; HL = &entry[15] (RC)

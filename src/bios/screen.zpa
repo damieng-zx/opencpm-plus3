@@ -118,8 +118,9 @@ lg_col:      equ 0xA8C9
 lg_src:      equ 0xA8CA
 lg_dst:      equ 0xA8CC
 lg_loop:     equ 0xA8CE
-lg_loop2:    equ 0xA8CF
-lg_old:      equ 0xA8D0
+; F9/F111 track a target page in bits 0-5. Bit 7 marks a text run and
+; bit 6 records a page crossing, even if a later CR returns to lg_off.
+lg_pending:  equ 0xA8D0
 lg_delta:    equ 0xA8D1
 lg_dir:      equ 0xA8D2
 lg_dcount:   equ 0xA8D3
@@ -2660,8 +2661,14 @@ _lg_autoflip:
     ret z
     ld a, (cursor_col)
     ld c, a                    ; C = cursor column
+    ; Overlapping windows make the choice depend on the previous page,
+    ; even when that page has not been painted yet.
+    ld a, (lg_pending)
+    or a
+    jr nz, .window
     ld a, (lg_off)
-    ld (lg_old), a
+.window:
+    and 0x3F
     ld b, a                    ; B = current page
     ld a, (scr_cols)
     add a, b
@@ -2670,44 +2677,46 @@ _lg_autoflip:
     cp b
     jr c, .laf_need
     cp e
-    jr c, .laf_ok
+    ret c
 .laf_need:
+    ; Pick the largest step no greater than both the cursor and 80 - width.
     ld a, 80
-    ld e, a
-    ld a, (scr_cols)
-    ld d, a
-    ld a, e
-    sub d
-    ld e, a                    ; E = max page offset
-    xor a
-    ld b, a                    ; B = best
-    ld d, a                    ; D = candidate
-.laf_pick:
-    ld a, d
+    ld hl, scr_cols
+    sub (hl)
     cp c
-    jr z, .laf_cand
-    jr nc, .laf_done
-    ld a, e
-    cp d
-    jr c, .laf_done
-    ld b, d
-    ld a, (lg_step)
-    add a, d
-    ld d, a
-    jr .laf_pick
-.laf_cand:
-    ld a, e
-    cp d
-    jr c, .laf_done
-    ld b, d
-.laf_done:
-    ld a, (lg_off)
-    cp b
-    ret z
+    jr c, .bound
+    ld a, c
+.bound:
+    ld e, a
+    ld hl, lg_step
+    xor a
+.laf_pick:
+    ld b, a
+    add a, (hl)
+    cp e
+    jr c, .laf_pick
+    jr z, .laf_pick
+    ld a, (lg_pending)
+    or a
     ld a, b
-    jr _lg_set_page
-.laf_ok:
+    jr z, _lg_set_page
+    or 0xC0
+    ld (lg_pending), a
     ret
+
+
+; @proc _lg_flush
+;   End a run of text and show its final page before control passes on.
+; @clobbers af,bc,de,hl,ix
+; @end
+_lg_flush:
+    ld hl, lg_pending
+    ld a, (hl)
+    ld (hl), 0
+    bit 6, a
+    ret z                      ; no page crossing
+    and 0x3F
+    jr _lg_set_page
 
 
 ; @proc _lg_flip
@@ -2722,23 +2731,17 @@ _lg_flip:
     push ix
     push iy
     ld a, (lg_off)
-    ld (lg_old), a
-    ld b, a
-    ld a, (lg_step)
-    add a, b
+    ld hl, lg_step
+    add a, (hl)
     ld b, a
     ld a, 80
-    ld c, a
-    ld a, (scr_cols)
-    ld e, a
-    ld a, c
-    sub e                      ; max page offset
+    ld hl, scr_cols
+    sub (hl)                   ; max page offset
     cp b
+    ld a, b
     jr nc, .lf_ok
     xor a
-    ld b, a
 .lf_ok:
-    ld a, b
     call _lg_set_page
 .lf_done:
     pop iy
@@ -2749,22 +2752,23 @@ _lg_flip:
 ; @proc _lg_set_page
 ;   Show the page in A, using the fast bitmap shift when the viewport is
 ;   the full window, otherwise a full redraw.
-;   In: A = new page offset; lg_old must hold the current page.
+;   In: A = new page offset.
 ;   @param %page:u8 a
 ;   @clobbers af,bc,de,hl,ix
 ;   @end
 _lg_set_page:
     ld c, a                    ; C = new page
-    ld a, (lg_old)
+    ld a, (lg_off)
+    ld b, a
     cp c
-    ret z                      ; same page: nothing to do
+    jr nz, .change
+    ; A round trip still applies the current colour to the entire viewport.
+    ld a, (scr_attr)
+    jr _lg_attr_fill
+.change:
     ld a, c
     ld (lg_off), a
-    ; delta = new - old (signed)
-    ld a, (lg_old)
-    ld b, a
-    ld a, c
-    sub b
+    sub b                      ; delta = new - old (signed)
     ld (lg_delta), a
     ; Hide the change.  Shifting and drawing takes many frames, and the beam
     ; would show the new page arriving row by row.  With ink = paper every
@@ -2809,7 +2813,9 @@ _lg_set_page:
 .sp_full:
     call _lg_redraw
 .sp_drawn:
-    call _stl_draw
+    ld a, (stl_on)
+    or a
+    call nz, _stl_draw         ; with status off, row 23 belongs to the text
     pop af                     ; the real attribute
     ld (scr_attr), a
     jr _lg_attr_fill           ; reveal the finished page

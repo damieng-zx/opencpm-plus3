@@ -4,11 +4,11 @@
 Runs after `build_memory_map.py` has parsed `build/bios.lst`. Checks that:
 
   - The system bank 4 image fits in 16 KB.
-  - The common memory stub fits within F600..FFFF.
+  - The common memory stub fits within F600..FDFF.
   - Critical sized buffers have the expected byte count.
   - Critical buffers sit inside the common memory range.
   - The CPM3.SYS head (init + bank-4 image) fits the C000..FFFF window.
-  - The common stub fits its F600..FFFF window.
+  - The common stub fits its F600..FDFF window.
   - The bank-5 screen code fits 62C0..7FFF, and CPM3C.SYS (screen code +
     common stub) fits its bank-5 boot staging area.
 
@@ -96,8 +96,8 @@ def check(sections: list[Section]) -> list[str]:
 
     bdos_stack_base = labels.get("bdos_stack_base")
     bdos_stack_top = bdos_stack_base.addr + 128 if bdos_stack_base else None
-    if bdos_stack_top and bdos_stack_top > 0x10000:
-        errors.append(f"bdos_stack top 0x{bdos_stack_top:04X} exceeds 0xFFFF")
+    if bdos_stack_top and bdos_stack_top > common_section.limit:
+        errors.append(f"bdos_stack top 0x{bdos_stack_top:04X} exceeds 0xFDFF")
 
     screen5_image = labels.get("screen5_image")
     common_image = labels.get("common_image")
@@ -109,9 +109,9 @@ def check(sections: list[Section]) -> list[str]:
         if head > 0x10000 - file_section.base:
             errors.append(
                 f"CPM3.SYS head is {head} bytes - overflows the C000-FFFF window")
-        if common > 0x10000 - common_section.base:
+        if common > common_section.limit - common_section.base:
             errors.append(
-                f"common stub is {common} bytes - overflows the F600-FFFF window")
+                f"common stub is {common} bytes - overflows the F600-FDFF window")
         if screen5 > screen5_section.limit - screen5_section.base:
             errors.append(
                 f"bank-5 screen code is {screen5} bytes - overflows 62C0-7FFF")
@@ -152,8 +152,8 @@ def check(sections: list[Section]) -> list[str]:
                  "xdpb_a", "xdpb_b", "xdpb_c",
                  "xdph_a", "xdph_b", "xdph_c"):
         lbl = labels.get(name)
-        if lbl and not (0xF600 <= lbl.addr < 0x10000):
-            errors.append(f"{name} at 0x{lbl.addr:04X} — expected inside common memory (F600..FFFF)")
+        if lbl and not (common_section.base <= lbl.addr < common_section.limit):
+            errors.append(f"{name} at 0x{lbl.addr:04X} — expected inside common memory (F600..FDFF)")
 
     return errors
 
@@ -190,7 +190,7 @@ def summary(sections: list[Section]) -> list[str]:
         rows.append(f"  bank 4 used: {_pct(used, system_section.limit - system_section.base)}")
     if "bdos_stack_base" in labels:
         used = labels["bdos_stack_base"].addr + 128 - common_section.base
-        rows.append(f"  common used: {_pct(used, 0x10000 - common_section.base)}")
+        rows.append(f"  common used: {_pct(used, common_section.limit - common_section.base)}")
     if all(n in labels for n in ("screen5_image", "common_image", "common_image_end")):
         head = labels["screen5_image"].addr - file_section.base
         screen5 = labels["common_image"].addr - labels["screen5_image"].addr
@@ -198,7 +198,7 @@ def summary(sections: list[Section]) -> list[str]:
         budget = (screen5_section.limit - screen5_section.base) & ~0x1FF
         rows.append(f"  CPM3.SYS head: {head} bytes (C000..{file_section.base + head - 1:04X}),"
                     f" slack {0x10000 - file_section.base - head} bytes")
-        rows.append(f"  common stub: {common} bytes, slack {0x10000 - common_section.base - common} bytes")
+        rows.append(f"  common stub: {common} bytes, slack {common_section.limit - common_section.base - common} bytes")
         rows.append(f"  bank-5 screen code: {screen5} bytes ({screen5_section.base:04X}.."
                     f"{screen5_section.base + screen5 - 1:04X}),"
                     f" CPM3C.SYS {screen5 + common} of {budget} staging bytes")
