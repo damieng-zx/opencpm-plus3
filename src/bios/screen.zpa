@@ -2761,11 +2761,8 @@ _lg_set_page:
     ld a, (lg_off)
     ld b, a
     cp c
-    jr nz, .change
     ; A round trip still applies the current colour to the entire viewport.
-    ld a, (scr_attr)
-    jr _lg_attr_fill
-.change:
+    jr z, .sp_reveal
     ld a, c
     ld (lg_off), a
     sub b                      ; delta = new - old (signed)
@@ -2813,11 +2810,16 @@ _lg_set_page:
 .sp_full:
     call _lg_redraw
 .sp_drawn:
+    pop af                     ; the real attribute
+    ld (scr_attr), a
+    ; The status row is drawn after the restore: _render_char stamps
+    ; scr_attr, and the reveal below covers only the text rows, so markers
+    ; drawn with the hidden form would stay invisible.
     ld a, (stl_on)
     or a
     call nz, _stl_draw         ; with status off, row 23 belongs to the text
-    pop af                     ; the real attribute
-    ld (scr_attr), a
+.sp_reveal:
+    ld a, (scr_attr)
     jr _lg_attr_fill           ; reveal the finished page
 
 

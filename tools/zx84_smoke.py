@@ -514,6 +514,26 @@ class Smoke:
         if not row.rstrip().endswith(b"12:05>"):
             raise SmokeError(
                 f"clock and marker overlap in 24x80: {row!r}")
+
+        # A page flip redraws the status row while the page is hidden (ink =
+        # paper).  The markers and the clock must come back in the real
+        # colours, in both directions, or they are in char_buffer but unseen.
+        def status_attrs() -> bytes:
+            return self.memory(5, 0x5800 + 23 * 32, 32)
+
+        attr = self.memory(4, self.scr_attr, 1)[0]
+        for want, label in ((b"<", "right page"), (b">", "left page")):
+            self.key("shift+sym+enter", 300)
+            row = showed(725)
+            marker = row[:1] if want == b"<" else row[cols - 1:cols]
+            if marker != want:
+                raise SmokeError(
+                    f"24x80 {label}: marker {want!r} missing: {row!r}")
+            bad = [i for i, a in enumerate(status_attrs()) if a != attr]
+            if bad:
+                raise SmokeError(
+                    f"24x80 {label}: status-row cells {bad} are not "
+                    f"attribute {attr:02X}: {status_attrs().hex(' ')}")
         self.command("SET24X80 OFF", 900)
 
         # Every width must keep it on the row.  ESC 3 n is 32/51 columns and
