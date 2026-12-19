@@ -1049,7 +1049,9 @@ class Smoke:
             saw_side = saw_side or side_needle in screen
             saw_verify = saw_verify or "VERIFY" in screen
             saw_percent = saw_percent or "%" in screen
-            if done_needle in screen:
+            # FORMAT prints its summary before warm boot. Wait for the
+            # prompt or the next command can lose its first keystroke.
+            if done_needle in screen and screen.rstrip().endswith("A>"):
                 if not (saw_side and saw_percent):
                     raise SmokeError(
                         "FORMAT progress line missing "
@@ -1318,7 +1320,9 @@ class Smoke:
             self.log("EDIT.COM 48 KiB buffer limit")
             img = mkdsk.DSKImage().load(ROOT / "build" / "cpm3-dist720.dsk")
             limit = b"At the limit!!\r\n" * 3072  # 48 KiB
+            grouped = b"Grouped writes\r\n" * 1034  # one extent plus a short final group
             for name, data in (
+                    ("GROUP.TXT", grouped + b"\x1a"),
                     ("BIG.TXT", b"0123456789abcdefg\r\n" * 2700),  # 51,300 bytes
                     ("EXACT.TXT", limit),
                     ("MAX.TXT", limit + b"\x1a"),
@@ -1353,6 +1357,19 @@ class Smoke:
             # Read the mounted disk: emulator writes are private to zx84.
             self.command("crc big.txt", 2300)
             self.expect("EDIT.COM original intact", f"BIG.TXT {crc:08X}")
+
+            self.command("edit group.txt", 1800)
+            self.expect("EDIT.COM grouped save opened", "A:GROUP.TXT")
+            self.mcp.call("type", {"text": "X"})
+            self.mcp.call("run", {"frames": 300})
+            self.key("shift+sym+s", 2000)
+            self.expect("EDIT.COM grouped save", "Saved.")
+            self.key("shift+sym+q", 800)
+            self.wait_for(["A>"], frames=500)
+            expected = b"X" + grouped
+            expected += b"\x1a" * (-len(expected) % 128)
+            self.command("crc group.txt", 1500)
+            self.expect("EDIT.COM extent and tail", f"GROUP.TXT {zlib.crc32(expected):08X}")
         finally:
             self.dsk = old_dsk
             for path in (scratch, full, large):
@@ -1689,6 +1706,17 @@ class Smoke:
         cycle and gap, proving the layout was captured and re-applied
         rather than re-chosen.
         """
+        def wait_for_copy(tracks: int, attempts: int) -> None:
+            # DISKCOPY prints its summary before F_RESET and warm boot.
+            # Wait for a new prompt before changing media or typing again.
+            for _ in range(attempts):
+                self.mcp.call("run", {"frames": 600})
+                self.record()
+                screen = self.text()
+                if f"Copied {tracks} tracks." in screen and screen.rstrip().endswith("A>"):
+                    return
+            raise SmokeError(f"DISKCOPY did not return to the prompt:\n{self.text()}")
+
         src = ROOT / "build" / "diskcopy-src.dsk"
         dst = ROOT / "build" / "diskcopy-dst.dsk"
         foreign = ROOT / "build" / "diskcopy-720.dsk"
@@ -1717,7 +1745,7 @@ class Smoke:
             self.wait_for(["Put the SOURCE disc in A:,", "the TARGET disc in B:,"],
                           frames=50, attempts=4)
             self.key("enter", 300)
-            self.wait_for(["Copied 40 tracks."], frames=600, attempts=40)
+            wait_for_copy(40, attempts=40)
             self.expect("DISKCOPY A->B",
                         "Source: SS, 40 tracks, 9 sectors of 512 bytes.",
                         "100%", "Every track verified.")
@@ -1750,8 +1778,8 @@ class Smoke:
             self.mcp.call("eject", {"target": "disk", "drive": "B"})
             self.mcp.call("load", {"file": str(src), "drive": "A"})
             self.command("DISKCOPY A: A:", 400)
-            self.wait_for(["Put the SOURCE disc in A:"], frames=50,
-                          attempts=4)
+            self.wait_for(["DISKCOPY A: -> A:", "Put the SOURCE disc in A:"],
+                          frames=50, attempts=4)
             self.key("enter", 300)
 
             passes = 4               # 40 tracks, 10 per 48K pass
@@ -1779,7 +1807,7 @@ class Smoke:
                 self.mcp.call("eject", {"target": "disk", "drive": "A"})
                 self.mcp.call("load", {"file": str(src), "drive": "A"})
                 self.key("enter", 300)
-            self.wait_for(["Copied 40 tracks."], frames=600, attempts=40)
+            wait_for_copy(40, attempts=40)
             self.expect("DISKCOPY A: A:", "100%", "Every track verified.")
 
             # --- Layout capture: copy a 10-sector HiForm disc ---
@@ -1798,7 +1826,7 @@ class Smoke:
             self.wait_for(["Put the SOURCE disc in B:,", "the TARGET disc in A:,"],
                           frames=50, attempts=4)
             self.key("enter", 300)
-            self.wait_for(["Copied 42 tracks."], frames=600, attempts=60)
+            wait_for_copy(42, attempts=60)
             self.expect("DISKCOPY B: A:", "100%", "Every track verified.")
             info = self.track_info(0, drive=0)
             if "Sectors: 10" not in info or "Gap3: 16" not in info:
@@ -2272,6 +2300,46 @@ class Smoke:
         if any(" FAIL" in line for line in self.history):
             raise SmokeError("DISKTEST reported a failure:\n" + history)
         self.expect("DISKTEST prompt", "A>")
+
+        self.check_disk_cache()
+
+    def check_disk_cache(self) -> None:
+        """Isolate the physical transfers for individual and grouped writes."""
+        def run_case(number: int, expected: str):
+            self.check_fdc()
+            self.mcp.call("fdc_log", {"clear": True})
+            self.command(f"DISKTEST {number}", 1000)
+            self.expect(f"DISKTEST {number}", expected)
+            log = self.mcp.call("fdc_log", {})
+            ops = re.findall(
+                r"CMD: (READ_DATA|WRITE_DATA).*\n.*?Unit=(\d+).*?C=(\d+) H=(\d+) R=(\d+)", log)
+            return ops, [i for i, op in enumerate(ops) if op[0] == "WRITE_DATA"]
+
+        # T7 creates TEST.TMP and writes three records in the same sector.
+        # Only the first partial write needs a read-modify-write from disk.
+        ops, writes = run_case(7, "T7 FileSize (3 recs) PASS")
+        targets = [ops[i][1:] for i in writes]
+        if len(set(targets)) != 2 or targets != targets[:2] * 3 + targets[:1]:
+            raise SmokeError(f"unexpected T7 write targets: {targets}")
+        if any(op[0] == "READ_DATA" for op in ops[writes[1] + 1:writes[-1]]):
+            raise SmokeError("T7 re-read a sector between partial writes")
+        self.command("DISKTEST 5", 1000)
+        self.expect("remove TEST.TMP", "T5 Delete PASS")
+
+        ops, writes = run_case(27, "T27 F44 multi write PASS")
+        # Five full sectors and a one-record tail cross both block sizes.
+        # The entire extent needs just one update after the data writes.
+        if len(writes) != 9:
+            raise SmokeError(f"T27 expected 9 physical writes, got {len(writes)}")
+        create, *data, update, delete = writes
+        if (ops[create] != ops[update] or ops[create] != ops[delete]
+                or len({ops[i] for i in [create, *data]}) != 7):
+            raise SmokeError(f"unexpected T27 write targets: {[ops[i] for i in writes]}")
+        # Only the partial sector needs its previous contents. Any other
+        # read means a full sector was pre-read or the directory was lost.
+        reads = [op[1:] for op in ops[create + 1:update] if op[0] == "READ_DATA"]
+        if reads != [ops[data[-1]][1:]]:
+            raise SmokeError(f"unexpected T27 read targets during write: {reads}")
 
     def run_fixtest(self) -> None:
         self.log("FIXTEST")

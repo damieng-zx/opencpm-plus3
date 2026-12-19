@@ -3,7 +3,7 @@
 ; Each check prints "Xn name: PASS" or "FAIL".  The files it makes are all
 ; FIX*.TMP on the current drive, and it removes them again.
 ;
-;   X1  F22 refuses an existing name (A=FFh, H=8)
+;   X1  F22 refuses an existing name after a deleted slot (A=FFh, H=8)
 ;   X2  F21 rewriting a 3-extent file reuses its extents (3 entries, F35=300)
 ;   X3  F33 past RC returns 1, a missing extent 4, a written record 0
 ;   X4  F34 leaves CR on the record it wrote
@@ -38,11 +38,20 @@ start:
 ; --- X1: make an existing file ---------------------------------------------
     ld de, msg_x1
     call pstr
+    ld hl, fn_fixa             ; occupy the first hole before creating FIX
+    call make
+    or a
+    jr nz, x1_fail
+    call close
     ld hl, fn_fix
     call make
     or a
     jp nz, x1_fail
     call close
+    ld hl, fn_fixa
+    call delete                ; FIX is still present beyond this hole
+    or a
+    jr nz, x1_fail
     ld hl, fn_fix
     call make                  ; again: it exists
     cp 0xFF

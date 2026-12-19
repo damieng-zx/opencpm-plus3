@@ -1,5 +1,5 @@
 ﻿; ==========================================================================
-; CP/M 3.1 Common Memory Stub (F600-FFFF)
+; CP/M 3.1 Common Memory Stub (F600-FDFF)
 ; ==========================================================================
 ;
 ; Resident in bank 3, visible in both TPA (mode 0) and system (mode 2).
@@ -712,8 +712,8 @@ write_user_byte:
 ;       never outlives a call and a warm boot cannot inherit it;
 ;     - each site is a single byte written with `ld (nn),a`, and the IM 1
 ;       handler (also in common memory) never executes this routine;
-;     - a direction flag would instead test every chunk (two per 128-byte
-;       record) and still need both bank values loaded.
+;     - a direction flag would instead test every chunk and still need
+;       both bank values loaded.
 ;
 ;   `or` immediates are patched, so motor_flag is OR'd in exactly as before
 ;   and the motor bit is preserved.
@@ -772,15 +772,15 @@ copy_xfer_loop:
     ld a, b
     or c
     jr z, copy_xfer_done
-    ; Clamp the chunk to 32 bytes (xfer_staging holds 32).
+    ; A full CP/M record crosses the bank boundary in one chunk.
     ld a, b
     or a
-    jr nz, copy_xfer_c32
+    jr nz, copy_xfer_full
     ld a, c
-    cp 33
+    cp 129
     jr c, copy_xfer_cok
-copy_xfer_c32:
-    ld bc, 32
+copy_xfer_full:
+    ld bc, 128
 copy_xfer_cok:
     ld (_cfu_chunk), bc
     ld hl, (_cfu_cnt)
@@ -868,7 +868,7 @@ copy_record_from_tpa:
 ; copy_block_to_tpa — Copy arbitrary-length block from system to TPA
 ;
 ; Used for CCP loading (warm/cold boot). Identical semantics to
-; copy_to_user (system→staging→TPA in 32-byte chunks); tail-call into it.
+; copy_to_user (system→staging→TPA in 128-byte chunks); tail-call into it.
 ;
 ; @proc copy_block_to_tpa
 ; @param %src:u16   hl          ; source in system memory (bank 4 or 6)
@@ -1090,11 +1090,7 @@ dirbuf:     ds 128
 ; fcb_buf is defined near the top of this file; it lives in bank 6.
 fcb_user_addr:  dw 0               ; TPA address of the user's FCB
 
-; Inter-bank transfer staging buffer (32 bytes).
-; Reduced from 128 to save common memory. The copy_record_to/from_tpa
-; and copy_block_to_tpa routines copy in 32-byte chunks instead of 128.
-xfer_staging: ds 32
-    assert $ - xfer_staging == 32, "xfer_staging must be exactly 32 bytes (copy_to/from_user chunk size)"
+    ds 32                          ; keep the CCP loader FCB at FB21h
 
 ; FCB used by the CCP's COM-loader stub.  It must live above COMMON_BASE
 ; so a large program cannot overwrite it while the stub is still reading.
@@ -1183,6 +1179,9 @@ bdos_stack equ bdos_stack_base + 128
 ; BIOS DMA here without touching the user's buffer.  This sits above the
 ; BDOS stack.
 f40_zero equ bdos_stack
+; zero_fill_block clears this record before use. Both drivers copy it
+; directly from common memory, so no bank transfer runs during the fill.
+xfer_staging equ f40_zero
     assert f40_zero == bdos_stack, "f40_zero must follow the BDOS stack"
     assert f40_zero + 128 <= 0x10000, "f40_zero must fit in common memory"
     ds 128
@@ -1295,7 +1294,7 @@ bank_sel_cpm:
 ; would look like a breakpoint in the middle of the BDOS.  tpa_in therefore
 ; turns interrupts off (remembering whether they were on) before paging the
 ; TPA in, and tpa_out turns them back on after paging the system back.
-; They do not nest: read_user_byte, write_user_byte and copy_xfer each use
+; They do not nest: the byte and block transfer routines each use
 ; one pair and call nothing that uses another.
 
 ; @proc tpa_in
@@ -1386,6 +1385,47 @@ dev_out:
     ret z                          ; not assigned to CRT: drop it
     ld a, %char
     jp scr_putchar
+
+
+; deliver_fdc_data - Copy a successful floppy read to the BIOS DMA.
+;   In: HL = sector or record, BC = 512 or 128, disk_dma = destination
+;   Out: A = 0
+;   Clobbers: F, BC, DE, HL
+; @proc deliver_fdc_data
+; @param %src:u16 hl
+; @param %count:u16 bc
+; @out a
+; @clobbers f,bc,de,hl
+; @end
+deliver_fdc_data:
+    ld de, (disk_dma)
+    ld a, d
+    cp 0xC0
+    jr nc, .direct             ; DMA visible in system mode
+    ld a, h
+    cp data_sector_buf >> 8
+    jr c, .banked              ; directory buffer in bank 6
+
+    ; Both transfer sizes are multiples of 16. Switch just once each way
+    ; and copy from the cache without a bounce through xfer_staging.
+    push bc
+    call tpa_in
+    pop bc
+.copy:
+    dup 16
+    ldi
+    edup
+    jp pe, .copy
+    xor a
+    jr tpa_out                 ; restores banking and the incoming IFF
+.banked:
+    call copy_to_user(hl, de, bc)
+    xor a
+    ret
+.direct:
+    ldir
+    xor a
+    ret
 
 ; @proc bdos_con_out_text
 ;   F9/F111 only, in system mode. Keep rendering the visible window while
