@@ -2817,8 +2817,8 @@ test26:
 
 test27:
     ; === T27: multi-sector write round trip ===
-    ; Write four records with the F44 count set to four, then read them back
-    ; one at a time and check that each record holds its own marker byte.
+    ; Cross both 1K and 2K block boundaries with a one-record tail. Read back
+    ; one record at a time and check that each record holds its own marker byte.
     ld de, msg_t27
     ld c, 9
     call BDOS
@@ -2834,9 +2834,9 @@ test27:
     cp 0xFF
     jp z, .t27_fail
 
-    ; Fill t27_buf with 4 x 128 bytes: record N filled with 'A'+N
-    ld hl, t27_buf
-    ld b, 4
+    ; Fill t44_buf with 21 x 128 bytes: record N filled with 'A'+N
+    ld hl, t44_buf
+    ld b, 21
     ld c, 'A'
 .t27_fill:
     push bc
@@ -2849,27 +2849,66 @@ test27:
     inc c
     djnz .t27_fill
 
-    ld e, 4
+    ld e, 21
     ld c, 44
     call BDOS
     or a
     jp nz, .t27_fail
 
-    ld de, t27_buf
+    ld de, t44_buf
     ld c, 26
     call BDOS
     ld de, FCB1
-    ld c, 21                   ; write sequential (multi, count = 4)
+    ld c, 21                   ; write sequential (multi, count = 21)
     call BDOS
     or a
     jp nz, .t27_fail
     ; H is the error field: zero on success (CP/M 3 gives the number of
     ; records moved only when the call fails).  The data compared below
-    ; shows that all four moved.
+    ; shows that all 21 moved.
     ld a, h
     or a
     jp nz, .t27_fail
+    ld a, (FCB1 + 32)         ; CR points past the entire group
+    cp 21
+    jp nz, .t27_fail
+    ld a, (FCB1 + 15)         ; RC includes all 21 records
+    cp 21
+    jp nz, .t27_fail
 
+    ; Read a short final sector. Force RC=7 on the open FCB only and
+    ; keep a sentinel where a speculative eighth record would land.
+    xor a
+    ld (FCB1 + 32), a
+    ld a, 7
+    ld (FCB1 + 15), a
+    ld hl, t44_buf
+    ld de, t44_buf + 1
+    ld bc, 21 * 128 - 1
+    ld (hl), 0
+    ldir
+    ld de, t44_buf
+    ld c, 26
+    call BDOS
+    ld de, FCB1
+    ld c, 20
+    call BDOS
+    cp 1
+    jp nz, .t27_fail
+    ld a, h
+    cp 7
+    jp nz, .t27_fail
+    ld a, (FCB1 + 32)
+    cp 7
+    jp nz, .t27_fail
+    ld a, (t44_buf + 7 * 128 - 1)
+    cp 'G'
+    jp nz, .t27_fail
+    ld a, (t44_buf + 7 * 128)
+    or a
+    jp nz, .t27_fail
+    ld a, 21
+    ld (FCB1 + 15), a
     ld e, 1
     ld c, 44
     call BDOS
@@ -2886,7 +2925,7 @@ test27:
     cp 0xFF
     jp z, .t27_fail
 
-    ld b, 4
+    ld b, 21
     ld c, 'A'
 .t27_check:
     push bc
@@ -2899,12 +2938,15 @@ test27:
     pop bc
     or a
     jp nz, .t27_fail
-    ld a, (t27_chk)
+    ld hl, t27_chk
+    ld e, 128
+.t27_byte:
+    ld a, (hl)
     cp c
     jp nz, .t27_fail
-    ld a, (t27_chk + 127)
-    cp c
-    jp nz, .t27_fail
+    inc hl
+    dec e
+    jr nz, .t27_byte
     inc c
     djnz .t27_check
 

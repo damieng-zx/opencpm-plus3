@@ -6,13 +6,15 @@
 ;   TPA (mode 0: banks 0,1,2,3):
 ;     0000-00FF   Page zero (JP stubs to common memory)
 ;     0100-F5FF   TPA (~61K)
-;     F600-FFFF   Common memory stub (bank 3, always visible)
+;     F600-FDFF   Common memory stub (bank 3, always visible)
+;     FE00-FFFF   Floppy data sector (bank 3)
 ;
 ;   System (mode 3: banks 4,7,6,3):
 ;     0000-3FFF   Bank 4 — BIOS, BDOS, drivers, font loaders, buffers
 ;     4000-7FFF   Bank 7 — C: RAM disk (16K) when RAMDISK.FID is loaded
-;     8000-BFFF   Bank 6 — fonts, RAMDISK.FID, FDC deblock buffer, text buffers
-;     F600-FFFF   Common memory stub (bank 3, always visible)
+;     8000-BFFF   Bank 6 — fonts, RAMDISK.FID, directory and raw buffers, text
+;     F600-FDFF   Common memory stub (bank 3, always visible)
+;     FE00-FFFF   Floppy data sector (bank 3)
 ;
 ;   Screen access (mode 2: banks 4,5,6,3):
 ;     4000-7FFF   Bank 5 — Screen RAM (paged in temporarily)
@@ -107,7 +109,7 @@ _copy_sys_size equ system_image_end - system_image
     ; mapped here (mode 2) and never overlaps bank 3, so a plain LDIR is
     ; safe.
 _copy_common_size equ common_image_end - common_image
-    assert _copy_common_size <= 0x10000 - COMMON_BASE, "common stub overflows bank 3"
+    assert _copy_common_size <= data_sector_buf - COMMON_BASE, "common stub overlaps floppy data sector"
     assert common_image_end - screen5_image <= (SYS2_BYTES & 0xFE00), "CPM3C.SYS overflows its bank-5 staging area"
     ld hl, SYS2_STAGE + (common_image - screen5_image)
     ld de, COMMON_BASE
@@ -151,7 +153,7 @@ fn_sttrk: jp set_trk               ; 10: Set track
 fn_stsec: jp set_sec               ; 11: Set sector
 fn_stdma: jp set_dma               ; 12: Set DMA address
 fn_read:  jp disk_read             ; 13: Read sector
-fn_write: jp disk_write            ; 14: Write sector
+fn_write: jp bios_write            ; 14: Write sector
 fn_lists: jp list_status           ; 15: List output status
 fn_sctrn: jp sec_trn               ; 16: Sector translate
 fn_conos: jp con_out_status        ; 17: Console output status
@@ -650,6 +652,17 @@ disk_read:
     ld iy, (xdph_c_read_slot)
     jr _disk_io_c
 
+; @proc bios_write
+;   Public BIOS writes (including F50) can replace a directory record
+;   even when the caller selects dirbuf itself as DMA.
+; @out a
+; @clobbers af,bc,de,hl
+; @end
+bios_write:
+    ld a, 0xFF
+    ld (last_dir_drv), a
+    ld (dir_end + 1), a
+    ; fall through
 ; @proc disk_write
 ; @out a                           ; 0=ok, 1=error, 2=read-only
 ; @clobbers af,bc,de,hl
@@ -2558,7 +2571,7 @@ screen5_end:
 screen5_image_end:
 
 ; ######################################################################
-; COMMON MEMORY STUB - Lives at F600-FFFF (bank 3, always visible)
+; COMMON MEMORY STUB - Lives at F600-FDFF (bank 3, always visible)
 ; ######################################################################
 ;
 ; Assembled with PHASE COMMON_BASE so labels resolve to common memory addresses.
@@ -2581,6 +2594,6 @@ common_image_end:
 ; The raw output is split into CPM3.SYS (everything up to screen5_image) and
 ; CPM3C.SYS (bank-5 screen code + common stub) by tools/split_sys.py.
 ; CPM3.SYS is loaded at C000, so the head still has to fit the bank-3 window;
-; the common stub has its own F600-FFFF window, and CPM3C.SYS as a whole has
+; the common stub has its own F600-FDFF window, and CPM3C.SYS as a whole has
 ; to fit its bank-5 staging area.
     assert screen5_image <= 0x10000, "CPM3.SYS head overflows bank 3!"

@@ -65,6 +65,8 @@ FDC_READ_ID equ 0x4A           ; READ ID (MFM)
 FDC_FORMAT  equ 0x0D           ; FORMAT TRACK (MFM)
 
 ; --- XDPB field offsets (byte index within the 27-byte per-drive XDPB) ---
+XDPB_SPT    equ 0              ; Records per logical track (2 bytes)
+XDPB_OFF    equ 13             ; Reserved logical tracks (2 bytes)
 XDPB_BSH    equ 2              ; Block shift (block size = 128 << BSH)
 XDPB_DRM    equ 7              ; Directory entries - 1 (2 bytes)
 XDPB_AL0    equ 9              ; Directory allocation bitmap, blocks 0-7
@@ -111,22 +113,30 @@ alv_a:      equ 0xA780
 csv_b:      equ 0xA7C0
 alv_b:      equ 0xA800
 
-; Sector deblocking buffer (one physical sector = 512 bytes).  Filled before
-; use by the FDC driver, so it does not need to be stored in CPM3.SYS.
-; It sits between the FONT64 image (9400-9BFF) and the text buffers (A000),
-; clear of the 64-column character buffer.
+; A cached data sector must be visible in both system and TPA mode.
+; The boot sector has finished with FE00 before the first BIOS read.
+; Raw XBIOS transfers and login probes use a separate bank-6 buffer.
+data_sector_buf equ 0xFE00
 deblock_buf equ 0x9C00
 
 ; Second 512-byte buffer used by XBIOS DD_CHECK_SECTOR to hold a copy of
 ; the caller's buffer while deblock_buf holds the sector read from disc.
-; Bank 6 is visible in system mode, and 9E00-9FFF is unused.
+; Directory sectors live here between uses by DD_CHECK_SECTOR and F10.
 dd_compare_buf equ 0x9E00
+dir_sector_buf equ dd_compare_buf
+    assert (deblock_buf & 255) == 0 && (dir_sector_buf & 255) == 0
+    assert data_sector_buf + 512 == 0x10000, "data sector must occupy FE00-FFFF"
 
-; Deblocking state
+; Only the active sector can be dirty. Swap the four-byte keys when
+; switching buffers. A drive of FF invalidates the corresponding key.
 deblock_drv:  db 0xFF          ; Drive of buffered sector (FF=invalid)
 deblock_trk:  dw 0             ; Track of buffered sector
 deblock_psec: db 0             ; Physical sector of buffered sector (1-9)
 deblock_dirty: db 0            ; 1 = buffer has unwritten data
+other_drv:    db 0xFF
+other_trk:    dw 0
+other_psec:   db 0
+active_buf:   dw deblock_buf
 _ens_psec:    db 0             ; scratch: physical sector across seek/read
 
 ; Current request (from BIOS disk variables)
@@ -377,6 +387,7 @@ fdc_login_body:
     ld (hl), 0                      ; forget the old detection
 
 .start_probe:
+    call deblock_invalidate         ; the probe reads raw data into 9C00
     call motor_on
     call .probe                     ; All internal paths ret into us...
     jp motor_off                    ; ...then tail-off the motor on the way out.
@@ -623,24 +634,89 @@ fdc_read_body:
     ret nz                     ; Return error if read failed
 
     ; Copy 128 bytes from deblock buffer to DMA address
-    call calc_record_offset    ; HL = source in deblock_buf
-    ld de, (disk_dma)
-
-    ; If DMA is in common memory (>= C000), direct copy; else inter-bank
-    ld a, d
-    cp 0xC0
-    jr nc, .direct
-    call copy_record_to_tpa   ; Common-memory routine (bank 4 → TPA)
-    xor a
-    ret
-.direct:
+    call calc_record_offset    ; HL = source in active sector
     ld bc, 128
-    ldir
-    xor a                      ; A = 0 (success)
-    ret
+    jp deliver_fdc_data
 
 
 ; ==========================================================================
+; fdc_group_ready - Z for a 512-byte floppy sector with no pending write.
+;   In: disk_drive = A: or B:
+; @proc fdc_group_ready
+; @out zero
+; @clobbers af
+; @end
+fdc_group_ready:
+    push ix
+    call load_drive_xdpb
+    ld a, (ix + XDPB_PSH)
+    pop ix
+    cp 2
+    ret nz
+    ld a, (deblock_dirty)
+    or a
+    ret
+
+; fdc_read_group - Copy one aligned sector after can_group_sector succeeds.
+;   In: disk_track, disk_sector, disk_dma
+; @proc fdc_read_group
+; @out a                       ; BIOS read status
+; @clobbers f,bc,de,hl
+; @end
+fdc_read_group:
+    push ix
+    call fdc_enter_critical
+    call ensure_sector
+    push af
+    call fdc_leave_critical
+    pop af
+    pop ix
+    ret nz
+    ; The interrupt handler never reuses the deblock buffer.
+    ld hl, (active_buf)
+    ld bc, 512
+    jp deliver_fdc_data
+
+; fdc_write_group - Write one aligned sector after can_group_sector succeeds.
+;   In: disk_track, disk_sector, disk_dma
+; @proc fdc_write_group
+; @out a                       ; BIOS write status
+; @clobbers f,bc,de,hl
+; @end
+fdc_write_group:
+    push ix
+    call load_drive_xdpb
+    call select_sector_buffer       ; fdc_group_ready requires a clean buffer
+    ; A full aligned sector replaces all 512 bytes. No pre-read and no
+    ; dirty data carried over to another BDOS call.
+    call fdc_enter_critical
+    ld a, (disk_drive)
+    ld (deblock_drv), a
+    ld hl, (disk_track)
+    ld (deblock_trk), hl
+    ld a, (disk_sector)
+    srl a
+    srl a
+    add a, (ix + XDPB_FIRST)
+    ld (deblock_psec), a
+    ld hl, (disk_dma)
+    ld de, (active_buf)
+    ld bc, 512
+    ld a, h
+    cp 0xC0
+    jr nc, .direct
+    call copy_from_user(hl, de, bc)
+    jr .write
+.direct:
+    ldir
+.write:
+    call commit_sector
+    push af
+    call fdc_leave_critical
+    pop af
+    pop ix
+    ret
+
 ; fdc_write — Write a 128-byte CP/M record using deblocking
 ;   In:  disk_track, disk_sector, disk_dma (set by BIOS)
 ;        C = write type (0=normal, 1=directory, 2=first sector of new block)
@@ -672,8 +748,8 @@ fdc_write_body:
     ret nz                     ; Error reading pre-existing sector
 
     ; Copy 128 bytes from DMA address into deblock buffer
-    call calc_record_offset    ; HL = deblock_buf + (record * 128) (destination)
-    ex de, hl                  ; DE = destination in deblock_buf  ; lint: ignore
+    call calc_record_offset    ; HL = active buffer + (record * 128) (destination)
+    ex de, hl                  ; DE = destination in active sector  ; lint: ignore
     ld hl, (disk_dma)          ; HL = DMA (source)
 
     ; If DMA is in common memory (>= C000), direct copy; else inter-bank
@@ -686,13 +762,117 @@ fdc_write_body:
     ld bc, 128
     ldir
 .write_done:
+    ; Fall through with the complete sector staged.
 
-    ; Mark buffer dirty
+; commit_sector — A freshly staged write is synchronous. If it fails,
+; never publish its uncommitted data or metadata on a later eviction.
+; An earlier failure in ensure_sector returns before staging anything.
+; @proc commit_sector
+; @out a                       ; BIOS write status
+; @clobbers f,bc,de,hl,ix
+; @end
+commit_sector:
+    ; A direct BIOS write can replace the BDOS directory record behind
+    ; its back. BDOS itself writes from dirbuf, which stays current.
+    ld a, (active_buf + 1)
+    cp dir_sector_buf >> 8
+    jr nz, .write
+    ld hl, (disk_dma)
+    ld de, dirbuf
+    or a
+    sbc hl, de
+    jr z, .write
+    ld a, 0xFF
+    ld (last_dir_drv), a
+    ld (dir_end + 1), a
+.write:
     ld a, 1
     ld (deblock_dirty), a
+    call flush_deblock_body
+    or a
+    ret z
+    push af
+    call deblock_invalidate
+    pop af
+    ret
 
-    jp flush_deblock_body
 
+; ==========================================================================
+; select_sector_buffer — Route BIOS and BDOS requests by physical location.
+;   In: IX = drive XDPB, disk_track and disk_sector = logical address,
+;       active sector clean
+;   Out: active_buf and deblock_* refer to the selected sector cache
+;   Clobbers: AF, BC, DE, HL
+; ==========================================================================
+; @proc select_sector_buffer
+; @clobbers af,bc,de,hl
+; @end
+select_sector_buffer:
+    ld hl, (disk_track)
+    ld e, (ix + XDPB_OFF)
+    ld d, (ix + XDPB_OFF + 1)
+    or a
+    sbc hl, de
+    jr c, .data                ; reserved track
+    ex de, hl                  ; DE = tracks since start of directory
+    ld l, (ix + XDPB_DRM)
+    ld h, (ix + XDPB_DRM + 1)
+    srl h
+    rr l
+    srl h
+    rr l                       ; DRM / 4 = last directory record
+    ld bc, (disk_sector)
+    or a
+    sbc hl, bc
+    jr c, .data
+    ld c, (ix + XDPB_SPT)
+    ld b, (ix + XDPB_SPT + 1)
+.track:
+    ld a, d
+    or e
+    jr z, .directory
+    dec de
+    sbc hl, bc                 ; stop as soon as we pass the directory
+    jr nc, .track
+.data:
+    ld a, data_sector_buf >> 8
+    jr .select
+.directory:
+    ld a, dir_sector_buf >> 8
+.select:
+    ld hl, active_buf + 1
+    cp (hl)
+    ret z
+    ld (hl), a
+    ld hl, deblock_drv
+    ld de, other_drv
+    ld b, 4
+.swap:
+    ld a, (de)
+    ld c, (hl)
+    ld (hl), a
+    ld a, c
+    ld (de), a
+    inc hl
+    inc de
+    djnz .swap
+    ret
+
+; F10 borrows the directory sector's storage for the duration of input.
+;   In: both buffers clean. Out: data cache unchanged
+;   Clobbers: AF, HL
+; @proc drop_directory_sector
+; @clobbers af,hl
+; @end
+drop_directory_sector:
+    ld hl, other_drv
+    ld a, (active_buf + 1)
+    cp dir_sector_buf >> 8
+    jr nz, .drop
+    ld hl, deblock_drv
+.drop:
+    ld (hl), 0xFF
+    ret
 
 ; ==========================================================================
 ; ensure_sector — Make sure deblock buffer contains the right physical sector
@@ -705,10 +885,14 @@ fdc_write_body:
 ; @clobbers af,bc,de,hl,ix
 ; @end
 ensure_sector:
+    call flush_deblock_body    ; never switch a dirty buffer out
+    or a
+    ret nz
+    call load_drive_xdpb
+    call select_sector_buffer
     ; Convert CP/M logical sector to physical sector ID via PSH and FIRST.
     ; Shift logical sector right PSH times (4 records/sector for PSH=2),
     ; then add the disc's FirstSectorID (0x01 on +3/PCW, 0x41/0xC1 on CPC).
-    call load_drive_xdpb       ; IX = this drive's XDPB
     ld a, (disk_sector)
     ld b, (ix + XDPB_PSH)
 .psh_shift:
@@ -736,19 +920,12 @@ ensure_sector:
     jr z, .already_buffered    ; Same sector — no read needed
 
 .need_read:
-    ; Flush any dirty data first; do not discard it if the flush fails.
-    push bc                    ; Save B = physical sector (flush clobbers BC)
-    call flush_deblock_body
-    pop bc
-    or a
-    ret nz                     ; flush failed — keep the dirty buffer
-
     ; Invalidate the cache while the read is in progress.  The key must
     ; only become valid again after a successful read; otherwise a failed
     ; seek/read would leave the previous sector advertised as this one.
     ld a, 0xFF
     ld (deblock_drv), a
-    ld a, b                    ; B = physical sector (preserved across flush)
+    ld a, b                    ; B = physical sector
     ld (_ens_psec), a          ; motor_on/fdc_seek/fdc_read_sector clobber BC
 
     ; Derive physical cylinder+head from logical track and XDPB_SIDES.
@@ -775,7 +952,7 @@ ensure_sector:
     ret nz                     ; Seek failed — cache stays invalid
 
     ld a, (_ens_psec)
-    call fdc_read_sector       ; Read sector into deblock_buf
+    call fdc_read_sector       ; Read sector into selected buffer
     ret nz                     ; Read failed — cache stays invalid
 
     ; Success — publish the cache key.
@@ -794,7 +971,7 @@ ensure_sector:
 
 
 ; ==========================================================================
-; deblock_invalidate — Forget the cached deblock sector without writing it
+; deblock_invalidate — Drop both sectors and select 9C00 for raw transfers
 ;   Out: A = 0, Z set
 ;   Clobbers: AF
 ; ==========================================================================
@@ -805,6 +982,11 @@ ensure_sector:
 deblock_invalidate:
     ld a, 0xFF
     ld (deblock_drv), a
+    ld (other_drv), a
+    ld (last_dir_drv), a
+    ld (dir_end + 1), a
+    ld a, deblock_buf >> 8
+    ld (active_buf + 1), a
     xor a
     ld (deblock_dirty), a
     ret
@@ -874,7 +1056,7 @@ flush_deblock_body:
 ; ==========================================================================
 ; calc_record_offset — Calculate offset of 128-byte record within deblock buf
 ;   In:  disk_sector (CP/M logical sector 0-35)
-;   Out: HL = deblock_buf + (record * 128)
+;   Out: HL = active buffer + (record * 128)
 ;   Clobbers: AF, DE
 ; ==========================================================================
 ; @proc calc_record_offset
@@ -894,8 +1076,8 @@ calc_record_offset:
     add hl, hl
     add hl, hl
     add hl, hl                ; HL = record × 128
-    ld de, deblock_buf
-    add hl, de                 ; HL = &deblock_buf[record * 128]
+    ld de, (active_buf)
+    add hl, de                 ; HL = &active_buffer[record * 128]
     ret
 
 
@@ -1042,7 +1224,7 @@ fdc_wait_seek:
 ; ------------------------------------------------------------------
 ; fdc_read_sector / fdc_write_sector
 ;
-;   Read or write one physical sector through deblock_buf.  Both send the
+;   Read or write one physical sector through the active buffer.  Both send the
 ;   same seven-byte command, wait out the execution phase and decode the
 ;   same seven result bytes, so that work lives once in fdc_transfer below,
 ;   and each entry point only says which way the data moves.
@@ -1130,69 +1312,60 @@ fdc_retry:
 
     ; ---- Execution phase ----
     ; HL = buffer, C = status port low byte, B selects status/data register.
-    ld hl, deblock_buf
+    ld hl, (active_buf)
     ld bc, PORT_FDC_ST
-    ld d, 2                    ; two pages of 256 bytes
+    ld de, 0x0200              ; D = two pages, E wraps after 256 bytes
 fdc_exec:
     jp 0                       ; PATCHED by fdc_read_sector/fdc_write_sector
 
-; Read loop - fdc_read_sector points fdc_exec here.
+; Keep the ready path short. IN sets S from RQM (status bit 7). Only start
+; the timeout counter after a miss, with 254 of the 255 checks remaining.
+; Count bytes, not EXM, which can still be clear after the command.
 fdc_exec_rd:
-    ld e, 0                    ; 256 bytes per page
-.rd_byte:
-    ; Poll RQM with a bounded counter so a stuck controller cannot hang the
-    ; machine; a timeout falls through to the result phase, which reports it.
-    ld a, 0xFF
-    ld (fdc_poll), a
-.rd_wait:
     in a, (c)
-    jp p, .rd_poll
-    jr .rd_ready
-.rd_poll:
-    ld a, (fdc_poll)
-    dec a
-    ld (fdc_poll), a
-    jr nz, .rd_wait
-    jr fdc_result              ; timed out: let the result phase report it
-.rd_ready:
+    jp p, .wait
+.ready:
     ld b, high PORT_FDC_DT
-    in a, (c)                  ; data byte from the controller
-    ld (hl), a
-    inc hl
+    ini                        ; read from 3FFD before B is decremented
     ld b, high PORT_FDC_ST
     dec e
-    jr nz, .rd_byte
+    jr nz, fdc_exec_rd
     dec d
     jr nz, fdc_exec_rd
     jr fdc_result
-
-; Write loop - fdc_write_sector points fdc_exec here.
-fdc_exec_wr:
-    ld e, 0
-.wr_byte:
-    ld a, 0xFF
+.wait:
+    ld a, 254
+.poll:
     ld (fdc_poll), a
-.wr_wait:
     in a, (c)
-    jp p, .wr_poll
-    jr .wr_ready
-.wr_poll:
+    jp m, .ready
     ld a, (fdc_poll)
     dec a
-    ld (fdc_poll), a
-    jr nz, .wr_wait
-    jr fdc_result
-.wr_ready:
-    ld b, high PORT_FDC_DT
-    ld a, (hl)                 ; data byte to the controller
-    out (c), a
-    inc hl
+    jr nz, .poll
+    jr fdc_result              ; timed out: let the result phase report it
+
+fdc_exec_wr:
+    in a, (c)
+    jp p, .wait
+.ready:
+    ld b, (high PORT_FDC_DT) + 1
+    outi                       ; B decrements before the write to 3FFD
     ld b, high PORT_FDC_ST
     dec e
-    jr nz, .wr_byte
+    jr nz, fdc_exec_wr
     dec d
     jr nz, fdc_exec_wr
-    ; fall through into the result phase
+    jr fdc_result
+.wait:
+    ld a, 254
+.poll:
+    ld (fdc_poll), a
+    in a, (c)
+    jp m, .ready
+    ld a, (fdc_poll)
+    dec a
+    jr nz, .poll
+    ; timed out: fall through
 
 ; ---- Result phase: seven bytes, then ST0/ST1 decide success ----
 fdc_result:

@@ -415,6 +415,17 @@ The PSH and PHM fields in the CP/M 3 DPB describe the physical sector size:
 
 For 512-byte sectors: PSH = 2, PHM = 3 (four 128-byte records per physical sector).
 
+The BIOS caches one directory sector and one data sector. Each cache key
+contains the drive, logical track and physical sector ID. The selected
+drive's XDPB places the directory at track `OFF` and gives its last record
+as `DRM / 4` (integer division), counting from zero across tracks of `SPT`
+records. BIOS and BDOS accesses to the same sector use the same buffer.
+
+Writes are synchronous. A failed write discards both cached sectors and
+the BDOS directory record. Disk reset, a fresh media probe and raw XBIOS
+sector transfers also invalidate them. F10 borrows the directory sector
+buffer for line editing and invalidates only that sector.
+
 The deblocking algorithm:
 
 1. Compute the physical sector: `phys_sector = logical_sector >> PSH`
@@ -422,7 +433,33 @@ The deblocking algorithm:
 3. If the required physical sector is already in the deblocking buffer (cache hit), extract the 128-byte record directly.
 4. If not (cache miss), read the physical sector into the buffer, then extract.
 
-For writes, the BIOS must use **read-modify-write**: read the physical sector, overwrite the appropriate 128-byte portion, then write the full sector back. This is necessary because we cannot write only 128 bytes to a 512-byte sector.
+F20 can copy a whole aligned 512-byte sector from the deblocking buffer
+when both the request and the extent have at least four records left.
+An unaligned start or short tail uses individual 128-byte transfers.
+The data sector lives at `FE00-FFFF` in common memory. The BIOS copies it
+to the DMA buffer in one pass. BDOS reuses the shadow FCB within each
+extent, publishing the position reached before switching extents or
+returning to the caller, including on a short read.
+
+Partial writes use **read-modify-write** to preserve the other records in a
+physical sector. F21 writes complete aligned floppy sectors directly.
+BDOS looks up each block in the allocation map because consecutive blocks
+may be elsewhere on disk. Within one call, all writes to the same extent
+share one update of its record count and allocation map. BDOS reserves
+each new block after its first successful write and tracks the new slots
+in a 16-bit mask. It commits the extent before moving to the next one.
+
+If a data write fails or the disk fills up, BDOS commits the preceding
+records before returning the error. If the directory update fails, BDOS
+releases just the blocks marked in the mask. The caller's FCB and DMA
+remain at the start of the uncommitted part of the request. A retry can
+reuse the space. Bytes written to existing sectors remain on disk.
+
+For an exact extent lookup, BDOS first checks the four entries in the
+cached directory record for the selected drive. It checks the user, name,
+EX and S2 and falls back to a directory scan on a miss. Wildcard searches
+keep directory order. F22 remembers the first free slot as it checks for
+duplicate names and uses it only after the complete scan succeeds.
 
 CP/M 3's BIOS specification includes a notion of **write types** to optimise deblocking:
 
@@ -591,7 +628,20 @@ The 128-byte record granularity is a direct consequence of CP/M's heritage. The 
 
 ### Why the Directory Is Scanned Linearly
 
-There is no hash table, B-tree, or any other index structure. Every file operation that involves searching (open, delete, rename, search first/next) scans the directory from entry 0 to DRM. On a disk with 64 directory entries, this is fast. On a hard disk with thousands of entries, it becomes noticeably slow — one of the reasons CP/M was less suitable for hard disk systems without modifications.
+The directory has no name index. A search compares entries in slot order.
+A deleted slot can precede a matching name, so it does not end a search.
+
+When building the allocation vector, OpenCP/M remembers the slot past
+the last non-deleted entry on the cached drive. This includes every user
+area, labels and timestamps. F22 and the F23 destination check can skip
+the empty tail. F22 remembers the earliest hole and reads the candidate
+slot again to check for E5h before writing.
+
+Creating a file or another extent extends the bound as needed. Deleting
+an entry leaves it conservative. A directory read error or a direct BIOS
+or XBIOS disk write invalidates the bound. Searches then check through
+DRM until the allocation vector is rebuilt. A failed read during a name
+check prevents creation or rename.
 
 ### Why There Are No Subdirectories
 

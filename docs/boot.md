@@ -20,7 +20,7 @@ Bit 3 is the disk motor — we OR it in via `motor_flag` on every write.
 
 **Bank 3 (`C000-FFFF`) is always mapped.** That's why every page-switching
 helper, the BDOS dispatcher, the ISR, FCB buffers, and the BDOS stack live in
-bank 3 at `F600-FFFF` (the "common memory stub"). If you put writable code or
+bank 3 at `F600-FDFF` (the "common memory stub"). If you put writable code or
 data anywhere else and try to bank-switch, you lose access mid-instruction.
 
 `BANK0_1FFD = 0x01`, `BANK1_1FFD = 0x07`, `MOTOR_BIT = 0x08` — see
@@ -119,8 +119,9 @@ the loader deposited there. Common memory at F600+ is the live copy.
 `CPM3.SYS` (init + the bank-4 image) is loaded linearly at `C000`, so it
 must fit the 16K `C000-FFFF` window. The common stub is a **separate boot
 file**, `CPM3C.SYS`, staged in bank 5 behind the bank-5 screen code and
-copied to `F600` by `init`; it has its own 2,560-byte window, and the screen
-code has `62C0-7FFF`. `tools/check_layout.py` enforces both and
+copied to `F600` by `init`. The stub has a 2,048-byte window at `F600-FDFF`.
+The floppy driver uses `FE00-FFFF` for its data sector once boot has finished.
+The screen code has `62C0-7FFF`. `tools/check_layout.py` enforces both and
 `tools/split_sys.py` cuts the two files out of the raw assembly output.
 The assembly uses `device none` because the raw blob (head + common) can
 run past `0xFFFF`; `build_memory_map.py` unwraps the listing's 16-bit
@@ -128,17 +129,17 @@ addresses before computing the file offsets.
 
 | Region                  | Used   | Window               | Slack |
 |-------------------------|--------|----------------------|-------|
-| `CPM3.SYS` head         | 15,390 | 16,384 (`C000-FFFF`) | 994   |
-| common stub             | 1,870  | 2,560 (`F600-FFFF`)  | 690   |
+| `CPM3.SYS` head         | 16,155 | 16,384 (`C000-FFFF`) | 229   |
+| common stub             | 1,936  | 2,048 (`F600-FDFF`)  | 112   |
 | bank-5 screen code      | 3,393  | 7,488 (`62C0-7FFF`)  | 4,095 |
-| `CPM3C.SYS` (both)      | 5,263  | 7,168 (staging)      | 1,905 |
+| `CPM3C.SYS` (both)      | 5,329  | 7,168 (staging)      | 1,839 |
 | loader (180K)           | 1,399  | 8,704 (17 sectors)   | 7,305 |
 | loader (720K, `-DDS720`)| 1,410  | 8,704 (17 sectors)   | 7,294 |
 
 The build prints these budgets on every run (`tools/check_layout.py`); the
 table is a snapshot.
 
-Total code capacity is `16,384 + 2,560 = 18,944` bytes plus whatever
+Total code capacity is `16,384 + 2,048 = 18,432` bytes plus whatever
 screen code runs from bank 5.
 
 The **bank-5 screen code** (`src/bios/screen5.zpa`) is every screen routine,
@@ -255,7 +256,7 @@ jp 0x0100                            ; CCP entry
 ```
 
 That's the boot. From this point, the CPU is running in mode 0 with the CCP
-mapped at `0x0100`, and only the `F600-FFFF` common stub bridges it back to
+mapped at `0x0100`, and only the `F600-FDFF` common stub bridges it back to
 bank 4 when the user calls BDOS or BIOS.
 
 ---
@@ -269,8 +270,8 @@ bank 4 when the user calls BDOS or BIOS.
 | `0000-00FF` | Page zero. JP at 0000 → WBOOT, JP at 0005 → bdos_stub.    |
 | `0100-`     | CCP (copied from the bank-6 staging area on every boot).  |
 | up to TPA top | TPA proper — programs load and run here.                |
-| `F600-F5FF`*  | (bank 3, always visible) — common stub starts at F600.  |
-| `F600-FFFF` | SCB, bios_visible jump table, **bdos_stub**, BDOS stack, FCB buf, dirbuf, drive table, XDPHs/XDPBs. |
+| `F600-FDFF` | SCB, BIOS jump table, **bdos_stub**, BDOS stack, dirbuf, drive table, XDPHs/XDPBs. |
+| `FE00-FFFF` | Floppy data sector in bank 3. |
 
 `TPA_TOP = 0xF600` (`COMMON_BASE`) is the published top-of-TPA and the
 initial SP. The stack grows down from F600 into the TPA, so everything in
@@ -289,10 +290,10 @@ and trampolines. `scb_tpa` is patched to `TPA_TOP` too.
 | `0000-3FFF` | Bank 4. BIOS jump table at 0000, then state, drivers, font/CCP/FID loaders, BDOS. Asserted ≤ 16K (`system_end <= 0x4000`). |
 | `0038`      | ISR vector — JP isr_handler (in common memory).           |
 | `4000-7FFF` | Bank 7. C: RAM disk (16K) when RAMDISK.FID is loaded.     |
-| `8000-BFFF` | Bank 6. FONT51 at `8000`, FONT32 at `8800`, RAMDISK.FID at `9000` if loaded, FONT64 at `9400`, FDC deblock buffer at `9C00`, `DD_CHECK_SECTOR` compare buffer at `9E00`; text/scroll buffers at `A000-A5FF`; BIOS/BDOS scratch at `A600-A6FF` and `A82D-A83C`; row-address table at `A700`, CSV/ALV at `A740-A82C`; screen cursor/ESC scratch at `A730-A739` and viewport scratch at `A73A-A73F`; loader-staged screen row table at `A890-A8BF`; status-line flag at `A8C0`, 24x80 state at `A8C1-A8DF`, status-line clock state at `A8E0-A8E8`; `KM_SET_KEY` translation table at
+| `8000-BFFF` | Bank 6. FONT51 at `8000`, FONT32 at `8800`, RAMDISK.FID at `9000` if loaded, FONT64 at `9400`, FDC login probes and raw transfers at `9C00`, directory sector at `9E00` (shared with `DD_CHECK_SECTOR` and F10); text/scroll buffers at `A000-A5FF`; BIOS/BDOS scratch at `A600-A6FF` and `A82D-A83C`; row-address table at `A700`, CSV/ALV at `A740-A82C`; screen cursor/ESC scratch at `A730-A739` and viewport scratch at `A73A-A73F`; loader-staged screen row table at `A890-A8BF`; status-line flag at `A8C0`, 24x80 state at `A8C1-A8DF`, status-line clock state at `A8E0-A8E8`; `KM_SET_KEY` translation table at
 `A900-A99F`, `KM_SET_EXPAND` slots at `A9A0-AD7F`, FCB shadow at `AD80-ADA3`, loader hand-off at `A860-A862`; staged `CCP.COM` at
 `B000-BFFF`. |
-| `F600-FFFF` | Common stub (bank 3). Same content as in mode 0 — that's the point. |
+| `F600-FFFF` | Bank 3. Common stub at `F600-FDFF` and floppy data sector at `FE00-FFFF`. |
 
 ### Mode 2 (screen access — banks 4,5,6,3)
 
@@ -303,7 +304,7 @@ and trampolines. `scb_tpa` is patched to `TPA_TOP` too.
 | `5B00-62BF` | Bank 5. 24x80 logical screen (`LG_BUF`).                  |
 | `62C0-`     | Bank 5. Screen code that runs paged in (`screen5.zpa`), staged in place by the loader as the head of `CPM3C.SYS`; the stale boot copy of the common stub follows it. |
 | `8000-BFFF` | Bank 6, as in mode 3.                                     |
-| `F600-FFFF` | Common stub (bank 3).                                     |
+| `F600-FFFF` | Bank 3. Common stub at `F600-FDFF` and floppy data sector at `FE00-FFFF`. |
 
 Mode 2 is entered only through `_page_in` and left through `_page_out`
 (both keep the motor bit), so screen code never runs while bank 7, the RAM
@@ -361,16 +362,31 @@ F664  ───────────────────┘
       xdpb_a, xdpb_b, xdpb_c (27 bytes each)
       dirbuf       (128 B)   FDC deblock destination, BDOS dir buffer
       fcb_user_addr (2 B)    (fcb_buf itself is in bank 6 at AD80h)
-      xfer_staging ( 32 B)   bank-switching staging buffer
+      padding      ( 32 B)   keeps ccp_fcb at FB21
       ccp_fcb      ( 36 B)   CCP COM-loader FCB (pinned in miniccp.zpa)
       bdos_stack_base
       bdos_stack equ bdos_stack_base + 128   ◄ SP loads point HERE (top)
-      f40_zero equ bdos_stack                ◄ 128-byte zero record
+      f40_zero equ bdos_stack                ◄ 128-byte scratch record
+      xfer_staging equ f40_zero              ◄ inter-bank copies
       xbios_arg_a / xbios_arg_af / xbios_ret_ix / xbios_ret_iy /
       xbios_tmp_hl / dd_results / dd_format_hdr
                                              USERF, TE and disc state
-FFFF  ────────────────────  hard limit (assert common_end <= 0xFFFF)
+      ccp_run_prog, bank_sel_cpm, tpa_in, tpa_out
+      char_dev_table, dev_out, deliver_fdc_data
+FE00  data_sector_buf      512-byte runtime sector, outside CPM3C.SYS
+FFFF  ────────────────────  end of bank 3
 ```
+
+The floppy data sector stays visible in both TPA and system mode.
+`deliver_fdc_data` pages the TPA in once for a 128-byte record or an aligned
+512-byte sector and restores the system mapping and interrupt state after
+the copy. A DMA at or above `C000` needs no bank change.
+
+Transfers between banked buffers stage up to 128 bytes at a time.
+F40 clears the staging record before filling a new block.
+Both the floppy and RAM disk drivers
+copy a common-memory DMA buffer directly, so the fill never stages a
+transfer over its own zero record.
 
 ### Pinned addresses (don't move these without coordinated changes)
 
