@@ -584,6 +584,7 @@ bdos_con_out:
 ; @clobbers af,bc,de,hl,ix
 ; @end
 bdos_page_pause:
+    call _lg_flush             ; prompt and keyboard input need the real page
     ld hl, bdos_pause_msg
 .msg_loop:
     ld a, (hl)
@@ -793,6 +794,7 @@ bf_f08:
     ld h, 0
     jp bdos_ret
 
+; F9: Print up to out_delim. Finish any automatic 24x80 flip before return.
 ; @proc bf_f09
 ; @param %str:u16   de
 ; @param %func:u8   c
@@ -807,13 +809,20 @@ bf_f09:
     ld b, a
     ld a, (out_delim)
     cp b
-    jp z, bdos_ret
+    jr z, .done
     ld c, b
     push de
-    call bdos_con_out
+    call bdos_con_out_text
     pop de
     inc de
     jr .ploop
+.done:
+    push af
+    push hl
+    call _lg_flush
+    pop hl
+    pop af
+    jp bdos_ret
 
 ; ==========================================================================
 ; F10: Read console buffer, with the CP/M 3 line editor
@@ -4870,6 +4879,7 @@ bf_f108:
 
 
 ; F111: Send Block of Text to Console
+;   Shares F9's automatic 24x80 page handling, including pagination pauses.
 ;   In:  DE = character control block in the TPA: [addr lo, addr hi, len lo, len hi]
 ;   Out: A = 0
 ; @proc bf_f111
@@ -4910,12 +4920,13 @@ bf_f111:
     ld de, (f111_addr)
     call read_user_byte
     ld c, a
-    call bdos_con_out
+    call bdos_con_out_text
     ld hl, (f111_addr)
     inc hl
     ld (f111_addr), hl
     jr .f111_loop
 .f111_done:
+    call _lg_flush
     jp bdos_eok
 
 ; F112: Send Block of Text to the Printer

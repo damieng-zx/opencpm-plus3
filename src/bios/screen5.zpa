@@ -133,26 +133,22 @@ _clear_char_row:
 ; ==========================================================================
 ; _render_char — Render one character to the screen bitmap
 ;   In:      B = character code
-;            C = column (0-50)
+;            C = column (0..scr_cols-1)
 ;            D = row (0-23)
 ;   Out:     nothing
-;   Clobbers: AF, BC, DE, HL, IX
+;   Clobbers: AF, BC, DE, HL
 ;
 ;   Screen must be paged in before calling.
 ;   Uses memory variable _rnd_row as temporary.
 ;
-;   51-col shift dispatch: pixel_x = col*5 gives shift = pixel_x & 7, one
-;   of 8 values. Each .shiftN variant unrolls that many right-shifts and
-;   uses hard-coded mask constants so the inner scan loop only does the
-;   font load, the unrolled shifts, and the screen write. Shifts 0-3 fit
-;   the 5-pixel glyph in one byte (no spill); shifts 4-7 always spill
-;   into the next byte.
+;   Each path emits all eight scan lines. DE walks the glyph, H steps
+;   through scan lines, and L stays on the first byte of the cell.
 ; ==========================================================================
 ; @proc _render_char
 ; @param %ch:u8  b
 ; @param %col:u8 c
 ; @param %row:u8 d
-; @clobbers af,bc,de,hl,ix
+; @clobbers af,bc,de,hl
 ; @end
 _render_char:
     ; Save row to memory (we'll need D for other things)
@@ -171,7 +167,7 @@ _render_char:
 ; @param %ch:u8  b
 ; @param %col:u8 c
 ; @param %row:u8 d
-; @clobbers af,bc,de,hl,ix
+; @clobbers af,bc,de,hl
 ; @end
 _render_char_noattr:
     ld a, d
@@ -179,7 +175,7 @@ _render_char_noattr:
 
 _render_char_body:
 
-    ; --- Font data pointer → IX ---
+    ; --- Font data pointer → DE ---
     ; B = char code. HL and DE are free to use.
     ld l, b
     ld h, 0
@@ -188,8 +184,7 @@ _render_char_body:
     add hl, hl                ; HL = char × 8
     ld de, (font_ptr)          ; DE = base of active font
     add hl, de                 ; HL = &font[char * 8]
-    push hl
-    pop ix                     ; IX = font pointer
+    ex de, hl                  ; DE = font pointer
 
     ; --- Branch on column mode ---
     ld a, (scr_cols)
@@ -223,13 +218,13 @@ _render_char_body:
     ; --- Dispatch on shift value (0..7) ---
     ld a, c
     or a
-    jr z, .shift0
+    jp z, .shift0
     dec a
-    jr z, .shift1
+    jp z, .shift1
     dec a
-    jr z, .shift2
+    jp z, .shift2
     dec a
-    jr z, .shift3
+    jp z, .shift3
     dec a
     jp z, .shift4
     dec a
@@ -247,15 +242,12 @@ _render_char_body:
     or l
     ld l, a
 
-    ; --- Render 8 scan lines (byte-aligned, direct) ---
-    ld b, 8
-.scan32:
-    ld a, (ix)
-    inc ix
+    dup 8
+    ld a, (de)
+    inc de
     ld (hl), a
-    inc h                      ; Next scan line
-    djnz .scan32
-
+    inc h
+    edup
     ret
 
 .render64:
@@ -266,9 +258,7 @@ _render_char_body:
     ; the font stores every row in BOTH nibbles (tools/mkfont64.py), and the
     ; glyph is merged in under a nibble mask,
     ;     screen ^ ((glyph ^ screen) & mask)  =  screen&~mask | glyph&mask
-    ; which is the same eight instructions for either column.
     ld a, c
-    ld e, a                    ; E = column (preserved by _calc_row_addr)
     srl a
     ld b, a                    ; B = byte_col
     ld a, (_rnd_row)
@@ -276,215 +266,109 @@ _render_char_body:
     ld a, b
     or l
     ld l, a                    ; HL = screen addr for (row, byte_col, scan 0)
-    ld a, e
+    ld a, c
     rrca                       ; carry = odd column
     sbc a, a                   ; FF for odd, 00 for even
     xor 0xF0                   ; 0F for odd (low nibble), F0 for even
     ld c, a                    ; C = the nibble this column owns
-    ld b, 8
 .r64_scan:
-    ld a, (ix + 0)
+    dup 8
+    ld a, (de)
+    inc de
     xor (hl)
     and c
-    xor (hl)                   ; this column's nibble from the glyph, the
-    ld (hl), a                 ; other column's nibble from the screen
-    inc ix
+    xor (hl)
+    ld (hl), a
     inc h
-    djnz .r64_scan
+    edup
     ret
 
 ; --- Shift-specialised 51-col bodies ---
-; Entry: IX = font, HL = screen addr (row, scan 0, byte_col).
-; Each body renders 8 scan lines and returns.
+; Rotate the five pixels into place by the shorter route. For shifts
+; 4..7 the wrapped bits belong in the next byte. Merge under each mask
+; to leave neighbouring characters intact, as in the 64-column path.
+    macro DRAW51 phase, first_mask, spill_mask
+    dup 8
+    ld a, (de)
+    inc de
+    if phase > 4
+        dup 8 - phase
+        rlca
+        edup
+    elseif phase > 0
+        dup phase
+        rrca
+        edup
+    endif
+    if spill_mask
+        ld b, a
+    endif
+    xor (hl)
+    and first_mask
+    xor (hl)
+    ld (hl), a
+    if spill_mask
+        inc l
+        ld a, b
+        xor (hl)
+        and spill_mask
+        xor (hl)
+        ld (hl), a
+        dec l
+    endif
+    inc h
+    edup
+    endm
 
-; shift=0: pixels in bits 7..3. Mask 0xF8, keep 0x07, no spill.
 .shift0:
-    ld b, 8
-.s0_scan:
-    ld d, (ix + 0)
-    inc ix
-    ld a, (hl)
-    and 0x07
-    or d
-    ld (hl), a
-    inc h
-    djnz .s0_scan
+    DRAW51 0, 0xF8, 0
     ret
-
-; shift=1: pixels in bits 6..2. Mask 0x7C, keep 0x83, no spill.
 .shift1:
-    ld b, 8
-.s1_scan:
-    ld d, (ix + 0)
-    inc ix
-    srl d
-    ld a, (hl)
-    and 0x83
-    or d
-    ld (hl), a
-    inc h
-    djnz .s1_scan
+    DRAW51 1, 0x7C, 0
     ret
-
-; shift=2: pixels in bits 5..1. Mask 0x3E, keep 0xC1, no spill.
 .shift2:
-    ld b, 8
-.s2_scan:
-    ld d, (ix + 0)
-    inc ix
-    srl d
-    srl d
-    ld a, (hl)
-    and 0xC1
-    or d
-    ld (hl), a
-    inc h
-    djnz .s2_scan
+    DRAW51 2, 0x3E, 0
     ret
-
-; shift=3: pixels in bits 4..0. Mask 0x1F, keep 0xE0, no spill.
 .shift3:
-    ld b, 8
-.s3_scan:
-    ld d, (ix + 0)
-    inc ix
-    srl d
-    srl d
-    srl d
-    ld a, (hl)
-    and 0xE0
-    or d
-    ld (hl), a
-    inc h
-    djnz .s3_scan
+    DRAW51 3, 0x1F, 0
     ret
-
-; shift=4: hi mask 0x0F (keep 0xF0), lo mask 0x80 (keep 0x7F).
 .shift4:
-    ld b, 8
-.s4_scan:
-    ld d, (ix + 0)
-    inc ix
-    ld e, 0
-    srl d
-    rr e
-    srl d
-    rr e
-    srl d
-    rr e
-    srl d
-    rr e
-    ld a, (hl)
-    and 0xF0
-    or d
-    ld (hl), a
-    inc l
-    ld a, (hl)
-    and 0x7F
-    or e
-    ld (hl), a
-    dec l
-    inc h
-    djnz .s4_scan
+    DRAW51 4, 0x0F, 0x80
     ret
-
-; shift=5: hi mask 0x07 (keep 0xF8), lo mask 0xC0 (keep 0x3F).
 .shift5:
-    ld b, 8
-.s5_scan:
-    ld d, (ix + 0)
-    inc ix
-    ld e, 0
-    srl d
-    rr e
-    srl d
-    rr e
-    srl d
-    rr e
-    srl d
-    rr e
-    srl d
-    rr e
-    ld a, (hl)
-    and 0xF8
-    or d
-    ld (hl), a
-    inc l
-    ld a, (hl)
-    and 0x3F
-    or e
-    ld (hl), a
-    dec l
-    inc h
-    djnz .s5_scan
+    DRAW51 5, 0x07, 0xC0
     ret
-
-; shift=6: hi mask 0x03 (keep 0xFC), lo mask 0xE0 (keep 0x1F).
 .shift6:
-    ld b, 8
-.s6_scan:
-    ld d, (ix + 0)
-    inc ix
-    ld e, 0
-    srl d
-    rr e
-    srl d
-    rr e
-    srl d
-    rr e
-    srl d
-    rr e
-    srl d
-    rr e
-    srl d
-    rr e
-    ld a, (hl)
-    and 0xFC
-    or d
-    ld (hl), a
-    inc l
-    ld a, (hl)
-    and 0x1F
-    or e
-    ld (hl), a
-    dec l
-    inc h
-    djnz .s6_scan
+    DRAW51 6, 0x03, 0xE0
+    ret
+.shift7:
+    DRAW51 7, 0x01, 0xF0
     ret
 
-; shift=7: hi mask 0x01 (keep 0xFE), lo mask 0xF0 (keep 0x0F).
-.shift7:
-    ld b, 8
-.s7_scan:
-    ld d, (ix + 0)
-    inc ix
-    ld e, 0
-    srl d
-    rr e
-    srl d
-    rr e
-    srl d
-    rr e
-    srl d
-    rr e
-    srl d
-    rr e
-    srl d
-    rr e
-    srl d
-    rr e
-    ld a, (hl)
-    and 0xFE
-    or d
-    ld (hl), a
-    inc l
-    ld a, (hl)
-    and 0x0F
-    or e
-    ld (hl), a
-    dec l
+
+; @proc _copy_pixel_row
+;   Copy one full text row between distinct rows in either scroll direction.
+;   Each scan line is exactly 32 bytes. Only the high bytes change between
+;   scan-line starts, including when rows straddle a screen third.
+; @param %src:u16 hl
+; @param %dst:u16 de
+; @clobbers af,bc,de,hl
+; @end
+_copy_pixel_row:
+    ld a, 8
+    ld bc, 256
+.scan:
+    push hl
+    push de
+    dup 32
+    ldi
+    edup
+    pop de
+    pop hl
     inc h
-    djnz .s7_scan
+    inc d
+    dec a
+    jr nz, .scan
     ret
 
 
@@ -535,19 +419,7 @@ _scroll_up_b5:
     inc a
     call _calc_row_addr         ; HL = source row+1, scan 0
     pop de                      ; DE = dest, HL = source
-    ld b, 8
-.scroll_scan:
-    push bc
-    push hl
-    push de
-    ld bc, 32
-    ldir
-    pop de
-    pop hl
-    inc h                       ; next scan line
-    inc d
-    pop bc
-    djnz .scroll_scan
+    call _copy_pixel_row
 
     ld a, (_scroll_row_ctr)
     inc a
@@ -703,19 +575,7 @@ _scroll_down_b5:
     call _calc_row_addr         ; HL = dest row
     pop de                      ; DE = source, HL = dest
     ex de, hl                   ; HL = source, DE = dest
-    ld b, 8
-.sd_scan:
-    push bc
-    push hl
-    push de
-    ld bc, 32
-    ldir
-    pop de
-    pop hl
-    inc h
-    inc d
-    pop bc
-    djnz .sd_scan
+    call _copy_pixel_row
 
     ld a, (_scroll_row_ctr)
     or a
@@ -1811,14 +1671,12 @@ _lg_flip_shift:
     ld a, b
     sub c
     ld (lg_first), a
-    ld (lg_vis), a             ; first screen column
     ld a, c
     ld (lg_dcount), a
     jr .fs_rows
 .fs_expr:
     xor a
     ld (lg_first), a
-    ld (lg_vis), a
     ld a, (lg_delta)
     neg
     ld (lg_dcount), a
@@ -1929,8 +1787,21 @@ _lg_flip_shift:
     xor a
     ld (lg_loop), a
 .fs_row:
-    ; (the attributes are not touched here: _lg_set_page has hidden the whole
-    ; page and restores it at the end)
+    ; An all-space logical row is blank in both windows. Its bitmap and
+    ; char_buffer already match, and _lg_set_page handles the attributes.
+    ld a, (lg_loop)
+    call _lg_row_addr
+    ld b, 10
+    ld a, ' '
+.fs_check:
+    dup 8
+    cp (hl)
+    jr nz, .fs_nonblank
+    inc hl
+    edup
+    djnz .fs_check
+    jp .fs_next_row
+.fs_nonblank:
     ; shift the eight scan lines of this text row
     ld a, (lg_loop)
     call _calc_row_addr
@@ -2002,44 +1873,38 @@ _lg_flip_shift:
     ld a, (scr_cols)
     ld c, a
     ld b, 0
+    push hl
     ldir
-    ; render the newly exposed columns from the logical row
-    ld a, (lg_loop)
-    call _lg_row_addr
-    ld a, (lg_off)
-    ld e, a
-    ld d, 0
-    add hl, de
+    pop hl
+    ; Walk the exposed strip with HL = logical cell, C = visible column,
+    ; E = cells left. Only a non-space needs to save them across a call.
     ld a, (lg_first)
-    ld e, a
-    ld d, 0
-    add hl, de
-    ld (lg_src), hl
-    ld a, (lg_first)
-    ld (lg_vis), a
-    ld a, (lg_dcount)
-    ld (lg_loop2), a
-.fs_cell:
-    ld hl, (lg_src)
-    ld a, (hl)
-    inc hl
-    ld (lg_src), hl
-    cp ' '                     ; the strip is already zero: nothing to draw
-    jr z, .fs_blank            ; (a space is an all-zero glyph in every font)
-    ld b, a
-    ld a, (lg_vis)
     ld c, a
+    ld e, a
+    ld d, 0
+    add hl, de
+    ld a, (lg_dcount)
+    ld e, a
+.fs_cell:
+    ld a, (hl)
+    cp ' '                     ; the strip is already zero
+    jr z, .fs_blank
+    ld b, a
+    push hl
+    push bc
+    push de
     ld a, (lg_loop)
     ld d, a
-    call _render_char_noattr    ; the whole row's attributes are already set
+    call _render_char_noattr
+    pop de
+    pop bc
+    pop hl
 .fs_blank:
-    ld a, (lg_vis)
-    inc a
-    ld (lg_vis), a
-    ld a, (lg_loop2)
-    dec a
-    ld (lg_loop2), a
+    inc hl
+    inc c
+    dec e
     jr nz, .fs_cell
+.fs_next_row:
     ; next text row
     ld a, (lg_loop)
     inc a

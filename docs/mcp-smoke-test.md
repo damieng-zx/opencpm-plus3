@@ -680,6 +680,10 @@ viewport; the row's `HH:MM` clock is checked by the runner, below),
 wrapping (`ESC v/w`), the erase/edit sequences (`ESC E`, `J`,
 `K`, `d`, `l`, `o`, `L`, `M`, `N`, `I`) and 24x80 (`ESC x/y`, `TE_ASK`
 width 80, `LG_BUF` writes, auto-flip and the visible-window mapping).
+An F9 string crosses the right edge and returns to column zero. An F111
+block backs up into the overlap after crossing the edge. The checks cover
+the final page, the hidden text, and the last visible row with the status
+line off.
 
 Screen contents are read back by a small position-independent reader that
 the program copies to `D000h` and runs through `SCR_RUN_ROUTINE`
@@ -696,13 +700,15 @@ key, so the runner can compare the bitmap:
 |---|---|---|
 | `VIS32` | 32 columns, a 32-character line on row 0 | `font32.bin`, byte-aligned |
 | `VIS51` | 51 columns, a 51-character line on row 0 | `font51.bin`, 5px pitch |
-| `TERMTEST..OK` | 24x80 page 29 (`W` at col 29, `Q` at 51) | `LG_BUF`, 5px pitch, offset 29 |
+| `TERMTEST..OK` | 24x80 page 29 (`W` at col 29, `Q` at 51, `Z` alone at row 16 column 79) | `LG_BUF`, 5px pitch, offset 29 |
 
 `tools/zx84_smoke.py` renders each reference itself from the character
 buffer (the 24x80 case uses `LG_BUF` and the page offset at `A8C2h`) and
-requires an exact match for all eight scan lines of each checked row.  It
-then sends EXTEND+Enter to flip back to page 0 and checks the right-hand
-shift the same way, presses a key to let `TERMTEST` leave 24x80, and
+requires an exact match for all eight scan lines of each checked row.
+For 24x80 it checks all 24 rows of both the bitmap and `char_buffer`,
+including empty rows and the row with only its last logical cell occupied.
+It sends EXTEND+Enter to flip back to page 0 and repeats the checks,
+presses a key to let `TERMTEST` leave 24x80, and
 verifies the 51-column prompt, the 24x80 flag (`A8C1h`) and `scr_cols`
 are restored.  A wrong shift direction, a bad exposed-column source, a
 missing 51-column clip or a stale byte on either side of the shift fails

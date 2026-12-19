@@ -241,7 +241,7 @@ moved address updated.
 **Screen access (mode 2: banks 4,5,6,3)**:
 - **4000-7FFF**: Bank 5 — Screen RAM (paged in temporarily by `_page_in`/`_page_out`)
 - **5B00-62BF**: Bank 5 — 80x24 logical screen for 24x80 mode (`LG_BUF`), outside the bitmap/attributes
-- **62C0-7FFF**: Bank 5 — screen code that only runs paged in (`src/bios/screen5.zpa`, ~2.5K, staged in place by the loader); the stale boot copy of the common stub follows it
+- **62C0-7FFF**: Bank 5 — screen code that only runs paged in (`src/bios/screen5.zpa`, ~3.3K, staged in place by the loader); the stale boot copy of the common stub follows it
 
 ### Banking (port 1FFD)
 - Mode 0 (`BANK0_1FFD=0x01`): banks 0,1,2,3 — TPA execution
@@ -420,7 +420,11 @@ buffers) through common-memory helpers, which page the TPA in for the access:
 - `src/test/*.asm` — the on-disk test programs (`SYSTEST`, `XTETEST`,
   `TERMTEST`, `DISKTEST`, `BDOSTEST`, `BIOSTEST`, `CHAINTST`, `FONTTEST`,
   `REGTEST`, `INPTEST`, `FIXTEST`, `CKBENCH`, `SCREENBM`) built onto
-  `build/cpm3-test.dsk` only. `DISKTEST` T13 checks that rejected F34/F40
+  `build/cpm3-test.dsk` only. The smoke runner checks both directions of
+  the `TERMTEST` 24x80 flip across all rows, including a lone glyph in
+  logical column 79. `TERMTEST` checks F9 and F111 page crossings,
+  overlapping windows and the last text row with the status line off.
+  `DISKTEST` T13 checks that rejected F34/F40
   writes to a read-only file leave no new directory extents. T30 checks
   that F20 and F18 still access B: after a BIOS SELDSK of A:.
 - `tests/test_*.py` — the host-side suite (no emulator needed).  Run it with

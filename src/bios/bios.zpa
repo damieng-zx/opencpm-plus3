@@ -251,6 +251,7 @@ cold_boot:
     ; flips the window whenever output passes the edge, which flickers.
     ; A program can still ask for it with ESC 5 0.
     ld (lg_auto), a
+    ld (lg_pending), a
     call scr_init                  ; Screen: clear, set attributes
     call kbd_init                  ; Keyboard: reset state
     call fdc_init                  ; FDC: recalibrate drive

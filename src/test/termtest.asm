@@ -906,6 +906,35 @@ t_m80:
     call set_cur
     ld a, 0
     call expect_off
+    ; F9 crosses the edge and returns. Keep both parts of the logical row.
+    ld de, s_wide
+    ld c, F_PRINT
+    call BDOS
+    xor a
+    call expect_off
+    ld de, 0
+    ld c, 'L'
+    call expect_cell
+    ld de, 59
+    ld c, 'R'
+    call expect_lg
+    ; F111 ends in the overlap at column 40. Coming back from column 60
+    ; must retain page 29. Row 23 is text when the status line is off.
+    ld d, 23
+    ld e, 0
+    call set_cur
+    ld de, wide_cb
+    ld c, 111
+    call BDOS
+    ld a, 29
+    call expect_off
+    ld d, 23
+    ld e, 40
+    call expect_cur
+    ld d, 23
+    ld e, 30                   ; logical column 59
+    ld c, 'R'
+    call expect_cell
     ld a, 'y'
     call esc_cmd
     ld a, 51
@@ -962,6 +991,16 @@ phase_51:
 phase_flip:
     ld a, 'x'
     call esc_cmd
+    ; Leave a single glyph at the far end of an otherwise blank row.
+    ; It is off screen until the window moves to column 29.
+    ld a, '5'
+    ld b, '1'
+    call esc_1p
+    ld d, 16
+    ld e, 79
+    call set_cur
+    ld a, 'Z'
+    call cout
     ld d, 0
     ld e, 29
     call set_cur
@@ -970,6 +1009,9 @@ phase_flip:
     ld d, 0
     ld e, 51
     call set_cur
+    ld a, '5'
+    ld b, '0'
+    call esc_1p
     ld a, 'Q'
     call cout
     ld de, s_ok
@@ -1413,6 +1455,12 @@ n_m80:      db "24x80", 0
 
 s_ok_line:   db "..OK", CR, LF, "$"
 s_fail_line: db "..FAIL", CR, LF, "$"
+s_wide:      ds 60, 'R'
+             db CR, 'L', '$'
+wide_cb:     dw wide_block, wide_end - wide_block
+wide_block:  ds 60, 'R'
+             ds 20, 8
+wide_end:
 s_abc:       db "ABC$"
 s_abcde:     db "ABCDE$"
 s_xy:        db "XY$"

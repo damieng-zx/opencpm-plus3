@@ -223,7 +223,7 @@ BDOS function 124 (private, used by the CCP only):
 #### F9 — Print String
 - **In**: C=9, DE=address of '$'-terminated string
 - **Out**: A=0x24 ('$')
-- **Note**: Outputs characters until '$' is found. The '$' is NOT printed.
+- **Note**: Outputs characters up to the delimiter selected by F110 (default '$'). In 24x80 mode, automatic paging finishes before F9 returns.
 
 #### F10 — Read Console Buffer
 - **In**: C=10, DE=buffer address (0 = the DMA buffer, edited from the line
@@ -577,7 +577,7 @@ BDOS restores the requested unit even when its drive parameters are cached.
 #### F111 — Print Block to Console
 - **In**: DE=character control block in the TPA: `[addr_lo, addr_hi, len_lo, len_hi]`
 - **Out**: A=0
-- **Note**: Output goes through the console path (paging/^S respected).
+- **Note**: Output goes through the console path (paging/^S respected). Automatic paging in 24x80 mode follows the same rules as F9.
 
 #### F112 — Print Block to Printer
 - **In**: DE=character control block (same layout as F111)
@@ -920,19 +920,22 @@ need three pages to cover all 80.
 This is the +3 manual's polarity (Appendix III), and Locomotive's CP/M
 Plus follows it: `0` turns auto-flip on, `1` off.  With it on, output,
 cursor motion and line feeds keep the window on the cursor's page.  With
-it off, the half is changed only with **EXTEND+Enter** (or CAPS
+it off, the page is changed only with **EXTEND+Enter** (or CAPS
 SHIFT+SYMBOL SHIFT+Enter, which is the same EXTEND state).
 
-Unlike the +3, auto-flip is **off** from cold boot.  Following the
-cursor flips the window every time output crosses the edge, so a DIR
-listing or a full-screen redraw flickers between the pages.  The window
-stays where the user put it until EXTEND+Enter; a program that wants the
-cursor followed asks for it with `ESC 5 0`.  The `<`/`>` markers on the status line show whether
-columns are hidden to the left/right; they are not drawn when the status
-line is off.
+Auto-flip is **off** from cold boot. Programs can enable it with `ESC 5 0`.
+The `<` and `>` markers on the status line indicate hidden columns on
+the left and right.
 
-A page change does not redraw the whole screen.  The two pages show the
-same text shifted horizontally, so the BIOS shifts each 32-byte scan line
+During F9 and F111, the BIOS updates the logical screen and the visible
+text as each character arrives. It tracks page crossings in order, so a
+cursor that moves back into the overlap stays on the page it came from.
+The BIOS displays the final page before an escape sequence, a pagination
+prompt or the return to the caller. A long line followed by a carriage
+return can therefore stay on the left page throughout. Single-character
+output and manual page changes take effect immediately.
+
+When two pages overlap, the BIOS shifts each 32-byte scan line
 by `delta × font pitch` bits, stamps the row's attribute plane, and
 re-renders only the newly exposed columns from `LG_BUF`.  Both the manual
 chord and auto-flip use this path.  Only the columns that stay visible are
@@ -941,7 +944,8 @@ it in the shift pass is wasted work (at 51 columns the step is 29
 columns = 18 bytes, i.e. more than half of the line).  The per-cell
 attribute write is skipped on this path too, because the whole attribute
 row was stamped in one pass first.  If the viewport is not the full
-window (`ESC X` moved it or narrowed it), it falls back to a full redraw.
+window (`ESC X` moved it or narrowed it), or the pages have no overlap,
+the BIOS redraws the viewport.
 At 51 columns the 256th screen pixel lies outside the 51×5 = 255-pixel
 text area, so it is cleared after the shift.
 
