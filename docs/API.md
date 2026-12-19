@@ -376,35 +376,46 @@ BDOS restores the requested unit even when its drive parameters are cached.
 - **Note**: Reads up to F44's count records (default 1) to consecutive
   128-byte DMA buffers. Advances CR and the DMA address, and auto-extends to
   the next extent. `H` is 0 when the call succeeds; on EOF (A=1) it is the
-  number of records read (see F44).
+  number of records read (see F44). Aligned floppy reads copy four records
+  at a time when all four lie within the extent's record count. On EOF
+  or a data read error, the FCB reflects the records delivered and the
+  remaining DMA buffer stays untouched.
 
 #### F21 — Write Sequential
 - **In**: DE=FCB address
 - **Out**: A=0 (OK), 1 (directory full), 2 (disk full or write-protected), 0xFF (write error)
 - **Note**: Writes up to F44's count records (default 1) from consecutive
   128-byte DMA buffers. Advances CR and the DMA address, and allocates
-  blocks as needed. `H` is 0 when the call succeeds; after a disk-full or
-  directory-full error it is the number of records written.
+  blocks as needed. `H` is 0 when the call succeeds. On error it reports
+  the number of records completed before the failure.
 - **Note**: At the end of an extent the next one is used if the file
   already has it (rewriting a file in place), otherwise a new directory
   entry is made.  Extents past 31 carry into S2 (files over 512K).
+- On floppies, F21 updates the record count and allocation map once per
+  changed extent per call, including partial sectors. A data write failure
+  or full disk commits the records already written. Only records whose
+  directory update succeeded count toward H and advance CR and DMA.
+  A failed directory update releases the blocks allocated for that
+  uncommitted part of the call. C: processes individual records.
 
 #### F22 — Make File
 - **In**: DE=FCB address
-- **Out**: A=0 (created); A=0xFF and H=0 (directory full); A=0xFF and H=8
+- **Out**: A=0 (created), A=0xFF and H=0 (directory full or I/O error), A=0xFF and H=8
   (the file already exists)
 - **Note**: Creates new directory entry. FCB must have drive and filename.
   Should be followed by writes then close.  As in CP/M 3 an existing name
-  is refused, so delete the old file first.
+  is refused, so delete the old file first. The name check continues past
+  deleted slots and skips only a tail known to be empty. F22 rechecks the
+  first free slot before using it.
 
 #### F23 - Rename File
 - **In**: DE=FCB address
 - **Out**: A=0 (renamed), A=0xFF and H=0 (not found, refused or directory
   I/O error), A=0xFF and H=8 (the new name already exists)
 - **Note**: Bytes 1-11 = old name, bytes 17-27 = new name. Supports '?' in old.
-  The entries keep their attribute bits. F23 checks that the new name
-  is free before writing. A directory error during the rename can leave
-  some extents under the new name.
+  The entries keep their attribute bits. F23 uses the same name check as
+  F22 to verify that the destination is free before writing. A directory
+  error during the rename can leave some extents under the new name.
   A read-only file (bit 7 of the filetype byte) is refused the same way as
   F19: A=0xFF in error mode, otherwise `Bdos Err: R/O` and a warm boot.
 
@@ -423,7 +434,7 @@ BDOS restores the requested unit even when its drive parameters are cached.
 #### F34 — Write Random
 - **In**: DE=FCB address (R0/R1/R2 = record number)
 - **Out**: A=0 (OK), 2 (disk full or write-protected), 5 (no directory
-  space), 6 (random record overflow)
+  space), 6 (random record overflow), 0xFF (I/O error)
 - **Note**: Writes 128 bytes from DMA to arbitrary record position.  As
   with F33, CR is left on that record. F34 and F40 check the drive and
   the open FCB's R/O attribute before creating a missing extent. A
@@ -445,7 +456,7 @@ BDOS restores the requested unit even when its drive parameters are cached.
 #### F40 — Write Random with Zero Fill
 - **In**: DE=FCB (R0/R1/R2 set)
 - **Out**: A=0 (OK), 2 (disk full or write-protected), 5 (no directory
-  space), 6 (random record overflow)
+  space), 6 (random record overflow), 0xFF (I/O error)
 - **Note**: Same as F34, except that a newly allocated data block is
   filled with zeros before the record is written (CP/M 3 semantics, so an
   all-zero record identifies an unwritten random record). The fill writes

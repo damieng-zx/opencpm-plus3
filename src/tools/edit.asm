@@ -26,6 +26,7 @@ F_CURDSK    equ 25
 F_SETDMA    equ 26
 F_RREAD     equ 33
 F_SIZE      equ 35
+F_MULTI     equ 44
 F_SCB       equ 49
 
 ESC         equ 0x1B
@@ -37,6 +38,8 @@ EOF_Z       equ 0x1A
 BUF_START   equ 0x3000
 BUF_END     equ 0xF000
 BUF_RECORDS equ (BUF_END - BUF_START) / 128
+IO_RECORDS  equ 16             ; one 2K allocation block on 720K
+iobuf       equ BUF_START - IO_RECORDS * 128
 ISR_TICK    equ 0xF774          ; common-memory 50 Hz frame counter
 
 TEXT_ROWS   equ 23
@@ -583,29 +586,6 @@ peek:
     call addr_from_pos
     ld a, (hl)
     pop hl
-    ret
-
-; append_byte - A = byte, append at gap_start.  Carry set if full.
-append_byte:
-    push af
-    ld hl, (gap_start)
-    ld de, (gap_end)
-    or a
-    sbc hl, de
-    jr z, .full
-    ld hl, (gap_start)
-    pop af
-    ld (hl), a
-    inc hl
-    ld (gap_start), hl
-    ld hl, (len)
-    inc hl
-    ld (len), hl
-    or a
-    ret
-.full:
-    pop af
-    scf
     ret
 
 ; buffer_insert - A = byte at cur_pos.  Carry set if full.
@@ -2983,7 +2963,7 @@ open_work_fcb:
     ld c, F_SETDMA
     call BDOS
     call check_file_size
-    jr c, .reject
+    jp c, .reject
     ; commit the name
     ld hl, work_fcb
     ld de, file_fcb
@@ -2994,32 +2974,54 @@ open_work_fcb:
     call build_file_disp
     call reset_buffer_only
 .read_loop:
-    ld de, work_fcb
+    ld e, IO_RECORDS
     ld c, F_READ
-    call BDOS
-    cp 1
-    jr z, .read_done
+    call transfer_records
     or a
+    jr z, .whole
+    cp 1
     jr nz, .read_error
+    ld a, h                    ; EOF: only H records in this buffer are valid
+    or a
+    jr z, .read_done
+    jr .copy_group
+.whole:
+    ld a, IO_RECORDS
+.copy_group:
     ld hl, iobuf
+    ld de, (gap_start)
+    ld c, a
+.record:
     ld b, 128
 .copy:
     ld a, (hl)
-    inc hl
-    cp EOF_Z
+    cp EOF_Z                   ; allow a separate ^Z after a full document
     jr z, .eof
-    push hl
-    push bc
-    call append_byte
-    pop bc
-    pop hl
-    jr c, .full
+    ld a, d
+    cp BUF_END >> 8            ; BUF_END is page aligned
+    jr nc, .full
+    ld a, (hl)
+    ld (de), a
+    inc hl
+    inc de
     djnz .copy
-    jr .read_loop
+    dec c
+    jr nz, .record
+    ld (gap_start), de
+    ld a, h
+    cp BUF_START >> 8          ; a whole group ends exactly at BUF_START
+    jr z, .read_loop
+    jr .read_done
 .eof:
+    ld (gap_start), de
     ld a, 1
     ld (eof_z), a
 .read_done:
+    ld hl, (gap_start)
+    ld de, BUF_START
+    or a
+    sbc hl, de
+    ld (len), hl
     ld de, work_fcb
     ld c, F_CLOSE
     call BDOS
@@ -3094,6 +3096,30 @@ reset_cursor:
     ld (top_pos + 1), a
     ret
 
+; transfer_records - Read or write up to one iobuf, resetting the DMA
+; each time because a multi-record transfer advances it.
+;   In:       C = F_READ or F_WRITE, E = count (1..IO_RECORDS)
+;   Out:      A = status, H = completed records on EOF
+;   Clobbers: F, BC, DE, L
+transfer_records:
+    push bc
+    ld c, F_MULTI
+    call BDOS
+    ld de, iobuf
+    ld c, F_SETDMA
+    call BDOS
+    pop bc
+    ld de, work_fcb
+    call BDOS
+    push af
+    push hl
+    ld e, 1                    ; restore single-record I/O even on failure
+    ld c, F_MULTI
+    call BDOS
+    pop hl
+    pop af
+    ret
+
 save_file:
     ld a, (have_name)
     or a
@@ -3143,9 +3169,6 @@ save_file:
     call BDOS
     cp 0xFF
     jp z, .error
-    ld de, iobuf
-    ld c, F_SETDMA
-    call BDOS
     ld hl, 0
     ld (save_pos), hl
 .record:
@@ -3154,6 +3177,8 @@ save_file:
     call cmp16
     jr nc, .records_done
     ld hl, iobuf
+    ld c, 0                ; number of complete records in this group
+.next_record:
     ld b, 128
 .fill:
     push hl
@@ -3180,12 +3205,20 @@ save_file:
 .no_hi:
     pop hl
     djnz .fill
-    ld de, iobuf
-    ld c, F_SETDMA
-    call BDOS
-    ld de, work_fcb
+    inc c
+    ld a, c
+    cp IO_RECORDS
+    jr z, .write_group
+    push hl
+    ld hl, (save_pos)
+    ld de, (len)
+    call cmp16
+    pop hl
+    jr c, .next_record
+.write_group:
+    ld e, c
     ld c, F_WRITE
-    call BDOS
+    call transfer_records
     or a
     jp nz, .error
     jr .record
@@ -3214,6 +3247,8 @@ save_file:
     ld de, work_fcb
     ld c, F_CLOSE
     call BDOS
+    or a
+    jp nz, .discard
     ; the temp is complete: replace the target
     ld de, target_fcb
     ld c, F_DELETE
@@ -3268,6 +3303,7 @@ save_file:
     ld de, work_fcb
     ld c, F_CLOSE
     call BDOS
+.discard:
     ld de, work_fcb
     ld c, F_DELETE
     call BDOS
@@ -4130,7 +4166,6 @@ stat_buf:    ds 82
 name_buf:    ds 82
 find_buf:    ds 82
 repl_buf:    ds 82
-iobuf:       ds 128
 
 scb_width_pb: db 0x1A, 0, 0, 0
 
@@ -4211,6 +4246,6 @@ key_sym:
     db 0, '=', '+', '-', '^'
     db ' ', 0, '.', ',', '*'
 
-    assert $ <= BUF_START, "EDIT.COM code+data overruns the gap buffer"
+    assert $ <= iobuf, "EDIT.COM code+data overruns the I/O buffer"
 
     end

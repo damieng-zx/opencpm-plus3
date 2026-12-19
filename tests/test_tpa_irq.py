@@ -25,6 +25,12 @@ class TpaInterrupts(unittest.TestCase):
             self.assertIn("jp tpa_out", b, name)
             self.assertNotIn("BANK0_1FFD", b, name)
 
+    def test_floppy_data_copy_is_bracketed_by_one_bank_switch_pair(self):
+        text = common()
+        copy = body(text, "deliver_fdc_data:", ".banked:")
+        steps = re.findall(r"^\s*(?:call |j[pr] )?(tpa_in|tpa_out|ldi)\b", copy, re.M)
+        self.assertEqual(steps, ["tpa_in", "ldi", "tpa_out"])
+
     def test_tpa_in_disables_and_remembers(self):
         b = body(common(), "tpa_in:", "tpa_out:")
         self.assertRegex(b, r"ld a, i\s+(;[^\n]*\s+)?di")

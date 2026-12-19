@@ -42,7 +42,7 @@ class BootSplit(unittest.TestCase):
         self.assertGreater(screen5, 0)
         self.assertGreater(common, 0)
         self.assertLessEqual(head, 0x10000 - 0xC000)
-        self.assertLessEqual(common, 0x10000 - 0xF600)
+        self.assertLessEqual(common, 0xFE00 - 0xF600)
         # CPM3C.SYS fits the loader's bank-5 budget, cut to whole sectors.
         self.assertLessEqual(screen5 + common, (0x8000 - 0x62C0) & ~0x1FF)
 
@@ -122,12 +122,12 @@ class Headroom(unittest.TestCase):
         # removed; miniccp.zpa's CCP_RUN_PROG is kept in step by an assert.
         self.assertEqual(table["ccp_run_prog"].addr, 0xFCA4)
 
-    def test_common_window_still_has_room(self):
+    def test_floppy_copy_runs_from_common_memory(self):
         table = labels()
         if not table:
             self.skipTest("build/bios.lst not present; run build.cmd first")
-        common = table["common_image_end"].addr - table["common_image"].addr
-        self.assertLessEqual(common, 0x10000 - 0xF600)
+        # The transfer must execute in common memory while the TPA is mapped.
+        self.assertTrue(0xF600 <= table["deliver_fdc_data"].addr < 0xFE00)
 
 
 if __name__ == "__main__":

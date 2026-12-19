@@ -20,8 +20,16 @@ class BuildAlv(unittest.TestCase):
 
     def test_only_file_entries_own_blocks(self):
         # Labels (20h), date stamps (21h), XFCBs and garbage hold no map.
-        self.assertIn("cp 16", self.b)
-        self.assertNotIn("cp 0xE5", self.b)
+        self.assertIn("cp 16\n    jr nc, .dir_next", self.b)
+        self.assertLess(self.b.index("cp 16"), self.b.index("ld (map_base), hl"))
+
+    def test_directory_bound_includes_metadata_and_other_users(self):
+        # E5h is reusable. Every other slot counts even if it owns no blocks.
+        self.assertIn("cp 0xE5\n    jr z, .dir_next", self.b)
+        bound = self.b.index("ld (dir_end), de")
+        self.assertLess(self.b.index("inc de"), self.b.index("cp 0xE5"))
+        self.assertLess(self.b.index("cp 0xE5"), bound)
+        self.assertLess(bound, self.b.index("cp 16"))
 
     def test_blocks_past_dsm_are_ignored(self):
         self.assertIn("ld hl, (cached_dsm)", self.b)

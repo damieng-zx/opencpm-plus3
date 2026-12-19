@@ -83,6 +83,9 @@ and 1. With F45 set to FFh, F34 at record 256 and F40 at record 384 must
 each return 2. F17 then checks that neither extent 2 nor extent 3 exists,
 including empty entries that would leave the allocated size unchanged.
 
+`FIXTEST` X1 creates two files and deletes the first. F22 must still find
+the second name beyond the free slot and return FFh with H=8.
+
 `STAT` is checked next: the drive summary (`A:`, `K free of`, `C:`), a file
 listing with sizes (`STAT *.TXT` reports `2 file(s)`), setting and clearing
 the R/O attribute (`$R/O` shows `R/O` in the listing, `$R/W` clears it), the
@@ -755,8 +758,23 @@ file is deleted.
 
 T23/T27/T28 cover the F44 multi-sector path: T23 reads four records of
 `CPM3.SYS` in one `F20` (count 4, H=0) and compares them with four
-single-record reads; T27/T28 write four records in one `F21` to A: and C:
-and read each marker back.
+single-record reads. T27 writes 21 records to A: in one `F21`, checks
+CR and RC and compares every byte after reopening the file. It also limits
+the open FCB to seven records for a short read, checks the count on EOF
+and verifies that the eighth record's sentinel survives. T28 writes four
+records to C: and reads each marker back.
+
+The smoke runner repeats T7 in isolation and checks the FDC log. Its three
+individual record writes alternate between the same data and directory
+sectors. After the first data write, neither sector needs another read
+through the last directory update. T5 removes the test file.
+
+The runner repeats T27 in isolation and checks for nine physical writes.
+The sequence is entry creation, five full sectors, one partial sector,
+one directory update and deletion. The 21 records span three 1K blocks
+or two 2K blocks. Only the partial sector needs a pre-read. The directory
+sector must stay cached between entry creation and the update. The EDIT test also
+checks a saved file by CRC across an extent boundary and a short final group.
 
 `BDOSTEST` also reports the four calls that have no on-disk program of their
 own: `F37 RESETDRV : PASS` checks that resetting A: clears its login bit

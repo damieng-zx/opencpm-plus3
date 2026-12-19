@@ -39,8 +39,9 @@ Requires: `sjasmplus` (Z80 assembler at C:\Apps\sjasmplus.exe), `python3`.
 Build chain: ZPA preprocessing → CCP → BIOS (BDOS, drivers, font loader) → loader → boot sector → DSK images. The BIOS head is stored as `CPM3.SYS` and the bank-5 screen code plus the common stub as `CPM3C.SYS` on the CP/M filesystem, loaded by a small stage-2 loader in track 0. The CCP is a separate file, `CCP.COM`, staged by the stage-2 loader during cold boot (see Boot Chain).
 
 `CPM3.SYS` must fit the 16K `C000-FFFF` window, the common stub the
-`F600-FFFF` window and the bank-5 screen code `62C0-7FFF` (with the stub
-behind it, `CPM3C.SYS` must fit the loader's 7K bank-5 staging budget); the
+`F600-FDFF` window and the bank-5 screen code `62C0-7FFF` (with the stub
+behind it, `CPM3C.SYS` must fit the loader's 7K bank-5 staging budget).
+The runtime floppy data sector occupies `FE00-FFFF` in bank 3. The
 build prints the budgets, and `tools/build_memory_map.py` writes
 `build/memory.map` (from `build/bios.lst`) listing every region.  Before
 adding a large feature, read `docs/boot.md` § *Image headroom and the growth
@@ -200,14 +201,16 @@ loader.
 **TPA mode (mode 0: banks 0,1,2,3)**:
 - **0000-00FF**: Page zero — JP warm_boot_stub, JP bdos_stub, JP isr_handler
 - **0100-F5FF**: TPA (~61K)
-- **F600-FFFF**: Common memory stub (bank 3, always visible)
+- **F600-FDFF**: Common memory stub (bank 3, always visible)
+- **FE00-FFFF**: Floppy data sector (bank 3)
 
 **System mode (mode 3: banks 4,7,6,3)**:
 - **0000-3FFF**: Bank 4 — BIOS, BDOS, screen/kbd/FDC drivers
 - **4000-7FFF**: Bank 7 — C: RAM disk (16K, owned by `RAMDISK.FID`)
 - **8000-BFFF**: Bank 6 — fonts, buffers, loader hand-off and the staged CCP
   (see the table below)
-- **F600-FFFF**: Common memory stub (bank 3, always visible)
+- **F600-FDFF**: Common memory stub (bank 3, always visible)
+- **FE00-FFFF**: Floppy data sector (bank 3)
 
 Bank 6 is mapped for the whole system lifetime, so everything in it has a
 fixed address.  These are `equ` constants in the sources; nothing checks the
@@ -220,8 +223,8 @@ moved address updated.
 | `8800` | `FONT32.BIN` |
 | `9000` | `RAMDISK.FID` when loaded |
 | `9400` | `FONT64.BIN` (4px) |
-| `9C00` | FDC deblock buffer |
-| `9E00` | `DD_CHECK_SECTOR` compare buffer |
+| `9C00` | FDC login probes and raw transfers |
+| `9E00` | FDC directory sector, shared with `DD_CHECK_SECTOR` and F10 |
 | `A000-A5FF` | runtime screen and scroll buffers (`char_buffer` is `A000`) |
 | `A600-A6FF` | BIOS/BDOS scratch |
 | `A700` | screen row-address table |
@@ -249,7 +252,7 @@ moved address updated.
 - Mode 2 (`PAGING_SCREEN=0x05`): banks 4,5,6,3 — screen access (temporary)
 - `MOTOR_BIT=0x08`: OR into 1FFD value for disk motor
 
-### Common Memory Stub (F600-FFFF)
+### Common Memory Stub (F600-FDFF)
 The common stub bridges TPA and system banks:
 - `bdos_stub` — saves user SP, switches to system, calls bdos_entry, switches back
 - `warm_boot_stub` — switches to system, jumps to warm_boot
@@ -260,7 +263,7 @@ The common stub bridges TPA and system banks:
 - User memory helpers: `read_user_byte`, `write_user_byte`, `copy_from_user`, `copy_to_user`
 - FCB shadowing: `setup_fcb`, `writeback_fcb` (the buffer itself, `fcb_buf`, is
   in bank 6 at `AD80h`)
-- Buffers: `dirbuf` (128B), `xfer_staging` (32B), `bdos_stack` (128B)
+- Buffers: `dirbuf` (128B), `xfer_staging` (128B shared with `f40_zero`), `bdos_stack` (128B)
 
 ### BDOS Banking Model
 The BDOS runs in system mode (bank 4) and reaches user memory (FCBs, strings,
@@ -271,11 +274,15 @@ buffers) through common-memory helpers, which page the TPA in for the access:
 - **String/buffer access**: `read_user_byte`/`write_user_byte` switch banks per byte.
 - **Interrupts**: `bdos_stub` enters with interrupts off, then enables them once
   the stack and bank are stable, so the BDOS body runs with interrupts on.  The
-  per-access `tpa_in`/`tpa_out` (used by `read_user_byte`, `write_user_byte` and
-  `copy_xfer`) turn them off while the TPA is paged in, so a tick never vectors
+  per-access `tpa_in`/`tpa_out` (used by `read_user_byte`, `write_user_byte`,
+  `copy_xfer` and `deliver_fdc_data`) turn them off while the TPA is paged in,
+  so a tick never vectors
   through a program's `0038h` mid-BDOS (ZSID/SID/DDT keep their RST 7
   breakpoint handler there).
-- **DMA transfers**: `copy_record_to_tpa`/`copy_record_from_tpa` in FDC driver.
+- **DMA transfers**: `deliver_fdc_data` copies 128 or 512 bytes from the
+  common floppy data sector directly to the TPA. Directory reads from bank 6
+  use the staging buffer for a banked DMA. F20 retains the shadow FCB for
+  the records in each extent of the request.
 - **Directory→DMA**: `copy_to_user` for search result delivery.
 
 ### Key Ports
@@ -337,7 +344,8 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   (Caps+5/6/7/8) stay distinct.  Text lives in a gap buffer at
   `3000-F000`.  F35 checks the 48 KiB limit before replacing the current
   document. F33 checks for a separate final `^Z` record at the limit.
-  A final `^Z` is preserved on save.
+  A final `^Z` is preserved on save. EDIT transfers up to 16 records per
+  F20 or F21 through `2800-2FFF` and resets F44 after each transfer.
 - `src/tools/screen.asm` — `SCREEN.COM`, the screen-width utility (BIOS fn 32)
 - `src/tools/set24x80.asm` — `SET24X80.COM`, enter/leave the virtual 80x24 screen
 - `src/util/date.zpa` — `DATE.COM`, CP/M 3.1 date and time utility
@@ -420,12 +428,17 @@ buffers) through common-memory helpers, which page the TPA in for the access:
 - `src/test/*.asm` — the on-disk test programs (`SYSTEST`, `XTETEST`,
   `TERMTEST`, `DISKTEST`, `BDOSTEST`, `BIOSTEST`, `CHAINTST`, `FONTTEST`,
   `REGTEST`, `INPTEST`, `FIXTEST`, `CKBENCH`, `SCREENBM`) built onto
-  `build/cpm3-test.dsk` only. The smoke runner checks both directions of
+  `build/cpm3-test.dsk` only. `FIXTEST` X1 checks F22 duplicate detection
+  beyond a deleted directory slot.. The smoke runner checks both directions of
   the `TERMTEST` 24x80 flip across all rows, including a lone glyph in
   logical column 79. `TERMTEST` checks F9 and F111 page crossings,
   overlapping windows and the last text row with the status line off.
-  `DISKTEST` T13 checks that rejected F34/F40
-  writes to a read-only file leave no new directory extents. T30 checks
+  The runner checks that `DISKTEST` T7 reuses both
+  sectors across three individual record writes. T13 checks that rejected F34/F40
+  writes to a read-only file leave no new directory extents. T27 checks
+  a 21-record write across allocation blocks, CR and RC, a seven-record
+  short read and all 2,688 bytes on disk. The smoke runner checks for one
+  extent update and a pre-read only for the partial sector. T30 checks
   that F20 and F18 still access B: after a BIOS SELDSK of A:.
 - `tests/test_*.py` — the host-side suite (no emulator needed).  Run it with
   `python3 -m unittest discover -s tests -t .`; CI runs the same command.

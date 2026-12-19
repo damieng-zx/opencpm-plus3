@@ -78,8 +78,9 @@ class Issue03DeblockCache(unittest.TestCase):
 
     def test_flush_error_is_propagated(self):
         text = source("src/bios/fdc765.zpa")
-        body = text[text.index(".need_read:"):text.index(".already_buffered:")]
-        self.assertRegex(body, r"call flush_deblock_body\s*\n\s*pop bc\s*\n\s*or a\s*\n\s*ret nz")
+        start = text.index("ensure_sector:")
+        body = text[start:text.index("call select_sector_buffer", start)]
+        self.assertRegex(body, r"call flush_deblock_body[^\n]*\n\s*or a\s*\n\s*ret nz")
 
 
 class Issue04RandomExtent(unittest.TestCase):
@@ -295,16 +296,34 @@ class Issue15FdcTimeouts(unittest.TestCase):
     """FDC polling must be bounded; the data loop must not race EXM."""
 
     def test_transfer_loops_have_poll_timeouts(self):
-        # The read and write calls share fdc_transfer; each execution loop
-        # still bounds its own RQM polling.
         text = source("src/bios/fdc765.zpa")
-        body = text[text.index("fdc_transfer:"):text.index("fdc_send_byte:")]
-        self.assertIn("fdc_exec_rd:", body)
-        self.assertIn("fdc_exec_wr:", body)
-        self.assertGreaterEqual(body.count("(fdc_poll), a"), 2)
-        # EXM is 0 during the command phase; aborting there caused zero-byte
-        # reads.  The loops count 512 bytes instead.
+        body = text[text.index("fdc_transfer:"):text.index("fdc_result:")]
+        # EXM can be clear during the command phase. Count two pages of
+        # 256 bytes and test RQM before each transfer instead.
         self.assertNotIn("bit 5, a", body)
+        self.assertIn("ld de, 0x0200", body)
+        for label, end in (("fdc_exec_rd:", "fdc_exec_wr:"),
+                           ("fdc_exec_wr:", "fdc_result:")):
+            with self.subTest(loop=label):
+                loop = text[text.index(label):text.index(end)]
+                fast, wait = loop.split(".wait:")
+                self.assertRegex(fast, r"in a, \(c\)\s+jp p, \.wait")
+                self.assertNotIn("fdc_poll", fast)
+                # One failed sample plus 254 bounded retries.
+                self.assertIn("ld a, 254", wait)
+                self.assertIn("ld (fdc_poll), a", wait)
+                self.assertRegex(wait, r"in a, \(c\)\s+jp m, \.ready")
+                self.assertRegex(wait, r"ld a, \(fdc_poll\)\s+dec a\s+jr nz, \.poll")
+
+    def test_data_port_accounts_for_block_io_decrement(self):
+        # INI reads BC before decrementing B. OUTI writes BC afterwards.
+        text = source("src/bios/fdc765.zpa")
+        read = text[text.index("fdc_exec_rd:"):text.index("fdc_exec_wr:")]
+        write = text[text.index("fdc_exec_wr:"):text.index("fdc_result:")]
+        self.assertRegex(read, r"ld b, high PORT_FDC_DT\s+ini\b")
+        self.assertRegex(write, r"ld b, \(high PORT_FDC_DT\) \+ 1\s+outi\b")
+        for loop in (read, write):
+            self.assertIn("ld b, high PORT_FDC_ST", loop)
 
     def test_command_and_seek_polls_have_timeouts(self):
         text = source("src/bios/fdc765.zpa")
@@ -431,9 +450,17 @@ class VerificationExtentFlush(unittest.TestCase):
     def test_write_flushes_current_extent(self):
         text = source("src/bdos/bdos.zpa")
         body = text[text.index(".wseq_no_rc:"):text.index(".wseq_alloc:")]
-        self.assertRegex(body, r"call writeback_fcb\(\)[^\n]*\n"
-                               r"\s*call close_dir_update[^\n]*\n"
-                               r"\s*jp bdos_eok")
+        # The directory commit must succeed before either the caller's
+        # FCB or the multi-record completion count advances.
+        commit = body.index("call close_dir_update")
+        failure = body.index("jr nz, .wseq_error", commit)
+        self.assertLess(failure, body.index("call multi_record_done"))
+        self.assertLess(failure, body.index("call writeback_fcb()"))
+        # A later data-sector error is reported after publishing the
+        # committed prefix, including its last record in the count.
+        publish = body[body.index("call writeback_fcb()"):]
+        self.assertLess(publish.index("ld a, (ms_result)"), publish.index("jp z, bdos_eok_x"))
+        self.assertLess(publish.index("call multi_record_done"), publish.index("jr .wseq_error"))
 
     def test_f34_still_uses_the_random_write_path(self):
         text = source("src/bdos/bdos.zpa")
@@ -762,10 +789,12 @@ class P2DiskChangeInvalidation(unittest.TestCase):
         self.assertIn("ld (last_dir_drv), a", body)
         self.assertIn("call deblock_invalidate", body)
 
-    def test_deblock_invalidate_drops_the_sector(self):
+    def test_deblock_invalidate_drops_both_sectors_and_dirbuf(self):
         text = source("src/bios/fdc765.zpa")
         body = text[text.index("deblock_invalidate:"):text.index("; flush_deblock —")]
         self.assertIn("ld a, 0xFF\n    ld (deblock_drv), a", body)
+        self.assertIn("ld (other_drv), a", body)
+        self.assertIn("ld (last_dir_drv), a", body)
         self.assertIn("ld (deblock_dirty), a", body)
 
 
