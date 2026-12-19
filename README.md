@@ -7,10 +7,8 @@ column text, an 80-column virtual screen, a RAM disk, a full-screen editor and
 a set of disc tools — and the classic CP/M software of the 1980s (WordStar,
 dBASE II, Turbo Pascal, the Infocom adventures and plenty more) runs on it.
 
-**It is not Locomotive Software's CP/M Plus, and contains none of it.** Every
-part of the system, from the BIOS to the utilities, was written for this
-project from the published CP/M 3 documentation and the +3's documented
-hardware.
+The BIOS, BDOS, command processor and utilities are original Z80 assembly,
+written from the published CP/M 3 documentation and the +3's hardware manuals.
 
 ## Getting started
 
@@ -28,22 +26,16 @@ To build the disc yourself, see [Building from source](#building-from-source).
 
 ## How it compares with Locomotive's CP/M Plus
 
-Both speak CP/M 3.1 and the +3's extended BIOS, so the same applications run.
-On top of that you get:
+OpenCP/M contains none of the original code. It adds 64-column text,
+a full-screen editor and file recovery, but lacks serial and parallel
+port support.
 
-| | Locomotive CP/M Plus (+3) | OpenCP/M +3 |
-|---|---|---|
-| Text widths | 32 and 51 columns | 32, 51 and **64** columns |
-| Virtual 80-column screen | shown in 51 columns | shown in **51 or 64** columns |
-| Full-screen text editor | — (`ED`, a line editor) | **`EDIT`** |
-| Formatting a disc | `DISCKIT` | **`FORMAT`** (7 layouts) |
-| Copying a disc | `DISCKIT` | **`DISKCOPY`** (verified) |
-| Undeleting a file | — | **`UNDELETE`** |
-| File checksums | — | **`CRC`** |
-| Command-line recall | — | **cursor up** brings back the last command |
-| RAM disk | `RAMDISC.FID` | **`RAMDISK.FID`**, 16K `C:` |
-| Serial and parallel ports | supported | **not yet** |
-| BASIC | Mallard BASIC | **BBC BASIC** (optional, see below) |
+In the zx84 emulator, OpenCP/M drew characters in 51-column mode at
+**2.36×** the speed of CP/M Plus 1.0 and scrolled at **1.41×**. On a
+180K disc, it read a 16 KiB file at **1.46×** the speed and saved it
+at **1.89×**.
+
+[Compare features, compatibility and all benchmark results](docs/comparison.md).
 
 ## Using the system
 
@@ -278,8 +270,7 @@ can check a file survived a copy to or from the +3.
 - `SETDEF` shows the settings; `SETDEF [PAGE]` / `[NOPAGE]` turn the
   screenful pause on and off, and `SETDEF A:,B:` sets where programs are
   looked for.
-- `SETKEYS [file]` loads a key-definition file (`SETKEYS.KEY` by default);
-  the `RESET.KEY` from Locomotive's CP/M Plus works unchanged.
+- `SETKEYS [file]` loads a key-definition file (`SETKEYS.KEY` by default).
 - `DEVICE` shows the devices; `DEVICE LST:=NULL` and similar reassign them,
   and `DEVICE CONSOLE [PAGE | LINES=n | COLUMNS=n]` sets up the screen.
 - `SHOWXDPB` shows the format of each drive's disc.
