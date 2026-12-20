@@ -16,6 +16,7 @@ build.cmd --add FILE ...     # Build with extra CP/M files on every +3 image
 Three +3 images are produced from the same system files, plus a data image:
 
 - `build/cpm3.dsk` — **distribution** (180K single-sided): system, the
+  alternative 32-column font `SERIF32.CH8`, the
   utilities we build
   (`SUBMIT`, `SCREEN`, `SET24X80`, `SETDEF`, `DATE`, `SHOWXDPB`, `DUMP`,
   `FORMAT`, `DISKCOPY`, `DIR`, `ERASE`, `DEVICE`, `EDIT`, `STAT`, `SYSGEN`,
@@ -353,7 +354,11 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   document. F33 checks for a separate final `^Z` record at the limit.
   A final `^Z` is preserved on save. EDIT transfers up to 16 records per
   F20 or F21 through `2800-2FFF` and resets F44 after each transfer.
-- `src/tools/screen.asm` — `SCREEN.COM`, the screen-width utility (BIOS fn 32)
+- `src/tools/screen.asm` — `SCREEN.COM`, the screen-width utility (BIOS fn 32).
+  `SCREEN n file` stages a raw CH8 font in the TPA and uses XMOVE/MOVE to
+  replace codes 32–127 or all 256 glyphs in the selected bank-6 font.
+  For 64 columns it detects the source nibble and copies it into both halves
+  of every row.
 - `src/tools/set24x80.asm` — `SET24X80.COM`, enter/leave the virtual 80x24 screen
 - `src/util/date.zpa` — `DATE.COM`, CP/M 3.1 date and time utility
   with four-digit year display. `DATE S` accepts two-digit years (1978–2077)

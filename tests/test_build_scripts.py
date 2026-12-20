@@ -55,7 +55,7 @@ def disk_files(text: str, image: str = "cpm3.dsk",
     """The build/*.SYS, build/*.COM and src/* assets passed to mkdsk."""
     block = disk_block(text, image, end_image)
     return set(re.findall(
-        r"(?:build|src)/[a-z0-9_./-]+\.(?:com|sys|fid|bin|txt|sub)", block))
+        r"(?:build|src)/[a-z0-9_./-]+\.(?:com|sys|fid|bin|ch8|txt|sub)", block))
 
 
 TEST_PROGRAMS = {
@@ -104,7 +104,8 @@ class BuildScripts(unittest.TestCase):
             self.assertFalse(dist & TEST_FIXTURES, name)
             self.assertTrue(UTILITIES <= dist, name)
             for shared in ("build/cpm3.sys", "build/cpm3c.sys",
-                           "build/ccp.com", "build/ramdisk.fid"):
+                           "build/ccp.com", "build/ramdisk.fid",
+                           "src/bios/serif32.ch8"):
                 self.assertIn(shared, dist, name)
 
     def test_test_image_adds_the_test_programs(self):
@@ -134,7 +135,7 @@ class BuildScripts(unittest.TestCase):
         for name, text in (("build.cmd", self.cmd), ("build.sh", self.sh)):
             block = disk_block(text, "cpm3-dist720.dsk", None)
             files = set(re.findall(
-                r"(?:build|src)/[a-z0-9_./-]+\.(?:com|sys|fid|bin|txt|sub)",
+                r"(?:build|src)/[a-z0-9_./-]+\.(?:com|sys|fid|bin|ch8|txt|sub)",
                 block)) - boot_chain
             # Same CP/M files as the 180K distribution...
             self.assertEqual(files, disk_files(text) - boot_chain, name)

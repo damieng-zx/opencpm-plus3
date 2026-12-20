@@ -3275,20 +3275,7 @@ class Smoke:
             raise SmokeError("SCREEN 64 did not update SCB conwidth to 63")
         self.expect("SCREEN 64 prompt", "A>")
 
-        # The prompt sits on the first populated row: two 4-pixel glyphs
-        # packed into one byte.  Bank 5 is not mapped while the CPU idles in
-        # the BDOS, but the last _page_out flushed it, so the cold copy is
-        # current and needs no paging tricks.
-        ccp = (ROOT / "src" / "bios" / "font64.bin").read_bytes()
-        rows = self.screen()
-        row = next(i for i, line in enumerate(rows) if line.startswith("A>"))
-        expect = bytes((ccp[ord("A") * 8 + r] & 0xF0) | (ccp[ord(">") * 8 + r] & 0x0F)
-                       for r in range(8))
-        base = 0x4000 + (row >> 3) * 0x800 + (row & 7) * 0x20
-        got = bytes(self.memory(5, base + r * 0x100, 1)[0] for r in range(8))
-        if got != expect:
-            raise SmokeError(
-                f"64-col glyphs at row {row}: screen {got.hex()} != font {expect.hex()}")
+        self.check_prompt64((ROOT / "src" / "bios" / "font64.bin").read_bytes())
 
         # DIR formats from the SCB width: 64 columns means four entries a line.
         self.command("DIR", 900)
@@ -3318,6 +3305,84 @@ class Smoke:
         if self.memory(4, self.scr_cols, 1)[0] != 51:
             raise SmokeError("SCREEN 51 did not restore 51 columns")
         self.expect("SCREEN 51 prompt", "A>")
+
+    def check_prompt64(self, font: bytes) -> None:
+        # The prompt sits on the first populated row: two 4-pixel glyphs
+        # packed into one byte.  Bank 5 is not mapped while the CPU idles in
+        # the BDOS, but the last _page_out flushed it, so the cold copy is
+        # current and needs no paging tricks.
+        rows = self.screen()
+        row = next(i for i, line in enumerate(rows) if line.startswith("A>"))
+        expect = bytes((font[ord("A") * 8 + r] & 0xF0) | (font[ord(">") * 8 + r] & 0x0F)
+                       for r in range(8))
+        got = bytes(self.memory(5, self._row_addr(row, r), 1)[0] for r in range(8))
+        if got != expect:
+            raise SmokeError(
+                f"64-col glyphs at row {row}: screen {got.hex()} != font {expect.hex()}")
+
+    def run_screen_fonts(self) -> None:
+        """Load custom fonts on a scratch image and compare all three slots."""
+        tools = str(ROOT / "tools")
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        import mkdsk  # noqa: E402
+
+        addresses = {32: 0x8800, 51: 0x8000, 64: 0x9400}
+        bios = ROOT / "src" / "bios"
+        expected = {cols: bytearray((bios / f"font{cols}.bin").read_bytes())
+                    for cols in addresses}
+        speccy = slice(32 * 8, 128 * 8)
+        # Give successive loads distinct glyphs, including the prompt.
+        source = (bios / "font64.ch8").read_bytes()
+        left = bytes(row ^ 0x10 if row else 0 for row in source)
+        right = bytes(row >> 4 for row in source[speccy])
+        full = (bios / "serif32.ch8").read_bytes()
+        image = mkdsk.DSKImage().load(self.dsk)
+        for name, data in (("LEFT.CH8", left),
+                           # A stray left pixel must not decide the alignment.
+                           ("RIGHT.CH8", b"\x80" + right[1:]),
+                           ("LEFT96.CH8", left[speccy]),
+                           ("SHORT.CH8", right[:-128]),
+                           ("LONG.CH8", full + bytes(128))):
+            if not image.add_cpm_file(name, data):
+                raise SmokeError(f"cannot stage {name} for SCREEN")
+
+        def check(args: str, width: int, error: str = "") -> None:
+            self.command(f"SCREEN {args}", 800)
+            if error:
+                self.expect(args, error, screen=self.last_output_line())
+            if self.memory(4, self.scr_cols, 1)[0] != width:
+                raise SmokeError(f"SCREEN {args}: expected {width} columns")
+            if width == 64:
+                self.check_prompt64(expected[64])
+            for cols, addr in addresses.items():
+                if self.memory(6, addr, 2048) != expected[cols]:
+                    raise SmokeError(f"SCREEN {args}: wrong {cols}-column font")
+
+        with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
+            old_dsk = self.dsk
+            try:
+                self.dsk = Path(tmp) / "fonts.dsk"
+                image.save(self.dsk)
+                self.boot()
+            finally:
+                self.dsk = old_dsk
+
+            expected[32][:] = full
+            check("32 A:SERIF32.CH8", 32)
+            expected[51][speccy] = left[speccy]
+            check("51 LEFT96.CH8", 51)
+            expected[64][:] = bytes(row | (row >> 4) for row in left)
+            check("64 LEFT.CH8", 64)
+            expected[64][speccy] = bytes(row * 17 for row in right)
+            check("64 RIGHT.CH8", 64)
+            expected[64][:] = (bios / "font64.bin").read_bytes()
+            check("64 FONT64.BIN", 64)
+            check("51", 51)
+            check("64 MISSING.CH8", 51, "Cannot read font")
+            check("64 SHORT.CH8", 51, "768 or 2048")
+            check("64 LONG.CH8", 51, "768 or 2048")
+            check("64 LEFT.CH8 EXTRA", 51, "Usage")
 
     def run_fonttest(self) -> None:
         """FONTTEST: the character-set proof sheet in all three widths."""
@@ -3868,6 +3933,7 @@ class Smoke:
         # Check before the scratch-image format test reboots the machine.
         self.check_bank6_sentinels()
         self.check_bank5_code("after the app tests")
+        self.run_screen_fonts()
         self.run_rsx_lifetime()
         self.run_ren_replace()
         self.run_profile()

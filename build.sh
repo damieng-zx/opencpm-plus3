@@ -131,7 +131,7 @@ python3 tools/mkdsk.py create build/cpm3.dsk \
     --boot build/bootsect.bin \
     --system build/loader.bin \
     --add build/CPM3.SYS build/CPM3C.SYS build/CCP.COM \
-    src/bios/font51.bin src/bios/font32.bin src/bios/font64.bin \
+    src/bios/font51.bin src/bios/font32.bin src/bios/font64.bin src/bios/serif32.ch8 \
     build/RAMDISK.FID \
     build/date.com build/showxdpb.com build/dump.com build/setdef.com \
     build/submit.com build/screen.com build/set24x80.com \
@@ -165,7 +165,7 @@ python3 tools/mkdsk.py create build/cpm3-test.dsk \
     --boot build/bootsect720.bin \
     --system build/loader720.bin \
     --add build/CPM3.SYS build/CPM3C.SYS build/CCP.COM \
-    src/bios/font51.bin src/bios/font32.bin src/bios/font64.bin \
+    src/bios/font51.bin src/bios/font32.bin src/bios/font64.bin src/bios/serif32.ch8 \
     build/RAMDISK.FID \
     build/date.com build/showxdpb.com build/dump.com build/setdef.com \
     build/submit.com build/screen.com build/set24x80.com \
@@ -199,7 +199,7 @@ python3 tools/mkdsk.py create build/cpm3-dist720.dsk \
     --boot build/bootsect720.bin \
     --system build/loader720.bin \
     --add build/CPM3.SYS build/CPM3C.SYS build/CCP.COM \
-    src/bios/font51.bin src/bios/font32.bin src/bios/font64.bin \
+    src/bios/font51.bin src/bios/font32.bin src/bios/font64.bin src/bios/serif32.ch8 \
     build/RAMDISK.FID \
     build/date.com build/showxdpb.com build/dump.com build/setdef.com \
     build/submit.com build/screen.com build/set24x80.com \
