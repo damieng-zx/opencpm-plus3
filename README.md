@@ -221,6 +221,18 @@ bytes, and carries the read-only and system attributes. Text joins, device
 transfers and echo stop at Ctrl-Z in each input. PIP pads a partial final
 record with Ctrl-Z. Use a drive alone as the destination for wildcards.
 
+On a single-drive +3, `PIP B:=A:FILE.BIN[V]` reads up to **72 KiB** before
+asking for B:. Verification happens while B: is still inserted. This uses
+the normal full TPA and the free data area of an empty C: with the supplied
+`RAMDISK.FID`. Even a zero-length file in another user area keeps C: out of
+the copy. With C: occupied or unavailable, a single file fits up to 58,496
+bytes with verification or 59,008 bytes without it.
+
+`PIP B:=A:*.COM[V]` can put several files in one batch. The name list and
+resident extensions reduce the space available. Confirmation and archive
+copies handle each file separately. Joins, echo and device transfers use
+smaller streaming buffers.
+
 Combine options in brackets after a source. Only `[Gn]` also goes on a
 destination. User numbers run from 0 to 15.
 

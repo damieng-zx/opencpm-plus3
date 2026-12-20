@@ -219,9 +219,16 @@ old file.
 For single-drive tests the runner supplies an absent unit 1 status byte
 at the cold-boot probe. It exchanges 720K and 180K images in unit 0 at
 the BIOS prompts and saves changed sectors before each eject. It checks
-a verified PIP copy, the status line, C: access, warm starts, resuming
-a submit script on A:, and direct BIOS selections during `DISKTEST 30`. A raw `DD_L_SEEK` must
+the status line, C: access, warm starts, resuming a submit script on A:,
+and direct BIOS selections during `DISKTEST 30`. A raw `DD_L_SEEK` must
 still reach physical unit 1 in zx84.
+
+The PIP tests count actual prompts for a 72 KiB verified copy, two full
+batches plus one record, wildcard groups and a reduced TPA with an RSX.
+They compare the whole of bank 7 when C: is occupied or unavailable,
+including a zero-length file in user 15. They also exercise reusing C:
+after a full disc is cleared, a different driver layout, a reverse copy
+and a destination that fills on the second pass.
 
 `ERASE.COM`, `DIR.COM` and `DEVICE.COM` have their own checks (`run_erase_confirm`,
 `run_dir_options`, `run_device`).  `ERA EC?.TXT [CONFIRM]` must ask about each

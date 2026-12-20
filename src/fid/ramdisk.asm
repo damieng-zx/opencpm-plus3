@@ -91,6 +91,15 @@ header:
     db 0                           ; +49  flags
     db 0xFF                        ; +50  freeze (locked — never re-detect)
 
+    ; Scratch range available to PIP only when every directory entry
+    ; is deleted. The signature at the end of the medium can itself be
+    ; overwritten by an ordinary file in block 15, so identify the
+    ; driver and its permitted range here in the immutable header.
+    assert $ - header == 51, "PIP reads the RAM7 descriptor at FID + 51"
+    db "RAM7"
+    dw RAMDISK_BASE + DIR_BLOCK_SIZE
+    dw RAMDISK_BASE + RAMDISK_SIZE - 128    ; exclusive
+
     ds HEADER_SIZE - ($ - header), 0
     assert ($ - header) == HEADER_SIZE, "FID header must be 64 bytes"
 

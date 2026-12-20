@@ -161,7 +161,7 @@ class Pip(unittest.TestCase):
             self.check("PIPBAK00.TMP", b"existing backup")
             self.check("PIPTMP00.TMP", b"existing temp")
 
-    def boot_single(self, status=0x11, large=False):
+    def boot_single(self, status=0x11, large=False, source=BINARY[:9344], fid=True, files=()):
         """zx84 MCP fits two drives. Supply absent-unit ST3 at cold boot."""
         tmp = tempfile.TemporaryDirectory(dir=BUILD)
         self.addCleanup(tmp.cleanup)
@@ -171,7 +171,13 @@ class Pip(unittest.TestCase):
             path = Path(tmp.name) / (letter + ".dsk")
             if letter == "A":
                 disk = mkdsk.DSKImage().load(BUILD / "cpm3-test.dsk")
-                self.assertTrue(disk.add_cpm_file("SOURCE.BIN", BINARY[:9344]))
+                if not fid:
+                    disk.delete_cpm_file("RAMDISK.FID")
+                self.assertTrue(disk.add_cpm_file("SOURCE.BIN", source))
+                self.assertTrue(disk.add_cpm_file("ZERO.BIN", b""))
+                self.assertTrue(disk.add_cpm_file("FILL.BIN", self.records(120)))
+                for name, data in files:
+                    self.assertTrue(disk.add_cpm_file(name, data))
                 self.assertTrue(disk.add_cpm_file("SWAP.SUB",
                     b"DIR B:OTHER.TXT\r\nTYPE A:SMOKE.TXT\r\n"))
                 # LD C,1 / LD D,17 / CALL USERF / DW DD_L_SEEK / RET
@@ -217,8 +223,15 @@ class Pip(unittest.TestCase):
         for cyl, side, sector in set(writes):
             track = int(cyl) * image.sides + int(side)
             index = int(sector) - 1
-            image.tracks[track][index][:] = live.read_sector(track, index)
-        if writes:
+            live.read_sector(track, index)
+        if self.inserted == "B":
+            # A 72K pass can overflow the controller log. Persist the full
+            # live directory and allocated data, including the pending temp.
+            for name, _, user in live.list_files():
+                live.read_cpm_file(name, user)
+        for (track, index), data in live.cache.items():
+            image.tracks[track][index][:] = data
+        if live.cache:
             image.save(path)
         self.mcp.call("fdc_log", {"clear": True})
 
@@ -231,25 +244,208 @@ class Pip(unittest.TestCase):
         self.inserted = letter
         self.smoke.key("space", 500)
 
-    def test_single_drive_copy(self):
-        self.boot_single()
-        self.smoke.command("PIP B:=A:SOURCE.BIN[V]", 750)
-        changes = []
-        for _ in range(16):
-            prompt = re.search(r"Insert disc ([AB]):", self.smoke.screen()[23])
-            if not prompt:
+    def copy_with_swaps(self, data, expected, command="PIP B:=A:SOURCE.BIN[V]"):
+        self.smoke.command(command, 450)
+        changes = ""
+        for _ in range(60):
+            row = self.smoke.screen()[23]
+            prompt = re.search(r"Insert disc ([AB]):", row)
+            if prompt:
+                changes += prompt[1]
+                self.assertTrue(expected.startswith(changes), (changes, expected))
+                self.swap(prompt[1])
+            elif self.smoke.prompt_line() == "A>":
                 break
-            changes.append(prompt[1])
-            self.swap(prompt[1])
+            else:
+                self.mcp.call("run", {"frames": 400})
         self.assertEqual(self.smoke.prompt_line(), "A>", self.smoke.text())
-        self.assertTrue(changes and changes[-1] == "B", changes)  # warm boot leaves B: in
+        self.assertEqual(changes, expected, self.smoke.text())
         self.assertNotIn("error", self.smoke.text().lower())
         self.persist()
         for letter in "AB":
             disk = mkdsk.DSKImage().load(self.media[letter])
-            self.assertEqual(disk.read_cpm_file("SOURCE.BIN"), BINARY[:9344], changes)
+            actual = disk.read_cpm_file("SOURCE.BIN")
+            self.assertEqual(len(actual), len(data), letter)
+            self.assertTrue(actual == data, f"data mismatch on {letter}")
         self.assertEqual(disk.read_cpm_file("OTHER.TXT"), padded(b"destination"))
         self.assertEqual(sorted(n for n, _, _ in disk.list_files()), ["OTHER.TXT", "SOURCE.BIN"])
+
+    @staticmethod
+    def records(count):
+        # Identify swapped/duplicated records, even more than 256 apart.
+        return b"".join(i.to_bytes(2, "little") * 64 for i in range(count))
+
+    def ram_bank(self):
+        bank = self.smoke.memory(7, 0x4000, 16384)
+        self.assertEqual(len(bank), 16384)
+        return bank
+
+    def test_single_drive_copy(self):
+        self.boot_single()
+        self.copy_with_swaps(BINARY[:9344], "B")
+
+    def test_single_drive_72k(self):
+        data = self.records(576)
+        self.boot_single(source=data)
+        before = self.ram_bank()
+        self.copy_with_swaps(data, "B")
+        after = self.ram_bank()
+        self.assertEqual(after[:1024], before[:1024])
+        self.assertTrue(after[1024:-128] == data[457 * 128:])
+        self.assertEqual(after[-128:], before[-128:])
+
+    def test_single_drive_multiple_passes(self):
+        data = self.records(2 * 576 + 1)
+        self.boot_single(source=data)
+        self.copy_with_swaps(data, "BABAB")
+
+    def test_single_drive_busy_ram(self):
+        data = self.records(458)
+        self.boot_single(source=data)
+        self.command("PIP C:KEEP.BIN[G7]=A:SMOKE.TXT[V]")
+        before = self.ram_bank()
+        self.copy_with_swaps(data, "BAB")
+        self.assertTrue(self.ram_bank() == before, "occupied C: changed")
+
+    def test_single_drive_tpa_limit(self):
+        data = self.records(457)
+        self.boot_single(source=data, fid=False)
+        before = self.ram_bank()
+        self.copy_with_swaps(data, "B")
+        self.assertTrue(self.ram_bank() == before, "bank 7 changed without a FID")
+
+    def test_single_drive_zero_length_in_another_user(self):
+        data = self.records(458)
+        self.boot_single(source=data)
+        self.command("PIP C:KEEP.BIN[G15]=A:ZERO.BIN")
+        before = self.ram_bank()
+        self.copy_with_swaps(data, "BAB")
+        self.assertTrue(self.ram_bank() == before, "empty file must count as occupied")
+
+    def test_single_drive_unverified_tpa(self):
+        # Four additional records use the otherwise idle sector scratch.
+        data = self.records(461)
+        self.boot_single(source=data)
+        self.command("PIP C:KEEP.BIN=A:SMOKE.TXT")
+        before = self.ram_bank()
+        self.copy_with_swaps(data, "B", "PIP B:=A:SOURCE.BIN")
+        self.assertTrue(self.ram_bank() == before, "unverified copy touched C:")
+
+    def test_single_drive_missing_fid(self):
+        data = self.records(462)
+        self.boot_single(source=data, fid=False)
+        before = self.ram_bank()
+        self.copy_with_swaps(data, "BAB", "PIP B:=A:SOURCE.BIN")
+        self.assertTrue(self.ram_bank() == before, "bank 7 changed without a FID")
+
+    def test_single_drive_reuse_after_erase(self):
+        data = self.records(576)
+        self.boot_single(source=data)
+        self.command("PIP C:=A:FILL.BIN[V]")
+        self.assertTrue(self.ram_bank()[1024:] == self.records(120))
+        self.command("ERA C:FILL.BIN")
+        before = self.ram_bank()
+        self.copy_with_swaps(data, "B")
+        after = self.ram_bank()
+        self.assertEqual(after[:1024], before[:1024])
+        self.assertEqual(after[-128:], before[-128:])
+
+    def test_single_drive_unknown_ram_layout(self):
+        data = self.records(458)
+        self.boot_single(source=data)
+        # A live C: with a different end address must stay untouched.
+        self.mcp.call("write_memory", {"bank": 6, "address": "9039", "hex_bytes": "00"})
+        before = self.ram_bank()
+        self.copy_with_swaps(data, "BAB")
+        self.assertTrue(self.ram_bank() == before)
+
+    def test_single_drive_full_on_second_pass(self):
+        data = self.records(577)
+        self.boot_single(source=data)
+        disk = mkdsk.DSKImage().load(self.media["B"])
+        self.assertTrue(disk.add_cpm_file("SOURCE.BIN", b"original"))
+        # Of 173K available, OTHER.TXT and the old destination use 1K
+        # each. Leave exactly 72K for the temp, then fail on record 577.
+        self.assertTrue(disk.add_cpm_file("FILL.DAT", bytes(99 * 1024)))
+        disk.save(self.media["B"])
+        self.smoke.command("PIP B:=A:SOURCE.BIN[V]")
+        for letter in "BAB":
+            self.smoke.wait_for([f"Insert disc {letter}:"], frames=300, attempts=12)
+            self.swap(letter)
+        self.smoke.expect("late write failure", "disk full")
+        self.smoke.expect_prompt("late failure", "A>")
+        live = LiveDisk(self.mcp, 0, "180k")
+        self.assertEqual(live.read_cpm_file("SOURCE.BIN"), padded(b"original"))
+        self.assertEqual(sorted(n for n, _, _ in live.list_files()),
+                         ["FILL.DAT", "OTHER.TXT", "SOURCE.BIN"])
+        self.assertTrue(mkdsk.DSKImage().load(self.media["A"]).read_cpm_file(
+            "SOURCE.BIN") == data)
+
+    def test_single_drive_rsx(self):
+        # Installing the fixture moves the ceiling from F600 to F400,
+        # reducing a 576-record batch to 572. The extension must survive.
+        data = self.records(573)
+        self.boot_single(source=data)
+        self.command("RSXTEST", "RSX dispatch PASS")
+        self.assertEqual(self.smoke.memory(0, 6, 2), b"\x06\xf4")
+        self.copy_with_swaps(data, "BAB")
+        self.smoke.command("RSXNEXT")
+        self.swap("A")
+        self.smoke.expect("resident chain survived", "RSX removal PASS")
+
+    def copy_group(self, files, changes):
+        self.boot_single(files=files)
+        disk = mkdsk.DSKImage().load(self.media["B"])
+        self.assertTrue(disk.add_cpm_file("ONE.GRP", b"old destination"))
+        disk.save(self.media["B"])
+        self.smoke.command("PIP B:=A:*.GRP[V]")
+        for letter in changes:
+            self.smoke.wait_for([f"Insert disc {letter}:"], frames=300, attempts=12)
+            self.swap(letter)
+        for _ in range(10):
+            if self.smoke.prompt_line() == "A>":
+                break
+            self.mcp.call("run", {"frames": 300})
+        self.smoke.expect_prompt("group finished", "A>")
+        self.persist()
+        disk = mkdsk.DSKImage().load(self.media["B"])
+        for name, data in files:
+            self.assertTrue(disk.read_cpm_file(name) == data, name)
+        self.assertEqual(sorted(n for n, _, _ in disk.list_files()),
+                         sorted(["OTHER.TXT"] + [n for n, _ in files]))
+
+    def test_single_drive_wildcard_batch(self):
+        # Four 16-byte descriptors round up to one record. Queue the
+        # first three files, use bank 7 for the tail of the fourth.
+        files = [("ONE.GRP", self.records(192)), ("ZERO.GRP", b""),
+                 ("TWO.GRP", b"B" * (192 * 128)), ("LAST.GRP", self.records(191))]
+        self.copy_group(files, "B")
+
+    def test_single_drive_wildcard_continuation(self):
+        # A partial final file must resume from its FCB with the entire
+        # TPA available again. The following file starts a fresh group.
+        files = [("ONE.GRP", self.records(440)), ("TWO.GRP", self.records(150)),
+                 ("LAST.GRP", self.records(1))]
+        self.copy_group(files, "BABAB")
+
+    def test_single_drive_short_spill(self):
+        # Wildcard names consume one record of TPA. Only the last
+        # record of the first file needs bank 7. Copy B: back to A:.
+        self.boot_single()
+        data = self.records(457)
+        disk = mkdsk.DSKImage().load(self.media["B"])
+        self.assertTrue(disk.add_cpm_file("FIRST.DAT", data))
+        self.assertTrue(disk.add_cpm_file("LAST.DAT", b"last"))
+        disk.save(self.media["B"])
+        self.smoke.command("PIP A:=B:*.DAT[V]")
+        for letter in "BABA":
+            self.smoke.wait_for([f"Insert disc {letter}:"], frames=300, attempts=10)
+            self.swap(letter)
+        self.smoke.expect_prompt("reverse wildcard copy", "A>")
+        live = LiveDisk(self.mcp, 0, "720k")
+        self.assertTrue(live.read_cpm_file("FIRST.DAT") == data)
+        self.assertEqual(live.read_cpm_file("LAST.DAT"), padded(b"last"))
+        self.assertEqual(self.ram_bank()[1024:1152], data[-128:])
 
     def test_single_drive_selection(self):
         self.boot_single(status=0x09)  # bit 3 alone cannot identify a drive
@@ -442,15 +638,15 @@ class Pip(unittest.TestCase):
         # third rename must restore the old name and read-only bit.
         self.mcp.call("type", {"text": "PIP LOCK.TXT=ONE.DAT[W]"})
         self.mcp.call("memory_watchpoint", {
-            "address": "291B", "mode": "write", "length": 1})
+            "address": "0EDF", "mode": "write", "length": 1})
         try:
             self.mcp.call("key", {"name": "enter"})
             for _ in range(2):
                 hit = self.mcp.call("continue", {"max_frames": 1500})
                 self.assertIn("Memory watchpoint", hit)
-            self.assertEqual(self.smoke.memory(0, 0x2911, 11), b"LOCK    TXT")
+            self.assertEqual(self.smoke.memory(0, 0x0ed5, 11), b"LOCK    TXT")
             self.mcp.call("write_memory", {
-                "bank": 0, "address": "2911", "hex_bytes": b"PIPBAK00TMP".hex()})
+                "bank": 0, "address": "0ED5", "hex_bytes": b"PIPBAK00TMP".hex()})
         finally:
             self.mcp.call("delete_memory_watchpoint", {})
         self.mcp.call("run", {"frames": 700})
@@ -481,14 +677,14 @@ class Pip(unittest.TestCase):
         # the readback buffer. Both the old file and source must survive.
         self.mcp.call("type", {"text": "PIP OLD.TXT=ONE.DAT[V]"})
         self.mcp.call("memory_watchpoint", {
-            "address": "6000", "mode": "read", "length": 1})
+            "address": "0F00", "mode": "read", "length": 1})
         try:
             self.mcp.call("key", {"name": "enter"})
             hit = self.mcp.call("continue", {"max_frames": 1500})
             self.assertIn("Memory watchpoint", hit)
-            self.assertEqual(self.smoke.memory(1, 0x6000, 3), b"one")
+            self.assertEqual(self.smoke.memory(0, 0x0f00, 3), b"one")
             self.mcp.call("write_memory", {
-                "bank": 1, "address": "6001", "hex_bytes": "FF"})
+                "bank": 0, "address": "0F01", "hex_bytes": "FF"})
         finally:
             self.mcp.call("delete_memory_watchpoint", {})
         self.mcp.call("run", {"frames": 650})

@@ -425,6 +425,22 @@ change or C: is used: console input (the first prompt, or a program asking
 for another disc), any XBIOS call, any write and selecting C: each clear
 `LF_DIR_CNT`, and nothing sets it again until the next boot.
 
+For single-drive copies, `RAMDISK.FID` advertises a scratch range in
+header bytes 51–58 at `9033h`. The four bytes `RAM7` precede two
+little-endian words, start `4400h` and exclusive end `7F80h`. This
+leaves the directory block and final record containing the initialisation
+signature untouched. The descriptor lives in the driver because a file
+using the last block can overwrite the signature on the medium.
+
+PIP requires this exact descriptor, all 120 data records free (F46) and
+all 32 directory entries deleted. Selecting C: for F46 retires the boot
+directory copy before PIP uses XMOVE/MOVE. With no resident extensions,
+a verified single-file copy has 457 records in the TPA (`1100h–F57Fh`)
+and can borrow 119 more, for 576 records or 72 KiB. Without readback or
+bank moves the 512-byte sector buffer at `0F00h` can hold four extra
+records of a single file. PIP leaves the final 128 bytes below the first
+reserved page for the stack.
+
 The floppy data sector stays visible in both TPA and system mode.
 `deliver_fdc_data` pages the TPA in once for a 128-byte record or an aligned
 512-byte sector and restores the system mapping and interrupt state after

@@ -14,24 +14,41 @@ DEVICE_NO   equ 14
 WILDCARD    equ 15
 ; Bit positions follow the order in options.
 OPT_V       equ 1
+OPT_C       equ 2
 OPT_A       equ 8
 OPT_E       equ 64
-dest        equ 2000h
+; Ordinary file copies keep their FCBs and operands below the bulk buffer.
+; The line and parse scratch are dead after parse_line. Backup/rename
+; scratch is needed only after the final batch has been written.
+dir_dma     equ 0080h
+input       equ 0E14h
+output      equ input+36
+target      equ output+36
+dest        equ 0E80h
 sources     equ dest+16
+sector      equ 0F00h              ; 512 bytes, fast path only (no joins)
+names       equ 1100h              ; 16 bytes per wildcard match, then file data
+MAX_NAMES   equ 256
+AFTER_NAMES equ names + MAX_NAMES*16
 line        equ 2500h
 parsed      equ 2600h
-dir_dma     equ 2700h
-input       equ 2800h
-output      equ 2840h
-target      equ 2880h
-backup      equ 28C0h
-ren_fcb     equ 2900h
-names       equ 3000h              ; 256 names of 11 bytes each
+backup      equ sources+16         ; overlay join operands after the last input
+ren_fcb     equ backup+36
+; Joins, echo and devices keep the streaming buffers. Extra operands
+; may overlap sector and names, neither of which is used for joins.
 inbuf       equ 4000h
 outbuf      equ 5000h
 checkbuf    equ 6000h
 WORK_END    equ 7000h
-RECORDS     equ 32                 ; 4K, divides a 16K extent
+RECORDS     equ 32                 ; stream batch, divides a 16K extent
+SWAP_DRIVE  equ 0F60Eh             ; Open CP/M SCB, 0 on a two-drive machine
+RAM_START   equ 4400h              ; bank 7 above the 1K directory
+RAM_END     equ 7F80h              ; leave final record with FID signature
+RAM_RECORDS equ (RAM_END - RAM_START) / 128
+    assert sector + 512 == names
+    assert AFTER_NAMES + RAM_RECORDS*128 <= WORK_END
+    assert target + 36 <= dest
+    assert ren_fcb + 36 <= sector
 
 ; In: CCP command tail.
 ; Out: returns to CCP.
@@ -330,7 +347,7 @@ operand:
     cp dest >> 8
     jr nz,.source
     ld a,e
-    or a
+    cp dest & 255
     jp z,syntax                    ; only [Gn] on destination
 .source:
     ld de,options
@@ -428,6 +445,9 @@ next_source:
 ; Out: none.
 ; Clobbers: AF, BC, DE, HL, IX
 execute:
+    ld hl,names
+    ld (limit),hl
+    ld (next_free),hl
     ld ix,sources
     ld a,(ix+WILDCARD)
     or a
@@ -441,8 +461,6 @@ execute:
     xor a
     ld (input+12),a
     ld (input+14),a
-    ld hl,names
-    ld (limit),hl
     ld de,input
     call first
 .collect:
@@ -456,7 +474,7 @@ execute:
     add hl,de
     ld de,(limit)
     ld a,d
-    cp (names+256*11) >> 8
+    cp AFTER_NAMES >> 8
     jp nc,too_many
     ld b,11
 .name:
@@ -466,7 +484,9 @@ execute:
     inc de
     inc hl
     djnz .name
-    ld (limit),de
+    ld hl,5                        ; room for attributes, base and count
+    add hl,de
+    ld (limit),hl
 .next:
     call following
     jr .collect
@@ -476,11 +496,15 @@ execute:
     or a
     sbc hl,de
     jp z,missing
+    ld (next_free),de
     ld hl,names
+    ld (queued),hl
 .each:
     ld de,sources+1
     ld bc,11
     ldir
+    ld bc,5
+    add hl,bc
     ld (current),hl
     call transfer
     xor a
@@ -520,7 +544,7 @@ search:
     add a,a
     add a,a
     add a,a
-    add a,10
+    add a,10 + (dir_dma & 255)
     ld l,a
     ld h,dir_dma >> 8
     or a
@@ -556,8 +580,6 @@ transfer:
     ld ix,sources
     xor a
     ld (attrs),a
-    ld (old_ro),a
-    ld (exists),a
     ld hl,outbuf
     ld (write_ptr),hl
     ld a,(dest+DEVICE_NO)
@@ -652,6 +674,133 @@ transfer:
     ld a,(dest+DEVICE_NO)
     or a
     jr nz,.begin
+    ld a,(join)
+    or a
+    jr nz,.stream
+    ld a,(sources+DEVICE_NO)
+    or a
+    jr nz,.stream
+    ld a,(sources+OPT_MASK)
+    and OPT_E
+    jr nz,.stream
+
+    ; Stay on the source until the first buffer is full. In particular
+    ; a small A: to B: copy needs only the destination prompt.
+    ld ix,sources
+    call open_source
+.bulk:
+    call plan_buffer
+    call fill_buffer
+    ld a,(pending)
+    or a
+    jr nz,.drain
+    call pack_files
+    ret nz
+    call create_output
+    ret nz
+.drain:
+    call drain_buffer
+    ld hl,(remaining)
+    ld a,h
+    or l
+    jr nz,.bulk
+    jr .complete
+.stream:
+    call create_output
+    ret nz
+.begin:
+    ld ix,sources
+.source:
+    call copy_source
+    call next_source
+    jr nz,.source
+    ld a,(dest+DEVICE_NO)
+    or a
+    ret nz
+    call pad_text
+    call flush
+.complete:
+    call close_output
+    call commit
+    ld a,(sources+OPT_MASK)
+    bit 3,a
+    ret z
+    ld a,(sources+USER_NO)
+    call set_user
+    ld hl,input+11
+    set 7,(hl)
+    ld de,input
+    jp attributes
+
+; In: first batch of a file, still on the source disc.
+; Out: NZ if queued for later. Z to finish this file normally.
+; Clobbers: AF, BC, DE, HL, IX
+pack_files:
+    ld a,(sources+WILDCARD)
+    or a
+    ret z
+    ld a,(flags)
+    and OPT_A+OPT_C                ; archive and confirmation are per file
+    jr nz,.single
+    call swapping
+    jr nz,.single
+
+    ; Each complete file occupies a slice of the TPA. Only the last
+    ; file of a group may spill to bank 7 or continue on another pass.
+    ld hl,(current)
+    ld de,-5
+    add hl,de
+    ex de,hl
+    ld hl,attrs
+    ld bc,5
+    ldir
+    ld hl,(limit)
+    or a
+    sbc hl,de
+    jr z,.flush
+    ld hl,(remaining)
+    ld a,(spilled)
+    or h
+    or l
+    jr nz,.flush
+    ld hl,(cursor)
+    ld (next_free),hl
+    or 1
+    ret
+.flush:
+    ld hl,(limit)
+    ld (next_free),hl
+.write:
+    ld hl,(queued)
+    ld de,target+1
+    ld bc,11
+    ldir
+    ld de,attrs
+    ld bc,5
+    ldir
+    ld (queued),hl
+    ld de,(current)
+    or a
+    sbc hl,de
+    ret z                          ; last file may still have unread records
+    call create_output
+    jr nz,.write
+    ld hl,(buffered)
+    call write_span
+    call close_output
+    call commit
+    jr .write
+.single:
+    xor a
+    ret
+
+; In: target, flags.
+; Out: Z if created, NZ if replacement declined.
+; Clobbers: AF, BC, DE, HL, IX
+create_output:
+    xor a
+    ld (old_ro),a
+    ld (exists),a
     call dest_user
     ld a,'?'
     ld (target+12),a
@@ -691,28 +840,8 @@ transfer:
     jp nz,create_error
     ld a,1
     ld (pending),a
-.begin:
-    ld ix,sources
-.source:
-    call copy_source
-    call next_source
-    jr nz,.source
-    ld a,(dest+DEVICE_NO)
-    or a
-    ret nz
-    call pad_text
-    call flush
-    call close_output
-    call commit
-    ld a,(sources+OPT_MASK)
-    bit 3,a
-    ret z
-    ld a,(sources+USER_NO)
-    call set_user
-    ld hl,input+11
-    set 7,(hl)
-    ld de,input
-    jp attributes
+    xor a
+    ret
 
 ; In: HL drive/name.
 ; Out: Z if target.
@@ -759,12 +888,9 @@ unused:
     jp create_error
 
 ; In: IX source.
-; Out: stream appended.
+; Out: input FCB open, remaining = F35 record count.
 ; Clobbers: AF, BC, DE, HL, IX
-copy_source:
-    ld a,(ix+DEVICE_NO)
-    or a
-    jp nz,keyboard
+open_source:
     ld a,(ix+USER_NO)
     call set_user
     push ix
@@ -787,10 +913,331 @@ copy_source:
     call BDOS
     or a
     jp nz,read_error
+    ld a,(input+35)
+    or a
+    jp nz,read_error               ; record counts on our drives fit in 16 bits
     ld hl,(input+33)
     ld (remaining),hl
-    ; Plain disk copies always move whole records. Character processing
-    ; and joining use ^Z unless this particular source specifies [O].
+    ret
+
+; In: limit = end of wildcard names, (0006) = BDOS or lowest RSX.
+; Out: bulk base and capacity in records. Leave 128 bytes below the
+; first reserved page for the return address, calls and interrupts.
+; Clobbers: AF, BC, DE, HL
+plan_buffer:
+    ld hl,sector
+    ld (verify_dma),hl
+    ld hl,(next_free)
+    ld de,127
+    add hl,de
+    ld a,l
+    and 80h
+    ld l,a
+    ld (base),hl
+    ex de,hl
+    ld a,(7)                       ; first page of the RSX chain or common
+    ld h,a
+    ld l,0
+    or a
+    sbc hl,de
+    ; Shift the byte count right seven places via a nine-bit left shift.
+    ld a,l
+    add a,a
+    ld l,h
+    ld h,0
+    adc hl,hl
+    dec hl
+    ld (capacity),hl
+    xor a
+    ld (borrow),a
+    ld de,(remaining)
+    sbc hl,de
+    ret nc                         ; no need to inspect C: for a small file
+    call ram_available
+    jr nz,.tpa_only
+    ld a,1
+    ld (borrow),a
+    ret
+.tpa_only:
+    ; With no bank moves or readback the sector scratch can hold four
+    ; more records, unless the wildcard list follows it.
+    ld a,(flags)
+    and OPT_V
+    ret nz
+    ld a,(sources+WILDCARD)
+    or a
+    ret nz
+    ld hl,sector
+    ld (base),hl
+    ld hl,(capacity)
+    ld de,4
+    add hl,de
+    ld (capacity),hl
+    ret
+
+; In: remaining = unread records.
+; Out: buffered in TPA, spilled in bank 7.
+; Clobbers: AF, BC, DE, HL, IX
+fill_buffer:
+    ld a,(sources+USER_NO)
+    call set_user
+    ld hl,(remaining)
+    ld de,(capacity)
+    xor a
+    sbc hl,de
+    jr nc,.full
+    add hl,de
+    ex de,hl
+    ld hl,0
+.full:
+    ld (remaining),hl
+    ld (buffered),de
+    ld (span),de
+    ld hl,(base)
+    ld (cursor),hl
+.read:
+    ld a,128
+    call take_records
+    jr z,.tail
+    ld de,(cursor)
+    call read_batch
+    call advance
+    jr .read
+.tail:
+    xor a
+    ld (spilled),a
+    ld hl,(remaining)
+    ld a,h
+    or l
+    ret z
+    ld a,(borrow)
+    or a
+    ret z
+
+    ; Keep the directory (4000-43FF) and the last record containing
+    ; the RAMDISK.FID signature intact, even if the copy is interrupted.
+    ld hl,(remaining)
+    ld (span),hl
+    ld a,RAM_RECORDS
+    call take_records
+    ld (spilled),a
+    ld hl,(span)
+    ld (remaining),hl
+    ld l,a
+    ld h,0
+    ld (span),hl
+    ld hl,RAM_START
+    ld (cursor),hl
+.spill:
+    ld a,4
+    call take_records
+    ret z
+    ld de,sector
+    call read_batch
+    ld a,(chunk)
+    call byte_count
+    ld hl,(cursor)
+    ld de,sector
+    ld a,1                         ; TPA to system
+    call bank_move
+    call advance
+    jr .spill
+
+; In: DE buffer, A records, source user selected.
+; Out: entire request read. F35 included any holes, so a short read fails.
+; Clobbers: AF, BC, DE, HL, IX
+read_batch:
+    call batch
+    ld de,input
+    ld c,20
+    call BDOS
+    or a
+    jp nz,read_error
+    ret
+
+; In: buffered and spilled.
+; Out: output extended by one complete batch.
+; Clobbers: AF, BC, DE, HL, IX
+drain_buffer:
+    ld hl,(buffered)
+    call write_span
+    ld a,(spilled)
+    or a
+    ret z
+    call byte_count
+    ; Earlier wildcard files can leave less than 15K at the end of the
+    ; TPA. The entire data area is free once those files have drained.
+    ld hl,AFTER_NAMES
+    ld (base),hl
+    ld de,RAM_START
+    xor a                           ; system to TPA, reusing drained space
+    call bank_move
+    ld a,(spilled)
+    ld l,a
+    ld h,0
+    ; fall through
+
+; In: HL records at base.
+; Out: written in extent-bounded requests so
+; [V] can rewind CR within the current allocation map.
+; Clobbers: AF, BC, DE, HL, IX
+write_span:
+    ld (span),hl
+    ld hl,(base)
+    ld (cursor),hl
+.loop:
+    ld a,(output+32)
+    and 127
+    ld b,a
+    ld a,128
+    sub b
+    call take_records
+    ret z
+    call write_batch
+    call advance
+    jr .loop
+
+; In: A maximum, span available.
+; Out: A = chunk, Z if empty, span reduced.
+; Clobbers: BC, DE, HL, F
+take_records:
+    ld hl,(span)
+    ld e,a
+    ld d,0
+    or a
+    sbc hl,de
+    jr nc,.done
+    add hl,de
+    ld a,l
+    ld hl,0
+.done:
+    ld (span),hl
+    ld (chunk),a
+    or a
+    ret
+
+; In: chunk in records.
+; Out: cursor advanced by chunk bytes.
+; Clobbers: AF, BC, HL
+advance:
+    ld a,(chunk)
+    call byte_count
+    ld hl,(cursor)
+    add hl,bc
+    ld (cursor),hl
+    ret
+
+; In: validated file endpoints, source larger than the TPA buffer.
+; Out: Z only for an empty C:.
+; F46 both selects the FID (retiring the loader directory) and checks
+; free blocks. Check all directory slots for zero-length files too.
+; Clobbers: AF, BC, DE, HL
+ram_available:
+    call swapping
+    ret nz
+    ld de,dir_dma
+    call dma
+    ld e,2
+    ld c,46
+    call BDOS
+    or a
+    ret nz
+    ld hl,(dir_dma)
+    ld de,120
+    sbc hl,de
+    ret nz
+    ; The resident FID must explicitly offer this exact scratch range.
+    ; An older driver or different memory layout gets a TPA-only copy.
+    ld de,9000h+51                 ; RAMDISK.FID header in system bank
+    ld bc,8
+    call .fetch
+    ld de,.magic
+    ld b,8
+.magic_byte:
+    ld a,(de)
+    cp (hl)
+    ret nz
+    inc hl
+    inc de
+    djnz .magic_byte
+    ld de,4000h
+    call .half
+    ret nz
+    ld de,4200h
+.half:
+    ld bc,512
+    call .fetch
+    ld de,32
+    ld b,16
+.slot:
+    ld a,(hl)
+    cp 0E5h
+    ret nz
+    add hl,de
+    djnz .slot
+    xor a
+    ret
+.fetch:
+    ld hl,sector
+    xor a
+    call bank_move
+    ld hl,sector
+    ret
+.magic:
+    db "RAM7"
+    dw RAM_START,RAM_END
+
+; In: parsed file endpoints.
+; Out: Z for a copy between the two logical floppies on one drive.
+; Clobbers: AF, B
+swapping:
+    ld a,(SWAP_DRIVE)
+    or a
+    jr z,.busy                     ; no swaps to save on a two-drive system
+    ld a,(sources)
+    cp 3
+    jr nc,.busy
+    ld b,a
+    ld a,(dest)
+    cp 3
+    jr nc,.busy
+    cp b
+    jr z,.busy
+    xor a
+    ret
+.busy:
+    ld a,1
+    or a
+    ret
+
+; In: A = source bank (0 system, 1 TPA), BC length, DE source, HL target.
+; Out: bytes transferred via BIOS XMOVE and MOVE.
+; Clobbers: AF, BC, DE, HL
+bank_move:
+    ld (move_len),bc
+    ld (move_src),de
+    ld (move_dst),hl
+    ld (xmove_pb+2),a
+    xor 1
+    ld (xmove_pb+3),a
+    ld de,xmove_pb
+    ld c,50
+    call BDOS
+    ld de,move_pb
+    ld c,50
+    jp BDOS
+
+; In: IX source.
+; Out: stream appended.
+; Clobbers: AF, BC, DE, HL, IX
+copy_source:
+    ld a,(ix+DEVICE_NO)
+    or a
+    jp nz,keyboard
+    push ix
+    call open_source
+    pop ix
+    ; Character processing and joins use ^Z unless [O] was specified.
     ld a,(dest+DEVICE_NO)
     ld b,a
     ld a,(join)
@@ -849,14 +1296,10 @@ copy_source:
     jr nz,.chars
     bit 6,(ix+OPT_MASK)            ; [E]
     jr nz,.chars
-    ; Fast path for aligned raw transfers, including binary joins.
-    ld a,(join)
-    or a
-    jr z,.aligned
+    ; Fast path for aligned binary joins.
     ld a,(received)
     cp RECORDS
     jr nz,.chars                   ; keep partial batches until final flush
-.aligned:
     ld de,(write_ptr)
     ld a,d
     cp outbuf >> 8
@@ -986,7 +1429,7 @@ close_output:
     ret
 
 ; In: outbuf to write_ptr, record aligned.
-; Out: empty buffer.
+; Out: empty stream buffer.
 ; Clobbers: AF, BC, DE, HL, IX
 flush:
     ld hl,(write_ptr)
@@ -995,11 +1438,23 @@ flush:
     sbc hl,de
     ret z
     add hl,hl
+    ld (cursor),de
     ld a,h
+    ld hl,checkbuf
+    ld (verify_dma),hl
+    call write_batch
+    ld hl,outbuf
+    ld (write_ptr),hl
+    ret
+
+; In: A records from cursor, within one output extent.
+; Out: records written and optionally verified from physical media.
+; Clobbers: AF, BC, DE, HL, IX
+write_batch:
     ld (written),a
     call dest_user
     ld a,(written)
-    ld de,outbuf
+    ld de,(cursor)
     call batch
     ld de,output
     ld c,21
@@ -1007,12 +1462,10 @@ flush:
     or a
     jp nz,write_error
     ld a,(flags)
-    bit 0,a                        ; [V]
-    jr z,.done
-    ; Every flush except the last is exactly 32 records. No batch
-    ; straddles an extent, so replay using the updated allocation map.
+    bit 0,a                        ; [V] rewind and check one sector at a time
+    ret z
     call close_output
-    ld c,48                        ; do not verify against a cached write
+    ld c,48
     call BDOS
     or a
     jp nz,write_error
@@ -1022,18 +1475,26 @@ flush:
     sub b
     jp c,verify_error
     ld (output+32),a
+    ld hl,(cursor)
+.verify:
+    push hl
     ld a,(written)
-    ld de,checkbuf
+    cp 5
+    jr c,.short
+    ld a,4
+.short:
+    push af
+    ld de,(verify_dma)
     call batch
     ld de,output
     ld c,20
     call BDOS
     or a
     jp nz,verify_error
-    ld a,(written)
+    pop af
     call byte_count
-    ld hl,outbuf
-    ld de,checkbuf
+    pop hl
+    ld de,(verify_dma)
 .compare:
     ld a,(de)
     cp (hl)
@@ -1044,9 +1505,11 @@ flush:
     ld a,b
     or c
     jr nz,.compare
-.done:
-    ld hl,outbuf
-    ld (write_ptr),hl
+    ld a,(written)
+    sub 4
+    ret c                          ; short final sector
+    ld (written),a
+    jr nz,.verify
     ret
 
 ; In: closed output, target metadata.
@@ -1307,10 +1770,26 @@ flags:       db 0
 join:        db 0
 exists:      db 0
 old_ro:      db 0
-attrs:       db 0
 pending:     db 0
 text_end:    db 0
 remaining:   dw 0
 received:    db 0
 written:     db 0
-    assert $ <= dest
+queued:      dw 0
+next_free:   dw 0
+attrs:       db 0                  ; contiguous five-byte wildcard descriptor
+base:        dw 0
+buffered:    dw 0
+capacity:    dw 0
+borrow:      db 0
+spilled:     db 0
+span:        dw 0
+chunk:       db 0
+cursor:      dw 0
+verify_dma:  dw 0
+xmove_pb:    db 29,0,0,0,0,0,0,0
+move_pb:     db 25,0
+move_len:    dw 0
+move_src:    dw 0
+move_dst:    dw 0
+    assert $ <= input

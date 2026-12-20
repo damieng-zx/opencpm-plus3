@@ -318,7 +318,9 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   login detects the format from the sector-ID group and, for the 1-9 group,
   rebuilds the XDPB from the boot sector's 10-byte AMSDOS spec (so 10-sector
   42-track layouts work)
-- `src/fid/ramdisk.asm` — `RAMDISK.FID`, the 16K C: RAM disk driver
+- `src/fid/ramdisk.asm` — `RAMDISK.FID`, the 16K C: RAM disk driver.
+  The RAM7 descriptor at header offset 51 advertises the data range
+  available for copying when the disc is empty.
 - `src/bios/font51.bin` — 256×8 byte font (incbin, not generated asm)
 - `src/bios/font32.bin` — 8-pixel font for 32-column mode (incbin)
 - `src/bios/font64.bin` — 4-pixel font for 64-column mode, generated from `src/bios/font64.ch8` (all 256 glyphs) by `tools/mkfont64.py`, which writes each row into both nibbles (`0xA0` -> `0xAA`) so the renderer merges a glyph into either half of a screen byte with one mask and no shift
@@ -338,7 +340,10 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   until F23 succeeds. On failure it attempts to restore the original name.
 - `src/tools/pip.asm` — `PIP.COM`, file copies, joins, CON: and LST: transfers
   and interactive input. F152 parses operands, F17/F18 collect wildcard names
-  before file I/O, and F44 batches 32 records. F48 drops cached sectors before
+  before file I/O, and F44 transfers up to 128 records per call. On a
+  single drive, PIP packs ordinary wildcard files into the TPA and can
+  borrow 119 records in bank 7 after checking the RAM7 descriptor, free
+  space and all C: directory slots. F48 drops cached sectors before
   verification. Replacements use fresh PIPTMP0?.TMP and PIPBAK0?.TMP names.
   `python3 tools/zx84_pip_test.py` checks live sectors on scratch images.
   `tools/zx84_pip.py` separately tests a local DRI binary on a scratch image.

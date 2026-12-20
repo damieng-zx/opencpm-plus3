@@ -512,7 +512,10 @@ BDOS restores the requested unit even when its drive parameters are cached.
   the records moved and `L` = 1, since callers such as DRI PIP read `L` as the status (`dcnt`) and
   treat 1 as end of file.  The count applies only to sequential I/O; the
   random functions always move one record.  The valid range is 1..128, 128
-  being the full 16K buffer DRI PIP requests. Our PIP uses 32 records.
+  being the full 16K buffer DRI PIP requests. Open CP/M PIP fills its
+  copy buffer with requests of up to 128 records. Writes stop at each
+  extent boundary so verification can rewind CR and read back up to four
+  records at a time. Streaming transfers use 32-record buffers.
   An invalid count resets it to 1. Z80ASM asks for 8 and gets its whole
   source block in one read.
 
