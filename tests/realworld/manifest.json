@@ -2582,7 +2582,7 @@
         "Difficulty level"
       ],
       "frames": 2500,
-      "known_issue": "CatChum 5.13 sees CP/M 3 (F12 = 31h) and builds its CATCHUM.DAT FCB with F152 Parse Filename, which the BDOS treats as unsupported (returns 0, FCB untouched); the F17 search for the blank name fails and the game returns to A> without printing anything.",
+      "known_issue": "CatChum 5.13 parses CATCHUM.DAT with F152, opens it and reads its settings, then calls the BIOS with LD HL,(0001h) / LD L,0Ch / JP (HL) at 0FF7h, which assumes the jump table starts on a page boundary. Here it is at F664h, so the call lands at F60Ch, falls into WBOOT and the game returns to A> without printing anything.",
       "notes": "Pac-Man-style game, pre-configured for a Microbee (ADM-3A-style ESC = cursor addressing, ^Z clear) in CATCHUM.DAT; CATCONF.COM is not in the archive."
     },
     {
@@ -2721,32 +2721,8 @@
       ],
       "steps": [
         {
-          "text": "                                        ",
-          "frames": 600
-        },
-        {
-          "text": "                                        ",
-          "frames": 600
-        },
-        {
-          "text": "                                        ",
-          "frames": 600
-        },
-        {
-          "text": "                                        ",
-          "frames": 600
-        },
-        {
-          "text": "                                        ",
-          "frames": 600
-        },
-        {
-          "text": "                                        ",
-          "frames": 600
-        },
-        {
           "wait": true,
-          "frames": 2000
+          "frames": 5000
         },
         {
           "text": "ADVENTUR",
@@ -2792,7 +2768,7 @@
           ]
         }
       ],
-      "notes": "ADVENTUR.COM from MANYGAME.ZIP (Goetz's Colossal Cave port, the same game as `advent`). Its message file ships squeezed, so the bundled USQ 1.5 (BDS C) unpacks it on the target first. Every key typed while USQ runs is a workaround: BDS C's bdos() builds its result from A and B, the BDOS leaves the caller's B in place, so the console-status poll after each character reads as a pending key and USQ waits in F1 for it."
+      "notes": "ADVENTUR.COM from MANYGAME.ZIP (Goetz's Colossal Cave port, the same game as `advent`). Its message file ships squeezed, so the bundled USQ 1.5 (BDS C) unpacks it on the target first. USQ polls the console status (F11) after each character and reads the result from A and B, as BDS C's bdos() does; the step waits for it to finish (about 10,000 frames) before typing, since a key typed earlier is taken by USQ."
     },
     {
       "id": "zchess",
@@ -3733,7 +3709,6 @@
         "Condor Series 20/rDBMS Version 2.09",
         "A>>"
       ],
-      "known_issue": "DEFINE chains to FORMAT.DBM with Search First on a 13-byte FCB at 0E8Ch embedded in DBMS's code, so its S2 byte is 0CDh; CP/M 2.2 and 3 zero S2 in F17 (clr$modnum) before matching, this BDOS compares it, the search misses and DBMS prints 'ERROR - Cannot Find Command: FORMAT  DBM'.  Running FORMAT directly works.",
       "notes": "Full DBM set on a 720K image (it does not fit 180K). TERM LEAR selects the ADM-3A (Lear Siegler) screen codes."
     },
     {

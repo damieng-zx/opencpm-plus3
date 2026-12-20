@@ -2606,11 +2606,16 @@ test23:
     ld de, FCB1
     ld c, 20                     ; F20 with a count of 128
     call BDOS
+    ; CPM3.SYS fills at most the 16K window, 128 records: once it is over
+    ; 16,256 bytes the count moves the whole file and the read succeeds.
+    or a
+    jr z, .t23_whole
     cp 1                         ; the file ended inside the count
     jp nz, .t23_fail
     ld a, h
     cp 64                        ; well past a single block's worth
     jp c, .t23_fail
+.t23_whole:
     ; Nothing may be left: a further read returns EOF with no records.
     ld de, FCB1
     ld c, 20
