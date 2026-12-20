@@ -60,6 +60,24 @@ at **1.89×**.
   <br><sub>The same <code>DIR</code> in 32, 51 and 64 columns</sub>
 </p>
 
+Try the included serif font with `SCREEN 32 SERIF32.CH8`. Use
+`SCREEN 32 FONT32.BIN` to restore the default.
+
+To load a custom font, give the filename after the width, as in
+`SCREEN 51 MYFONT.CH8` or `SCREEN 64 B:SMALL.CH8`. Each width keeps its own
+font until you replace it or cold boot. To restore a single font from the
+boot disc, use its original file, for example `SCREEN 64 A:FONT64.BIN`.
+
+Use a raw CH8 file with eight rows per character and one byte per row.
+A 96-character file (768 bytes) replaces Spectrum codes 32–127 and leaves
+the other characters alone. A 256-character file (2,048 bytes) replaces
+the whole set.
+
+- At **32 columns**, use all eight pixels.
+- At **51 columns**, put the five pixels on the left.
+- At **64 columns**, put the four pixels on either the left or the right.
+  `SCREEN` detects the alignment once for the whole font.
+
 The 80-column screen is a virtual one: the Spectrum shows part of it, and
 **EXTEND+Enter** flips to the other half. `<` and `>` on the status line show
 when text is hidden off either edge. `SET24X80 OFF` goes back to normal.
@@ -149,7 +167,7 @@ Anything else runs the program of that name, so `EDIT LETTER.TXT` runs
 
 | Program | What it is for |
 |---|---|
-| `SCREEN` | 32, 51 or 64 columns |
+| `SCREEN` | Show the width or select 32, 51 or 64 columns with an optional CH8 font |
 | `SET24X80` | the 80-column virtual screen on or off |
 | `SETKEYS` | redefine keys from a key-definition file |
 | `SETDEF` | where to look for programs, and screen paging |
@@ -344,7 +362,7 @@ That makes:
 
 | Image | What it is |
 |---|---|
-| `build/cpm3.dsk` | the 180K distribution disc, for real hardware |
+| `build/cpm3.dsk` | the 180K distribution disc for real hardware, including the optional `SERIF32.CH8` font |
 | `build/cpm3-dist720.dsk` | the same files on a 720K PCW disc, with more free space |
 | `build/cpm3-test.dsk` | the 720K disc plus the test programs |
 

@@ -809,12 +809,22 @@ below.
 Default: 51 columns.
 
 64 columns is the widest mode with a full 4-pixel pitch (64 x 4 = 256
-pixels).  Its font is the "Compression" ZX Origins typeface; because a
-4-pixel glyph fits in one nibble, each 8-pixel attribute cell holds
+pixels). Its default font is the "Compression" ZX Origins typeface.
+A 4-pixel glyph fits in one nibble, so each 8-pixel attribute cell holds
 exactly two characters, so colour and inverse-video boundaries align
 with the text.  The font covers the full 256-code character set, so
 box drawing, accents and symbols display in this mode as in 51 and 32
 columns.
+
+`SCREEN n file` loads a raw CH8 font for the selected physical width before
+calling BIOS fn 32. Six 128-byte records replace codes 32–127 and sixteen
+replace codes 0–255. A read failure or any other record count leaves the
+fonts and width unchanged. Each glyph has eight bytes, top row first.
+The 32- and 51-column modes use the bytes as supplied, with 51-column
+pixels in bits 7–3. For 64 columns, `SCREEN` counts nonzero high and low
+nibbles across codes 32–127. It duplicates the more frequent side into
+both halves of each supplied byte, choosing the high side on a tie.
+Switching widths preserves the loaded fonts until cold boot.
 
 The current column count minus 1 is stored in the SCB at offset 0x1A
 (`conwidth`, read with BDOS F49).  In 24×80 mode it is 79 whatever the

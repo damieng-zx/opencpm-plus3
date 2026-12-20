@@ -181,7 +181,14 @@ the bank-5 screen code must match the file byte for byte both after boot
 and after the application tests (nothing may write into it), and `init`
 copies the common stub behind it to F600h. `SCREEN 64` is checked against the
 font binary pixel-for-pixel (two 4-pixel glyphs per attribute cell) and `DIR`
-must switch to four entries per line. The runner also runs `SUBMIT SMOKE.SUB`, the
+must switch to four entries per line. On a scratch disc, `run_screen_fonts`
+loads the bundled `SERIF32.CH8` and 96- and 256-glyph test fonts, then
+compares all three bank-6 fonts after each command. It checks the prompt
+pixels at 64 columns for both nibble alignments and the original mirrored
+font. Short fonts must preserve codes outside 32–127. A missing file,
+invalid length or extra argument must leave the fonts and width unchanged.
+
+The runner also runs `SUBMIT SMOKE.SUB`, the
 implicit `SMOKE` -> `SUBMIT SMOKE.SUB` chain, the missing-file path,
 `$1`/`$2` substitution via `SUBMIT PARAM SMOKE.TXT *.TXT`, and the
 missing-parameter error. When the untracked reference binaries are on the
