@@ -354,6 +354,24 @@ one drive, use `DISKCOPY A: A:` and follow the prompts to swap discs.
 DISKCOPY formats each target track to match the source, writes it and
 reads it back to check the data. **This overwrites the target disc.**
 
+In `DISKCOPY A: A:`, disk A: is the source and disk B: is the target.
+Insert both in turn in **drive A:**. For `DISKCOPY B: B:` the source is
+disk B: and the target is disk A:, both in drive B:.
+
+After you insert the source and confirm the warning, DISKCOPY displays
+the detected format. The progress line shows the physical track, side
+(on double-sided disks only), sector and percentage of the whole copy.
+Track and side numbers start at zero. Sector numbers start at one.
+Formatting applies to a whole track, so the sector field shows a dash.
+
+```text
+Copying A: (180K SS 40T 9 * 512 bytes) to B:
+
+Disk B:  Track 15  Sector 9                     40%
+
+Insert disk A: and press any key.
+```
+
 On a standard 180 KiB +3 disc, with no resident extensions, the number
 of passes depends on the C: RAM disc.
 

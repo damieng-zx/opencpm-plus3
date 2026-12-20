@@ -1717,18 +1717,53 @@ class Smoke:
         """
         import mkdsk
 
-        def insert(path: Path) -> None:
+        def insert(path: Path, observe: bool) -> None:
             self.mcp.call("eject", {"target": "disk", "drive": drive})
             self.mcp.call("load", {"file": str(path), "drive": drive})
-            self.key("enter", 300)
+            self.key("enter", 15 if observe else 300)
+            if not observe:
+                return
+            # Sample the first read and write batches. The display may be
+            # mid-redraw at any one sample. Require all four completed verbs.
+            reading = path == src
+            disk = drive if reading else other
+            pending = {"Reading"} if reading else {"Formatting", "Writing", "Verifying"}
+            side = "  Side [01]" if source.sides == 2 else ""
+            for _ in range(150):
+                rows = self.screen()
+                match = re.fullmatch(
+                    rf"Disk {disk}:  Track \d\d{side}  Sector ([-1-9])  (\w+) +\d+%", rows[2])
+                if match and len(rows[2]) == width and not any(rows[3:]):
+                    sector, verb = match.groups()
+                    if (sector == "-") == (verb == "Formatting"):
+                        pending.discard(verb)
+                    if not pending:
+                        return
+                # A format can complete within two frames.
+                self.mcp.call("run", {"frames": 1})
+            raise SmokeError(f"missing DISKCOPY actions {pending}:\n{self.text()}")
 
-        def wait_for_prompt(suffix: str) -> None:
-            # Previous swap prompts can still be visible above the cursor.
+        def check_screen(expected_rows: list[str], *, finished: bool = False) -> None:
             for _ in range(40):
+                rows = self.screen()
+                if rows[:len(expected_rows)] == expected_rows:
+                    rest = [line for line in rows[len(expected_rows):] if line]
+                    if rest == (["A>"] if finished else []):
+                        return
                 self.mcp.call("run", {"frames": 500})
-                if self.text().rstrip().endswith(suffix):
-                    return
-            raise SmokeError(f"DISKCOPY expected {suffix!r}:\n{self.text()}")
+            raise SmokeError(f"DISKCOPY expected {expected_rows!r}:\n{self.text()}")
+
+        def check_swap(disk: str, next_disk: str, track: int, work: int) -> None:
+            pct = work * 100 // (source.logical_tracks * work_per_track)
+            prefix = f"{disk}: T" if compact else f"Disk {disk}:  Track "
+            cyl, side = divmod(track, source.sides)
+            if source.sides == 2 and compact:
+                status = f"{prefix}{cyl:02d} Side {side} S{source.sectors}"
+            else:
+                head = f"  Side {side}" if source.sides == 2 else ""
+                status = f"{prefix}{cyl:02d}{head}  Sector {source.sectors}"
+            prompt = f"Insert disk {next_disk}: and press {'a' if compact else 'any'} key."
+            check_screen([heading, "", status.ljust(width - 4) + f"{pct:3}%", "", prompt])
 
         def read(track: int, sector: int) -> bytes:
             cyl, side = divmod(track, source.sides)
@@ -1756,13 +1791,27 @@ class Smoke:
         expected = bytearray(self.memory(7, 0x4000, 16384))
         if len(expected) != 16384:
             raise SmokeError("short bank 7 read")
+        width = self.memory(4, self.scr_cols, 1)[0]
+        compact = width == 32
+        other = "B" if drive == "A" else "A"
+        prefix = "" if compact else "Copying "
+        kind = "SS" if source.sides == 1 else "DS"
+        size = source.logical_tracks * source.sectors // 2
+        sector_size = "*512" if compact else " * 512 bytes"
+        heading = (f"{prefix}{drive}: ({size}K {kind} {source.cylinders}T "
+                   f"{source.sectors}{sector_size}) to {other}:")
+        work_per_track = 3 * source.sectors + 1
         self.command(f"DISKCOPY {drive}: {drive}:", 400)
-        wait_for_prompt(f"Put the SOURCE disc in {drive}: and press any key.")
+        warning = f"{other}: will be reformatted."
+        insert_source = f"Insert {drive}: and press a key."
+        check_screen([f"{prefix}{drive}: to {other}:  Use only drive {drive}:", ""] +
+                     ([warning, "", insert_source] if compact else [warning + " " + insert_source]))
         start = 0
         for count in passes:
             end = start + count
-            insert(src)
-            wait_for_prompt(f"put the TARGET disc in {drive}:,\nthen press any key.")
+            observe = start == 0 and width == 51
+            insert(src, observe)
+            check_swap(drive, other, end - 1, start * work_per_track + count * source.sectors)
             payload = b"".join(data for track in source.tracks[start:end]
                                for data in track)
             if tpa_sectors:
@@ -1774,15 +1823,14 @@ class Smoke:
                 raise SmokeError(f"unexpected bank 7 contents after reading tracks {start}-{end-1}")
             self.check_fdc()
             self.mcp.call("fdc_log", {"clear": True})
-            insert(dst)
+            insert(dst, observe)
             if end < source.logical_tracks:
-                wait_for_prompt(f"Put the SOURCE disc back in {drive}: and press any key.")
+                check_swap(other, drive, end - 1, end * work_per_track)
                 if read(end, 0) != target.tracks[end][0]:
                     raise SmokeError(f"DISKCOPY wrote past track {end-1}")
             else:
-                wait_for_prompt("A>")
-                self.expect("DISKCOPY finished", f"Copied {end} tracks.",
-                            "100%", "Every track verified.")
+                done = ("" if compact else "Copy complete. ") + f"All {end} tracks verified."
+                check_screen([heading, "", done.ljust(width - 4) + "100%"], finished=True)
             self.check_fdc()
             # The controller log is bounded. Check readback on the final
             # track of each pass, including both kinds of overflow.
@@ -1815,7 +1863,7 @@ class Smoke:
                 self.mcp.call("run", {"frames": 600})
                 self.record()
                 screen = self.text()
-                if f"Copied {tracks} tracks." in screen and screen.rstrip().endswith("A>"):
+                if f"All {tracks} tracks verified." in screen and screen.rstrip().endswith("A>"):
                     return
             raise SmokeError(f"DISKCOPY did not return to the prompt:\n{self.text()}")
 
@@ -1843,13 +1891,13 @@ class Smoke:
             self.mcp.call("eject", {"target": "disk", "drive": "B"})
             self.mcp.call("load", {"file": str(foreign), "drive": "B"})
             self.command("DISKCOPY A: B:", 400)
-            self.wait_for(["Put the SOURCE disc in A:,", "the TARGET disc in B:,"],
+            self.wait_for(["B: will be reformatted.", "Insert A: & B: and press a key."],
                           frames=50, attempts=4)
             self.key("enter", 300)
             wait_for_copy(40, attempts=40)
             self.expect("DISKCOPY A->B",
-                        "Source: SS, 40 tracks, 9 sectors of 512 bytes.",
-                        "100%", "Every track verified.")
+                        "Copying A: (180K SS 40T 9 * 512 bytes) to B:",
+                        "100%", "All 40 tracks verified.")
             for track, sector in ((0, 1), (0, 5), (1, 1), (3, 4), (9, 9),
                                   (17, 2), (25, 7), (39, 9)):
                 a = self.mcp.call("sector_read", {
@@ -1880,11 +1928,12 @@ class Smoke:
 
             self.log("DISKCOPY B: A: (auto-formats A: as HiForm)")
             self.command("DISKCOPY B: A:", 400)
-            self.wait_for(["Put the SOURCE disc in B:,", "the TARGET disc in A:,"],
+            self.wait_for(["A: will be reformatted.", "Insert B: & A: and press a key."],
                           frames=50, attempts=4)
             self.key("enter", 300)
             wait_for_copy(42, attempts=60)
-            self.expect("DISKCOPY B: A:", "100%", "Every track verified.")
+            self.expect("DISKCOPY B: A:", "100%", "All 42 tracks verified.",
+                        "Copying B: (210K SS 42T 10 * 512 bytes) to A:")
             info = self.track_info(0, drive=0)
             if "Sectors: 10" not in info or "Gap3: 16" not in info:
                 raise SmokeError(
@@ -1916,6 +1965,7 @@ class Smoke:
             self.boot()
             self.diskcopy_swaps("A", (16, 16, 8), 115, src, dst)
             self.boot()
+            self.command("SCREEN 32", 500)
             self.command("PIP C:KEEP.COM[G7]=A:DISKCOPY.COM[V]", 1200)
             if self.memory(7, 0x4000, 1) != b"\x07":
                 raise SmokeError("could not populate C: for DISKCOPY")
@@ -1937,6 +1987,11 @@ class Smoke:
             image.save(foreign)
             self.dsk = foreign
             self.boot()
+            self.command("SCREEN 64", 500)
+            self.command("SET24X80 ON", 900)
+            self.expect("DISKCOPY virtual display setup", "A>")
+            if self.memory(3, self.scb_conwidth, 1) != bytes([79]):
+                raise SmokeError("DISKCOPY expected a virtual 80-column display")
             self.diskcopy_swaps("A", (13, 13, 13, 1), 0, src, dst)
         finally:
             self.dsk = old_dsk

@@ -19,14 +19,9 @@
 ; instead of being re-chosen, and format+write happen in one visit to the
 ; cylinder instead of two sweeps.
 ;
-; The progress line is rewritten in place, one line per track, with the
-; completed percentage, the logical track, the head and whether that track
-; is being read or written:
-;
-;    37%  Track 045 of 160  Side 0  READ
-;    37%  Track 045 of 160  Side 0  FORMAT
-;    37%  Track 045 of 160  Side 0  WRITE
-;    37%  Track 045 of 160  Side 0  VERIFY
+; Keep geometry on row 1, the live disk position and percentage on row 3,
+; and a temporary prompt on row 5. A: A: labels the media A: and B: while
+; both sets of DD_* calls still address physical unit 0 (likewise for B: B:).
 ;
 ; Every target track is read back with DD_CHECK_SECTOR straight after it is
 ; written, so a write that silently failed is caught while the data is still
@@ -42,6 +37,8 @@ F_DIRECT       equ 6            ; direct console I/O (E=FF: read without echo)
 F_PSTR         equ 9
 F_RESET        equ 13
 
+ESC            equ 27
+LG_SAVECOLS    equ 0xA8C5       ; bank 6 physical width saved on entering 24x80
 TAIL           equ 0x0080
 USERF_OFFSET   equ 90           ; USERF = bios_visible + 3*30
 
@@ -108,33 +105,36 @@ start:
     call tail_end_ok
     jp nz, usage                  ; lint: ignore - Z flag is the result
 
+    ; Label the source after its unit and the target after the other
+    ; letter. Only src_unit and dst_unit ever go to the disc driver.
     ld a, (src_unit)
+    xor 1
+    ld (target_label), a
     ld b, a
     ld a, (dst_unit)
-    cp b
-    jr nz, .two_drives
-    ld a, 1
+    xor b
     ld (same_drive), a
-    jr .title
-.two_drives:
+
+    ; Select compact fields on a 32-column console. ESC Y takes column+32.
+    ld de, width_pb
+    ld c, 49                    ; SCB console width minus one
+    call BDOS
+    inc a
+    cp 80
+    jr nz, .physical
+    ; Keep the percentage on the visible page in virtual 80-column mode.
+    ld hl, columns
+    ld de, LG_SAVECOLS
+    ld bc, 1
     xor a
-    ld (same_drive), a
+    call bank_move
+    ld a, (columns)
+.physical:
+    ld (columns), a
+    add a, 32 - 4
+    ld (pct_col), a
 
-.title:
-    ; "DISKCOPY A: -> B:"
-    ld de, msg_title
-    call pstr
-    ld a, (src_unit)
-    call print_unit
-    ld de, msg_arrow
-    call pstr
-    ld a, (dst_unit)
-    call print_unit
-    call crlf
-    ld de, msg_target_wiped
-    call pstr
-
-    ; ---- Ask for the source (and target) and detect the layout ----
+    ; No media access before the user has put the source in the drive.
     call prompt_for_source
     call disk_changed
 
@@ -180,6 +180,22 @@ start:
     jp nc, bad_geometry
     ld (sides), a
 
+    ; Wide DS adds "  Side n" (eight columns). Compact DS replaces
+    ; "  Sector " with " Side n S", keeping the number at column 15.
+    ld a, (columns)
+    cp 32
+    ld a, 32 + 15
+    jr z, .cols
+    ld a, (sides)
+    rlca
+    rlca
+    rlca
+    add a, 32 + 26
+.cols:
+    ld (sector_col), a
+    add a, 3
+    ld (action_col), a
+
     ld a, (ix + XDPB_SECTS)
     or a
     jp z, bad_geometry
@@ -221,15 +237,41 @@ start:
     jp z, bad_geometry
     ld (total_tracks), a
 
-    ; ---- Geometry banner ----
+    ; One operation per read, write and check, plus one format per track.
+    ; At most 255 * (3 * 32 + 1) = 24735. Count in sectors, not bytes.
+    ld a, (sectors)
+    ld e, a
+    ld d, 0
+    ld hl, 0
+    ld a, (total_tracks)
+    ld b, a
+.size:
+    add hl, de
+    djnz .size
+    push hl
+    ld d, h
+    ld e, l
+    add hl, hl
+    add hl, de
+    ld e, a
+    ld d, 0
+    add hl, de
+    ld (work_total), hl
+    pop hl
+    srl h                       ; two 512-byte sectors per KiB
+    rr l
+    push hl
+    call title
     ld de, msg_geometry
     call pstr
+    pop hl
+    call print_number
     ld a, (sides)
     or a
     ld de, msg_ss
-    jr z, .print_sides
+    jr z, .side
     ld de, msg_ds
-.print_sides:
+.side:
     call pstr
     ld a, (tracks)
     call print_dec
@@ -237,8 +279,15 @@ start:
     call pstr
     ld a, (sectors)
     call print_dec
+    ld a, (columns)
+    cp 32
     ld de, msg_sectors_line
+    jr nz, .size_label
+    ld de, msg_short_size
+.size_label:
     call pstr
+    call destination
+    call draw_percent
 
     jp plan_pass
 
@@ -304,31 +353,76 @@ tail_end_ok:
     or a
     ret
 
+; title - clear the screen and start the copy heading.
+;   In: src_unit, columns
+;   Out: source disk printed
+;   Clobbers: AF, BC, DE, HL
+title:
+    ld de, msg_clear
+    call pstr
+    ld a, (columns)
+    cp 32
+    jr z, .unit
+    ld de, msg_title
+    call pstr
+.unit:
+    ld a, (src_unit)
+    jp print_unit
+
+; destination - finish the heading with the target disk.
+;   In: target_label
+;   Out: target printed
+;   Clobbers: AF, BC, DE, HL
+destination:
+    ld de, msg_to
+    call pstr
+    ld a, (target_label)
+    jp print_unit
+
+; prompt_for_source - distinguish media labels from physical drives.
+;   In: src_unit, target_label, same_drive
+;   Out: user confirmed the reformat warning
+;   Clobbers: AF, BC, DE, HL
 prompt_for_source:
+    call title
+    call destination
     ld a, (same_drive)
     or a
-    jr z, .two
-    ld de, msg_put_source
+    jr z, .warn
+    ld de, msg_one_drive
     call pstr
     ld a, (src_unit)
     call print_unit
-    ld de, msg_and_key
+.warn:
+    ld de, msg_row3
     call pstr
-    jr .wait
-.two:
-    ld de, msg_put_source
+    ld a, (target_label)
+    call print_unit
+    ld de, msg_target_wiped
+    call pstr
+    ld a, (same_drive)
+    or a
+    jr z, .separate
+    ld a, (columns)
+    cp 32
+    ld de, msg_inline
+    jr nz, .insert
+.separate:
+    ld de, msg_separate
+.insert:
     call pstr
     ld a, (src_unit)
     call print_unit
-    ld de, msg_comma_nl
+    ld a, (same_drive)
+    or a
+    jr nz, .wait
+    ld de, msg_and
     call pstr
-    ld de, msg_target_in
-    call pstr
-    ld a, (dst_unit)
+    ld a, (target_label)
     call print_unit
-    ld de, msg_then_key
-    call pstr
 .wait:
+    ld de, msg_start_key
+    call pstr
     jp wait_key
 
 ; ==========================================================================
@@ -351,33 +445,33 @@ usage:
     call pstr
     rst 0
 
-msg_geometry:  db 0x0D, 0x0A, "Source: ", '$'
-msg_ss:        db "SS, ", '$'
-msg_ds:        db "DS, ", '$'
-msg_tracks_line:  db " tracks, ", '$'
-msg_sectors_line: db " sectors of 512 bytes.", 0x0D, 0x0A, '$'
-
-msg_put_source:   db 0x0D, 0x0A, "Put the SOURCE disc in ", '$'
-msg_comma_nl:     db ",", 0x0D, 0x0A, '$'
-msg_target_in:    db "the TARGET disc in ", '$'
+width_pb:         db 0x1A, 0, 0, 0
+msg_clear:        db ESC, '*', '$'
+msg_title:        db "Copying ", '$'
+msg_to:           db " to ", '$'
+msg_one_drive:    db "  Use only drive ", '$'
+msg_target_wiped: db " will be reformatted.", '$'
+msg_inline:       db " Insert ", '$'
+msg_separate:     db 13, 10, 13, 10, "Insert ", '$'
+msg_and:          db " & ", '$'
+msg_geometry:     db " (", '$'
+msg_ss:           db "K SS ", '$'
+msg_ds:           db "K DS ", '$'
+msg_tracks_line:  db "T ", '$'
+msg_sectors_line: db " * 512 bytes)", '$'
+msg_short_size:   db "*512)", '$'
 
 msg_bad_geometry:
-    db 0x0D, 0x0A, "Cannot read the SOURCE disc, or its layout is", 0x0D, 0x0A
-    db "not supported.", 0x0D, 0x0A, '$'
+    db 13, 10, "Unreadable or unsupported source disk.", 13, 10, '$'
 msg_bad_sector_size:
-    db 0x0D, 0x0A, "Only 512-byte sectors are supported.", 0x0D, 0x0A, '$'
+    db 13, 10, "Requires 512-byte sectors.", 13, 10, '$'
 
 ; The copy loop never returns to the startup routines and messages.
-msg_title:     db "DISKCOPY ", '$'
-msg_arrow:     db " -> ", '$'
-msg_target_wiped:
-    db "The TARGET disc is reformatted,", 0x0D, 0x0A
-    db "overwritten and checked.", 0x0D, 0x0A, '$'
 msg_usage:
-    db "DISKCOPY source: target:", 0x0D, 0x0A
-    db "  e.g. DISKCOPY A: B:", 0x0D, 0x0A
-    db "  A: A: and B: B: work too - you swap the discs.", 0x0D, 0x0A
-    db "  The target is formatted and verified as it is copied.", 0x0D, 0x0A, '$'
+    db "DISKCOPY source: target:", 13, 10
+    db "  Two drives: A: B:", 13, 10
+    db "  One drive:  A: A: or B: B:", 13, 10
+    db "Target formatted and verified.", 13, 10, '$'
 
     assert $ >= sector + SECTOR_SIZE, "startup scratch overlaps live code"
 
@@ -425,8 +519,6 @@ plan_pass:
     ; ---- Copy ----
     xor a
     ld (cur_track), a
-    ld hl, 0
-    ld (ops_done), hl
 .pass_loop:
     ld hl, RAM_START
     ld (ram_ptr), hl
@@ -455,7 +547,8 @@ plan_pass:
     ld a, (same_drive)
     or a
     jr z, .write_now
-    call prompt_for_target
+    ld a, (target_label)
+    call prompt_swap
     call disk_changed
 .write_now:
     ld a, 1
@@ -477,34 +570,29 @@ plan_pass:
     ld a, (same_drive)
     or a
     jr z, .pass_loop
-    call prompt_for_source_again
+    ld a, (src_unit)
+    call prompt_swap
     call disk_changed
     jr .pass_loop
 
 .copied:
-    ; The progress line is drawn before each operation, so its last update
-    ; was the final verify with ops_done = 2*total-1, which rounds down to
-    ; 99%.  Redraw it once with the completed count before the Done message.
-    ld a, (total_tracks)
-    dec a
-    ld (t_track), a
-    ld a, (total_tracks)
-    ld l, a
-    ld h, 0
-    add hl, hl                  ; ops_done = 2 * total tracks
-    ld (ops_done), hl
-    ld de, st_verify
-    ld (status_ptr), de
-    call progress
-    call crlf
+    ld de, msg_clear_status
+    call pstr
+    ld a, (columns)
+    cp 32
     ld de, msg_done
+    jr nz, .wide
+    ld de, msg_short_done
+.wide:
     call pstr
     ld a, (total_tracks)
     call print_dec
     ld de, msg_done_tracks
     call pstr
-    ld de, msg_all_verified
-    call pstr
+    ld a, 100
+    ld (percent), a
+    call draw_percent
+    call crlf
 
     ; Let the BDOS probe the drives again (the target changed).
     ld c, F_RESET
@@ -530,6 +618,7 @@ do_chunk:
     ld (t_left), a
 .track_loop:
     call set_track_geom
+    call show_track
 
     ld a, (xfer_op)
     or a
@@ -537,8 +626,7 @@ do_chunk:
 
     ; --- Read: capture the source track's ID layout, then its data ---
     ld de, st_read
-    ld (status_ptr), de
-    call progress
+    call show_action
     ld de, msg_read_fail
     ld (fail_msg), de
     call collect_ids
@@ -552,15 +640,14 @@ do_chunk:
     ld hl, (buf_ptr)
     ld (track_buf), hl
     ld de, st_format
-    ld (status_ptr), de
-    call progress
+    call show_action
     ld de, msg_format_fail
     ld (fail_msg), de
     call format_track
     jr nc, .failed
+    call advance_progress
     ld de, st_write
-    ld (status_ptr), de
-    call progress
+    call show_action
     ld de, msg_write_fail
     ld (fail_msg), de
     call transfer_sectors
@@ -568,17 +655,13 @@ do_chunk:
 
     ; Read the target track back and compare it with what we wrote.
     ld de, st_verify
-    ld (status_ptr), de
-    call progress
+    call show_action
     ld de, msg_verify_fail
     ld (fail_msg), de
     call verify_track
     jr nc, .failed
 
 .next_track:
-    ld hl, (ops_done)
-    inc hl
-    ld (ops_done), hl
     ld a, (t_track)
     inc a
     ld (t_track), a
@@ -688,6 +771,7 @@ transfer_sectors:
     xor a
     ld (s_idx), a
 .loop:
+    call show_sector
     ; At the limit, switch to the two local sectors, or stage each
     ; read for bank 7 and unpack that tail at BUF once on the way out.
     ld hl, (buf_ptr)
@@ -760,6 +844,7 @@ transfer_sectors:
     inc h
     ld (buf_ptr), hl
 .next:
+    call advance_progress
     ld a, (s_idx)
     inc a
     ld (s_idx), a
@@ -798,6 +883,7 @@ verify_track:
     xor a
     ld (s_idx), a
 .loop:
+    call show_sector
     ; E = sector index << PSH
     ld a, (s_idx)
     ld b, a
@@ -838,6 +924,7 @@ verify_track:
     ld de, SECTOR_SIZE
     add hl, de
     ld (cmp_ptr), hl
+    call advance_progress
     ld a, (s_idx)
     inc a
     ld (s_idx), a
@@ -856,11 +943,11 @@ verify_track:
     ret
 
 ; report_track - error line, after the "Read/Format/Write/Verify error: track "
-;   In:       t_track, cur_side, last_error
+;   In:       cur_cyl, cur_side, last_error
 ;   Clobbers: everything ; lint: ignore
 report_track:
-    ld a, (t_track)
-    call print3z
+    ld a, (cur_cyl)
+    call print_dec
     ld de, msg_side_line
     call pstr
     ld a, (cur_side)
@@ -917,60 +1004,174 @@ set_track_geom:
     ld (cur_cyl), a
     ret
 
-; progress - redraw the one-track progress line
-;   In:       t_track, cur_side, status_ptr, ops_done, total_tracks
+; show_track - update the disk label, physical track and side once per track.
+;   In: xfer_op, cur_cyl, cur_side
+;   Out: ready for a sector number, or "-" during DD_FORMAT
 ;   Clobbers: AF, BC, DE, HL
-progress:
-    ld a, 0x0D
+show_track:
+    ld de, msg_row3
+    call pstr
+    ld a, (columns)
+    cp 32
+    jr z, .disk
+    ld de, msg_disk
+    call pstr
+.disk:
+    ld a, (xfer_op)
+    ld b, a
+    ld a, (src_unit)
+    xor b                        ; target_label = src_unit XOR 1
+    call print_unit
+    ld a, (columns)
+    cp 32
+    ld de, msg_track
+    jr nz, .track
+    ld de, msg_short_track
+.track:
+    call pstr
+    ld a, (cur_cyl)
+    cp 10
+    jr nc, .number
+    ld a, '0'
     call cout
-    ; percent = ops_done * 50 / total_tracks  (= ops * 100 / (2 * total))
-    ld hl, (ops_done)
-    call mul100
-    srl h
-    rr l
-    ld a, (total_tracks)
-    ld c, a
-    call div_hl_c
-    ld a, l
-    call print_pct
-    ld de, msg_line_track
-    call pstr
-    ld a, (t_track)
-    call print3z
-    ld de, msg_line_of
-    call pstr
-    ld a, (total_tracks)
-    call print3z
-    ld de, msg_line_side
-    call pstr
+.number:
+    ld a, (cur_cyl)
+    call print_dec
+    ld a, (xfer_op)
+    or a
+    ld a, '1'                    ; first read follows the ID scan
+    jr z, .first
+    ld a, '-'                    ; format covers the entire track
+.first:
+    ld (first_sector), a
+    ld (first_short), a
+    ld de, msg_sector
+    ld a, (sides)
+    or a
+    jr z, .digits
     ld a, (cur_side)
     add a, '0'
-    call cout
-    ld de, msg_line_gap
-    call pstr
-    ld de, (status_ptr)
+    ld (side_number), a
+    ld (short_side_number), a
+    ld a, (columns)
+    cp 32
+    ld de, msg_short_side
+    jr z, .digits
+    ld de, msg_side
+.digits:
+    ld a, (cur_cyl)
+    cp 100
+    jr c, .suffix
+    inc de                       ; keep sector and action columns fixed
+.suffix:
     jp pstr
 
-; ==========================================================================
-; Prompts
-; ==========================================================================
-prompt_for_target:
-    ld de, msg_swap_target
+; show_sector - change only the number between sector transfers.
+;   In: s_idx = zero-based sector within this track
+;   Out: one-based number displayed
+;   Clobbers: AF, BC, DE, HL
+show_sector:
+    ld de, sector_pos
     call pstr
-    ld a, (src_unit)
-    call print_unit
-    ld de, msg_then_key
-    call pstr
-    jp wait_key
+    ld a, (s_idx)
+    inc a
+    cp 10
+    jp nc, print_dec
+    add a, '0'
+    cp '1'
+    jp nz, cout
+    call cout
+    ld a, ' '                    ; erase any second digit from the last phase
+    jp cout
 
-prompt_for_source_again:
-    ld de, msg_source_back
+; show_action - fixed width so a shorter verb erases the previous one.
+;   In: DE = padded verb
+;   Out: verb displayed on row 3
+;   Clobbers: AF, BC, DE, HL
+show_action:
+    push de
+    ld de, action_pos
     call pstr
-    ld a, (src_unit)
+    pop de
+    jp pstr
+
+; advance_progress - accumulate 100 / work_total for each successful
+; operation, keeping the remainder across tracks and swaps. Do not show
+; 100% until the completion message has replaced the disk position.
+;   In: work_total > 0
+;   Out: fraction and percent advanced
+;   Clobbers: AF, BC, DE, HL
+advance_progress:
+    ld hl, (fraction)
+    ld de, 100
+    add hl, de
+    ld de, (work_total)
+    ld b, 0
+.loop:
+    or a
+    sbc hl, de
+    jr c, .done
+    inc b
+    jr .loop
+.done:
+    add hl, de
+    ld (fraction), hl
+    ld a, b
+    or a
+    ret z
+    ld hl, percent
+    add a, (hl)
+    cp 100
+    ret nc
+    ld (hl), a
+    jp draw_percent
+
+; draw_percent - right-align the counter at the edge of the console.
+;   In: percent = 0..100
+;   Out: percentage displayed
+;   Clobbers: AF, BC, DE, HL
+draw_percent:
+    ld de, pct_pos
+    call pstr
+    ld a, (percent)
+    cp 100
+    jr nc, .number
+    ld a, ' '
+    call cout
+    ld a, (percent)
+    cp 10
+    jr nc, .number
+    ld a, ' '
+    call cout
+.number:
+    ld a, (percent)
+    call print_dec
+    ld a, '%'
+    jp cout
+
+; prompt_swap - retain position and progress, hide the operation while
+; waiting, and clear row 5 before any further disk I/O.
+;   In: A = label of disk to insert
+;   Out: user confirmed
+;   Clobbers: AF, BC, DE, HL
+prompt_swap:
+    push af
+    ld de, st_blank
+    call show_action
+    ld de, msg_insert
+    call pstr
+    pop af
     call print_unit
-    ld de, msg_and_key
+    ld a, (columns)
+    cp 32
+    ld de, msg_key
+    jr nz, .wait
+    ld de, msg_start_key
+.wait:
     call pstr
-    jp wait_key
+    call wait_key
+    ld de, clear_prompt
+    jp pstr
 
 ; disk_changed - reset the disc driver after a disc swap
 ;   Clobbers: AF, BC, DE, HL, IX, IY ; lint: ignore - tail call
@@ -1023,124 +1224,51 @@ print_unit:
     ld a, ':'
     jp cout
 
-; print_dec - print A as decimal, no leading zeros
-;   In:       A = 0-255
-;   Clobbers: AF, BC, E ; lint: ignore
+; print_dec - print an unsigned byte without leading zeroes.
+;   In: A = value
+;   Out: decimal number displayed
+;   Clobbers: AF, BC, DE, HL
 print_dec:
-    ld b, 0
-.hundreds:
-    cp 100
-    jr c, .tens
-    sub 100
-    inc b
-    jr .hundreds
-.tens:
-    ld c, 0
-.tens_loop:
-    cp 10
-    jr c, .units
-    sub 10
-    inc c
-    jr .tens_loop
-.units:
-    ld (pd_u), a
-    ld a, c
-    ld (pd_t), a
-    ld a, b
-    ld (pd_h), a
-    or a
-    jr nz, .three
-    ld a, (pd_t)
-    or a
-    jr z, .last
-    add a, '0'
-    call cout
-    jr .last
-.three:
-    add a, '0'
-    call cout
-    ld a, (pd_t)
-    add a, '0'
-    call cout
-.last:
-    ld a, (pd_u)
-    add a, '0'
-    jp cout
+    ld l, a
+    ld h, 0
+    jp print_number
 
-; print3z - print A as three zero-padded decimal digits
-;   In:       A = 0-255
-;   Clobbers: AF, BC, E ; lint: ignore
-print3z:
-    ld b, 0
-.hundreds:
-    cp 100
-    jr c, .tens
-    sub 100
-    inc b
-    jr .hundreds
-.tens:
+; print_number - print a capacity (maximum 4080 KiB), track or counter.
+;   In: HL = value below 10000
+;   Out: decimal number displayed
+;   Clobbers: AF, BC, DE, HL
+print_number:
     ld c, 0
-.tens_loop:
-    cp 10
-    jr c, .units
-    sub 10
-    inc c
-    jr .tens_loop
-.units:
-    ld (pd_u), a
-    ld a, c
-    ld (pd_t), a
-    ld a, b
-    add a, '0'
-    call cout
-    ld a, (pd_t)
-    add a, '0'
-    call cout
-    ld a, (pd_u)
+    ld de, 1000
+    call .digit
+    ld de, 100
+    call .digit
+    ld de, 10
+    call .digit
+    ld a, l
     add a, '0'
     jp cout
-
-; print_pct - print A as a right-aligned three-digit percentage
-;   In:       A = 0-100
-;   Clobbers: AF, BC, E ; lint: ignore
-print_pct:
-    ld b, 0
-.hundreds:
-    cp 100
-    jr c, .tens
-    sub 100
+.digit:
+    ld b, '0' - 1
+.sub:
     inc b
-    jr .hundreds
-.tens:
-    ld c, 0
-.tens_loop:
-    cp 10
-    jr c, .units
-    sub 10
-    inc c
-    jr .tens_loop
-.units:
-    ld (pd_u), a
-    ld a, c
-    ld (pd_t), a
-    ld a, b
     or a
-    jr z, .blank
-    add a, '0'
+    sbc hl, de
+    jr nc, .sub
+    add hl, de
+    ld a, b
+    cp '0'
+    jr nz, .emit
+    ld a, c
+    or a
+    ret z
+.emit:
+    ld a, b
+    push hl
     call cout
-    jr .print_tens
-.blank:
-    ld a, ' '
-    call cout
-.print_tens:
-    ld a, (pd_t)
-    add a, '0'
-    call cout
-    ld a, (pd_u)
-    add a, '0'
-    call cout
-    ld a, '%'
-    jp cout
+    pop hl
+    ld c, 1
+    ret
 
 ; print_hex - print A as two hex digits
 ;   In:       A = value
@@ -1162,31 +1290,6 @@ print_hex:
     add a, 7
 .digit:
     jp cout
-
-; mul100 - HL = HL * 100
-;   In:       HL = value
-;   Out:      HL = value * 100
-;   Clobbers: F, DE, HL
-mul100:
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    ld d, h
-    ld e, l
-    srl d
-    rr e
-    add hl, de
-    srl d
-    rr e
-    srl d
-    rr e
-    srl d
-    rr e
-    add hl, de
-    ret
 
 ; div_hl_c - HL = HL / C
 ;   In:       HL = dividend, C = divisor
@@ -1241,7 +1344,11 @@ t_left:        db 0
 cur_cyl:       db 0
 cur_side:      db 0
 s_idx:         db 0
-ops_done:      dw 0
+columns:       db 0
+target_label:  db 0
+work_total:    dw 0
+fraction:      dw 0
+percent:       db 0
 xfer_op:       db 0
 t_ids:         db 0
 layout_ptr:    dw 0
@@ -1250,33 +1357,43 @@ fail_msg:      dw 0
 buf_ptr:       dw 0
 track_buf:     dw 0
 cmp_ptr:       dw 0
-status_ptr:    dw 0
 last_error:    db 0
-pd_h:          db 0
-pd_t:          db 0
-pd_u:          db 0
 
-msg_crlf:      db 0x0D, 0x0A, '$'
+msg_crlf:      db 13, 10, '$'
+msg_row3:      db ESC, 'Y', 34, 32, '$'
+msg_clear_status: db ESC, 'Y', 34, 32, ESC, 'K', '$'
+sector_pos:    db ESC, 'Y', 34
+sector_col:    db 0, '$'
+action_pos:    db ESC, 'Y', 34
+action_col:    db 0, '$'
+pct_pos:       db ESC, 'Y', 34
+pct_col:       db 0, '$'
 
-st_read:       db "READ  ", '$'
-st_format:     db "FORMAT", '$'
-st_write:      db "WRITE ", '$'
-st_verify:     db "VERIFY", '$'
+st_read:       db "Reading   ", '$'
+st_format:     db "Formatting", '$'
+st_write:      db "Writing   ", '$'
+st_verify:     db "Verifying ", '$'
+st_blank:      db "          ", '$'
 
-msg_then_key:     db ",", 0x0D, 0x0A, "then press any key.", '$'
-msg_and_key:      db " and press any key.", '$'
-msg_swap_target:  db 0x0D, 0x0A, "Take the SOURCE disc out,", 0x0D, 0x0A
-                  db "put the TARGET disc in ", '$'
-msg_source_back:  db 0x0D, 0x0A, "Put the SOURCE disc back in ", '$'
-
-msg_line_track:   db "  Track ", '$'
-msg_line_of:      db " of ", '$'
-msg_line_side:    db "  Side ", '$'
-msg_line_gap:     db "  ", '$'
-
-msg_done:         db 0x0A, "Copied ", '$'
-msg_done_tracks:  db " tracks.", 0x0D, 0x0A, '$'
-msg_all_verified: db "Every track verified.", 0x0D, 0x0A, '$'
+msg_disk:      db "Disk ", '$'
+msg_track:     db "  Track ", '$'
+msg_short_track: db " T", '$'
+msg_short_side: db " Side "
+short_side_number: db "0 S"
+first_short:   db "-  ", '$'
+msg_side:      db "  Side "
+side_number:   db "0"               ; continues into msg_sector
+msg_sector:    db "  Sector "
+first_sector:  db "-  ", '$'
+; ESC Y cannot encode row 5 in a BDOS F9 string (32 + 4 is '$').
+; Position at row 4 and advance one line instead.
+msg_insert:    db ESC, 'Y', 35, 32, 10, "Insert disk ", '$'
+msg_start_key: db " and press a key.", '$'
+msg_key:       db " and press any key.", '$'
+clear_prompt:  db ESC, 'Y', 35, 32, 10, ESC, 'K', '$'
+msg_done:      db "Copy complete. All ", '$'
+msg_short_done: db "All ", '$'
+msg_done_tracks: db " tracks verified.", '$'
 
 msg_read_fail:    db "Read error: track ", '$'
 msg_format_fail:  db "Format error: track ", '$'

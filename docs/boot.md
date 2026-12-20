@@ -443,6 +443,10 @@ bank moves the 512-byte sector buffer at `0F00h` can hold four extra
 records of a single file. PIP leaves the final 128 bytes below the first
 reserved page for the stack.
 
+DISKCOPY reads the console width with F49. In virtual 80-column mode it
+reads `lg_savecols` at `A8C5h` in bank 6 via XMOVE/MOVE so the percentage
+fits on the first physical page without changing the screen mode.
+
 DISKCOPY keeps the sector IDs (CHRN) at `0CC0h–0EFFh` and reserves
 the page below BDOS or the first RSX for the XDPB and stack. The XDPB
 must be visible in both banks, so that page must be at or above `C000h`.

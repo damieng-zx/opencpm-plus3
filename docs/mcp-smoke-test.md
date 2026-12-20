@@ -146,6 +146,14 @@ all 512 bytes of every sector and saves the target between passes because
 zx84 discards writes on eject. It checks that the next track is untouched
 and the controller reads back the final track of each pass.
 
+The harness compares the warning, detected format, physical disk position,
+swap prompt and completion screen. At each swap it checks the right-aligned
+percentage against the number of sectors read, written and verified plus
+one format per logical track. It samples all four actions in 51 columns,
+checks that the action disappears during a swap and that the prompt clears
+afterwards. The occupied C: test uses 32 columns. The missing driver test
+uses 64 physical columns in virtual 80-column mode.
+
 - `DISKCOPY A: A:` with C: empty takes 16, 16 and 8 tracks. Bank 7 must
   contain exactly the expected overflow data with all other bytes intact.
 - A file in user 7 on C: or a missing RAMDISK.FID gives 13, 13, 13 and 1

@@ -425,6 +425,9 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   track back. With one drive, 115 sectors fit below the XDPB and stack.
   Add 29 sectors from an empty C: or two from the startup code for
   16 or 13 standard tracks per pass. Active RSXs lower the TPA limit.
+  The display labels the media separately from the physical units. Row 1
+  shows the source layout, row 3 shows cylinder, side (DS only), sector,
+  operation and overall progress, and row 5 prompts for disk changes.
 - `src/tools/ram7.inc` checks the RAM7 descriptor, free blocks and every
   directory slot for PIP and DISKCOPY and provides their XMOVE/MOVE helper.
 - `src/tools/format.asm` — `FORMAT.COM`, the disc formatter (XBIOS `DD_L_XDPB`,
