@@ -3363,6 +3363,8 @@ class Smoke:
                            ("SMALL.PSF", psf2(left[speccy], 4)),
                            ("WIDE.PSF", psf2(full, 8)),
                            ("BAD.PSF", psf2(left[speccy], 0x104)),
+                           # The first 256 glyphs are complete, but the pair is short.
+                           ("CUTPAIR.PSF", tall[:-128]),
                            ("CUT.PSF", psf2(left[speccy], 4)[:768])):
             if not image.add_cpm_file(name, data):
                 raise SmokeError(f"cannot stage {name} for SCREEN")
@@ -3405,6 +3407,8 @@ class Smoke:
             check("64 LEFT.CH8 EXTRA", 51, "Usage")
             check("64 BAD.PSF", 51, "Invalid or unsupported PSF")
             check("32 CUT.PSF", 51, "Invalid or unsupported PSF")
+            check("32 CUTPAIR.PSF", 51, "Invalid or unsupported PSF")
+            check("51 CUTPAIR.PSF", 51, "Invalid or unsupported PSF")
             expected[32][:] = pair[:2048]
             check("32 PAIR.PSF", 32)
             expected[51][:] = pair[2048:]
