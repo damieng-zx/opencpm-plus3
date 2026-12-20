@@ -17,6 +17,7 @@ the disc has no built-in command or bundled utility for that job.
 | Screen and keyboard | Locomotive CP/M Plus 1.0 | OpenCP/M +3 |
 |---|---|---|
 | Text widths | 32 and 51 columns | 32, 51 (default) and 64 columns |
+| Load a screen font | — | [`SCREEN`](../README.md#the-screen) loads raw CH8, PSF1 and PSF2 fonts for the selected width |
 | Virtual 80-column screen | 51 columns visible | 51 or 64 columns across two pages, or 32 across three |
 | Text editor | `ED` line editor | [`EDIT`](../README.md#edit) full-screen editor, optional `ED` |
 | Recall the last command | — | Cursor up or EDIT on an empty line |
@@ -50,6 +51,7 @@ on Locomotive.
 | Interface | Locomotive CP/M Plus 1.0 | OpenCP/M +3 |
 |---|---|---|
 | Console width reported in the system control block at 51 columns | 49 | 50 |
+| [PSF2AMS and SETFONT](compatibility.md#screen-fonts) via `SCR_RUN_ROUTINE` | The 32- and 51-column fonts occupy `3000h–3FFFh` | Recognised callbacks access the two fonts in bank 6. The 64-column font stays separate |
 | `KM_KT_PUT` | Sends tokens to the console | Queues tokens for `KM_KT_GET` |
 | Buffer bank for `DD_FORMAT`, `DD_L_READ` and `DD_L_WRITE` | Accepts bank 0 | Requires bank 1 (program memory) |
 | Random write with zero fill (BDOS F40) | Leaves preceding records in a newly allocated block uncleared | Zeroes those records |

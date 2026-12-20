@@ -1142,9 +1142,8 @@ xbios_handler:
     call write_1ffd                ; screen mode: bank 5 at 4000h
     pop bc
 
-    ld (xbios_tmp_hl), hl          ; save caller HL (XBIOS argument)
+    call font_target_b5            ; paged by write_1ffd above, preserves HL
     ld (.srr_call + 1), bc         ; patch the call target
-    ld hl, (xbios_tmp_hl)          ; restore caller HL before it starts
 .srr_call:
     call 0                         ; patched to the routine address
     ld (xbios_ret_ix), ix          ; capture the routine's IX/IY results
@@ -2622,6 +2621,7 @@ screen5_image:
     PHASE SCREEN5_BASE
 
     include "screen5.asm"
+    include "fontcopy.asm"
 
 screen5_end:
     assert screen5_end <= 0x8000, "bank-5 screen code exceeds bank 5!"

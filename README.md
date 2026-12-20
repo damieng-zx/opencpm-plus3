@@ -78,6 +78,19 @@ the whole set.
 - At **64 columns**, put the four pixels on either the left or the right.
   `SCREEN` detects the alignment once for the whole font.
 
+For an uncompressed PC Screen Font, use the `.PSF` extension. `SCREEN`
+reads PSF1 and PSF2 fonts up to eight pixels wide and either 8 or 16 rows
+high. It combines adjacent rows of a 16-row font and uses the stored glyph
+order, ignoring Unicode mappings. The same 96- and 256-character rules
+apply. For a 512-glyph Spectrum +3 pair, `SCREEN 32 BOLD.PSF` selects
+the first 256 glyphs and `SCREEN 51 BOLD.PSF` selects the second 256.
+
+John Elliott’s self-loading PSF2AMS fonts can also be run directly.
+For example, running `BOLD` from his [font collection](https://www.seasip.info/Unix/PSF/Amstrad/Setfont/)
+installs both sizes without changing the current width. His SETFONT 1.02
+can save both fonts with `SETFONT BACKUP.UDG /S` and restore them with
+`SETFONT BACKUP.UDG`. These utilities leave the 64-column font alone.
+
 The 80-column screen is a virtual one: the Spectrum shows part of it, and
 **EXTEND+Enter** flips to the other half. `<` and `>` on the status line show
 when text is hidden off either edge. `SET24X80 OFF` goes back to normal.
@@ -172,7 +185,7 @@ EDIT's 48 KiB text area), the utility prints `Not enough TPA` and exits.
 
 | Program | What it is for |
 |---|---|
-| `SCREEN` | Show the width or select 32, 51 or 64 columns with an optional CH8 font |
+| `SCREEN` | Show the width or select 32, 51 or 64 columns with an optional CH8 or PSF font |
 | `SET24X80` | the 80-column virtual screen on or off |
 | `SETKEYS` | redefine keys from a key-definition file |
 | `SETDEF` | where to look for programs, and screen paging |

@@ -30,6 +30,8 @@ for the current image sizes.
 | **Multiplan** | 1.05 | Banner, command bar, 80-column grid; the 24x80 variant flips to the right half | Needs the `MP80` data overlay; terminal escapes leave artifacts |
 | **VEDIT Plus** | 2.33 | CRT installer selects VT-52 and writes `VPLUS.COM`; opens `SMOKE.TXT` and shows the `LINE:`/`FILE:` status line | The installer is interactive; the manifest drives it |
 | **Microsoft COBOL-80** | 4.65 | `COBOL` compiles `=HELLO`, `L80` links it, `HELLO` prints `HELLO, WORLD` | Full chain on a 720K image: the set does not fit the 174 KB data area of a 180K disc. Use `mscobol.zip`, which carries `CRTDRV.REL` |
+| **PSF2AMS self-loading fonts** | PSF Tools 1.1.3 | Ran 8- and 16-row loaders, including a partial second font. Elliott’s `BOLD.COM` installed both sizes | [32 and 51 columns](#screen-fonts). Tested the generated CP/M programs |
+| **SETFONT** | 1.02 | Saved and restored the 4K font pair, loaded `BOLD.UDG` and ran a self-loading COM created with `/S /Z` | [Load and restore](#screen-fonts). The 64-column font stays intact |
 | **3CLCK** | 2.10 | Extractor writes `CLOCK.FID`/`CLOCK.F64`/`CLOCK.DOC`/`CLOCKCLR.COM`; CLOCKCLR reports the FID state | The clock FID is not loaded at boot; see below |
 | **BDS C** | 1.60 | `CC HELLO.C` compiles to `HELLO.CRL`, `CLINK HELLO` links it, and `HELLO` prints `HELLO, WORLD` | Full chain. `DEFF2.CRL` (the part-II library) must be on the disk or `CLINK` stops at `Missing function(s): PUTCHAR` |
 | **SuperCalc2** | 1.00 | Banner, grid, bright header, reversed cell and right-page columns G/H | The [VT-100 subset](ansi-subset.md) positions the grid. In 24x80 the help prompt fits, but a page flip changes the background brightness and loses the cell highlight |
@@ -97,7 +99,8 @@ for the current image sizes.
 
 ## Screenshots
 
-The screenshots show selected steps from the automated tests. For 24x80
+The screenshots show selected steps from the automated tests and
+[manual font checks](realworld-suite.md#amstrad-fonts). For 24x80
 programs the thumbnail shows the left page. Select **Right page** to see
 the other end of the same screen, just as you would with EXTEND+Enter.
 The pages overlap. CatChum keeps moving between captures.
@@ -146,6 +149,16 @@ to reproduce the screenshots.
 | <img src="images/compat/tapedisc.png" width="272" alt="TAPEDISC"><br>TAPEDISC | <img src="images/compat/p3cpm.png" width="272" alt="P3CPM (PLUS3DOS)"><br>P3CPM (PLUS3DOS) | <img src="images/compat/clck3.png" width="272" alt="3CLCK extractor"><br>3CLCK extractor |
 | <img src="images/compat/savr3.png" width="272" alt="3SAVR extractor"><br>3SAVR extractor | <img src="images/compat/crtplus.png" width="272" alt="CRT+ extractor"><br>CRT+ extractor | <img src="images/compat/fswp.png" width="272" alt="FSWP 0.1 disk summary and command help"><br>FSWP 0.1 |
 | <img src="images/compat/p3gif.png" width="272" alt="P3GIF displaying colour bars and a yellow circle"><br>P3GIF 1.5 (non-interlaced GIF) | <img src="images/compat/p3bmp.png" width="272" alt="P3BMP displaying a 128×96 test pattern at the lower left"><br>P3BMP 1.5 |  |
+
+### Screen fonts
+
+The first two screens show the same text before and after running
+`BOLD.COM`. SETFONT can also save the original pair and restore it
+without rebooting. [Reproduce these checks](realworld-suite.md#amstrad-fonts).
+
+| PSF2AMS · 32 columns | PSF2AMS · 51 columns | SETFONT 1.02 · 51 columns |
+|---|---|---|
+| <img src="images/compat/psf2ams32.png" width="272" alt="32-column text before and after BOLD"> | <img src="images/compat/psf2ams51.png" width="272" alt="51-column text before and after BOLD"> | <img src="images/compat/setfont.png" width="272" alt="SETFONT saves the original font pair, loads Bold and restores the original"> |
 
 ## DRI ED, SET and SETKEYS
 
@@ -434,8 +447,8 @@ the editor for 64 columns.
 - [x] +3 FSWP file sweep - identifies the disc through `DRVTBL` and the DPH
   (`fswp`)
 - [ ] +3 NEWDRV2 - a Locomotive-ABI FID, not runnable on its own
-- [ ] +3 SETFONT - `setfont.arc` is crunched (ARC method 8), which no host
-  unpacker here reads
+- [x] +3 PSF2AMS self-loading fonts - [32- and 51-column examples](#screen-fonts)
+- [x] +3 SETFONT 1.02 - [font transfer checks](realworld-suite.md#amstrad-fonts)
 - [ ] ZPM3 / ZCCP - not tested: they replace the BDOS and CCP, so they would
   test themselves rather than this system
 - [x] DU54 disk utility - drive picker on both pages (`du54`, 24x80, 720K)

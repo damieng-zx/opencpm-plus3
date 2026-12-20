@@ -1,7 +1,7 @@
 ; SCREEN.COM — show or set the screen width
 ;   SCREEN          show the current mode
 ;   SCREEN n        set 24x32, 24x51 or 24x64 (BIOS function 32)
-;   SCREEN n file   install a 96- or 256-glyph CH8 font for that width
+;   SCREEN n file   install a raw CH8 or PSF font for that width
 ;
 ; 64 columns is our extension: the +3 manual's ESC 3 only defines 32, 51
 ; and 80.  At the prompt the mode can also be changed with BREAK (ESC) 3 0
@@ -154,7 +154,7 @@ load_font:
     ld de, font_buf
     ld c, F_DMA
     call BDOS
-    ld e, 17                   ; one record beyond the largest valid font
+    ld e, 65                   ; PSF header plus up to 512 * 16 rows
     ld c, F_MULTI
     call BDOS
     ld de, fcb
@@ -168,12 +168,35 @@ load_font:
     pop hl
     pop af
     or a
-    jp z, size_error           ; all 17 records read
-    cp 1
+    jr nz, .short
+    ld h, 65                   ; full buffer, possibly more Unicode data
+    jr .format
+.short:
+    cp 1                       ; EOF, H = records transferred
     jp nz, file_error
-    ld a, h                    ; records transferred before EOF
+.format:
+    ; Select by extension so arbitrary CH8 pixels can't mimic PSF magic.
+    ld a, (fcb + 9)
+    and 0x7F
+    cp 'P'
+    jr nz, .raw
+    ld a, (fcb + 10)
+    and 0x7F
+    cp 'S'
+    jr nz, .raw
+    ld a, (fcb + 11)
+    and 0x7F
+    cp 'F'
+    jr nz, .raw
+    ld a, h
+    call parse_psf
+    jr .install
+.raw:
+    ld a, h
+.install:
     ld bc, 256 * 8
-    ld hl, font_buf + 32 * 8   ; printable sample in a full font
+    ld hl, (move_src)
+    inc h                      ; printable sample in a full font
     cp 16
     jr z, .ready
     cp 6
@@ -182,7 +205,7 @@ load_font:
     ld hl, (move_dst)
     inc h                      ; first Spectrum glyph is 32 (offset 0100h)
     ld (move_dst), hl
-    ld hl, font_buf
+    ld hl, (move_src)
 .ready:
     ld (move_len), bc
     ld a, (bios_pb + 1)
@@ -196,9 +219,172 @@ load_font:
     ld c, F_BIOS
     jp BDOS
 
+; parse_psf — accept a bitmap wholly present in the staged records.
+;   In:       A = records read (up to 65)
+;   Out:      A = equivalent CH8 record count (6 or 16), move_src = rows
+;   Clobbers: F, BC, DE, HL
+parse_psf:
+    or a
+    jp z, psf_error
+    ld (psf_records), a
+    ld hl, (font_buf)
+    ld de, 0x0436              ; PSF1
+    or a
+    sbc hl, de
+    jr nz, .psf2
+    ld a, (font_buf + 3)
+    ld (psf_height), a
+    ld hl, font_buf + 4
+    ld (move_src), hl
+    ld a, (font_buf + 2)
+    cp 6                       ; valid PSF1 modes 0..5
+    jp nc, psf_error
+    and 1
+    inc a                      ; 256 or 512 glyphs
+    ld d, a
+    ld e, 0
+    jr .count
+.psf2:
+    ld hl, (font_buf)
+    ld de, 0xB572
+    or a
+    sbc hl, de
+    jp nz, psf_error
+    ld hl, (font_buf + 2)
+    ld de, 0x864A
+    or a
+    sbc hl, de
+    jp nz, psf_error
+    ld hl, font_buf + 4
+    call psf_byte              ; version
+    or a
+    jp nz, psf_error
+    call psf_byte              ; header must fit in the first CP/M record
+    cp 32
+    jp c, psf_error
+    cp 129
+    jp nc, psf_error
+    ld de, font_buf
+    add a, e
+    ld e, a
+    jr nc, .offset
+    inc d
+.offset:
+    ld (move_src), de
+    call psf_byte              ; optional trailing Unicode table is ignored
+    cp 2
+    jp nc, psf_error
+    call psf_word
+    ld (psf_count), de
+    call psf_byte              ; bytes per glyph
+    ld (psf_height), a
+    call psf_byte              ; height must match (one byte per row)
+    ld b, a
+    ld a, (psf_height)
+    cp b
+    jp nz, psf_error
+    call psf_byte              ; width 1..8
+    dec a
+    cp 8
+    jp nc, psf_error
+    ld de, (psf_count)
+.count:
+    ld bc, 96 * 8
+    ld a, d
+    or a
+    jr nz, .large
+    ld a, e
+    cp 96
+    jp nz, psf_error
+    jr .height
+.large:
+    ld a, e
+    or a
+    jp nz, psf_error
+    ld a, d
+    cp 3
+    jp nc, psf_error
+    rlca
+    rlca
+    rlca
+    ld b, a                    ; 08h or 10h pages of 8-row glyphs
+    ld c, 0
+.height:
+    ld a, (psf_height)
+    cp 8
+    jr z, .length
+    cp 16
+    jp nz, psf_error
+    sla b                      ; all supported sizes are whole pages
+.length:
+    ; Each bitmap is a multiple of 128 bytes plus one header record.
+    ld a, b
+    add a, a
+    ld hl, psf_records
+    cp (hl)
+    jp nc, psf_error
+    ld hl, (move_src)
+    ld a, d
+    cp 2
+    jr nz, .selected
+    ; Paired +3 fonts use the second 256 glyphs for 51 columns.
+    srl b
+    ld a, (bios_pb + 1)
+    cp 51
+    jr nz, .selected
+    add hl, bc
+.selected:
+    ld a, (psf_height)
+    cp 8
+    jr z, .rows
+    srl b                      ; 16 rows: OR adjacent lines into 8
+    ld de, short_rows
+    push bc
+.shrink:
+    ld a, (hl)
+    inc hl
+    or (hl)
+    inc hl
+    ld (de), a
+    inc de
+    dec bc
+    ld a, b
+    or c
+    jr nz, .shrink
+    pop bc
+    ld hl, short_rows
+.rows:
+    ld (move_src), hl
+    ld a, b
+    add a, a
+    ret
+
+; psf_byte / psf_word — range-check a little-endian PSF2 dword
+;   In:       HL = field
+;   Out:      HL advanced four bytes, A = byte or DE = word
+;   Clobbers: AF, DE
+psf_byte:
+    call psf_word
+    ld a, d
+    or a
+    jp nz, psf_error
+    ld a, e
+    ret
+psf_word:
+    ld e, (hl)
+    inc hl
+    ld d, (hl)
+    inc hl
+    ld a, (hl)
+    inc hl
+    or (hl)
+    inc hl
+    jp nz, psf_error
+    ret
+
 ; pack64 — duplicate the source nibble so either screen column can use it
 ;   In:       HL = first row of code 32, move_len = staged byte count
-;   Out:      font_buf in the renderer's two-nibble format
+;   Out:      staged rows in the renderer's two-nibble format
 ;   Clobbers: AF, BC, DE, HL
 pack64:
     ; Vote once per nonblank half-row across codes 32..127. This ignores
@@ -228,7 +414,7 @@ pack64:
     ld a, 0x0F
 .mask:
     ld d, a
-    ld hl, font_buf
+    ld hl, (move_src)
     ld bc, (move_len)
 .row:
     ld a, (hl)
@@ -283,6 +469,9 @@ print_decimal_a:
 ;   In:       none
 ;   Out:      warm boot
 ;   Clobbers: DE before entering report
+psf_error:
+    ld de, msg_psf
+    jr report
 file_error:
     ld de, msg_file
     jr report
@@ -308,7 +497,7 @@ parse_pb:   dw 0, fcb
 xmove_pb:   db 29, 0, 1, 0, 0, 0, 0, 0  ; C = TPA, B = system
 move_pb:    db 25, 0
 move_len:   dw 0                        ; BC
-            dw font_buf                 ; DE
+move_src:   dw font_buf                 ; DE
 move_dst:   dw 0                        ; HL
 str_mode:   db "Mode: $"
 str_cols:   db " columns", 0x0D, 0x0A, '$'
@@ -316,4 +505,9 @@ msg_usage:  db "Usage: SCREEN 32|51|64 [file]", 13, 10, '$'
 msg_file:   db "Cannot read font", 13, 10, '$'
 msg_size:   db "Font must be 768 or 2048 bytes", 13, 10, '$'
 fcb:        ds 36, 0
-font_buf:   equ $                       ; 17 records in the free TPA
+msg_psf:    db "Invalid or unsupported PSF", 13, 10, '$'
+psf_records: equ $
+psf_height:  equ $ + 1
+psf_count:   equ $ + 2
+font_buf:    equ $ + 4                 ; 65 records in the free TPA
+short_rows:  equ font_buf + 65 * 128   ; 2K for converted 16-row glyphs

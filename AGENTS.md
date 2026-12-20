@@ -313,6 +313,9 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   rebuilds the XDPB from the boot sector's 10-byte AMSDOS spec (so 10-sector
   42-track layouts work)
 - `src/fid/ramdisk.asm` — `RAMDISK.FID`, the 16K C: RAM disk driver
+- `src/bios/fontcopy.zpa` — bank-5 compatibility for PSF2AMS and SETFONT.
+  `SCR_RUN_ROUTINE` redirects their recognised font transfers to the two
+  bank-6 slots. The Locomotive destination at 3000h overlaps our BDOS.
 - `src/bios/font51.bin` — 256×8 byte font (incbin, not generated asm)
 - `src/bios/font32.bin` — 8-pixel font for 32-column mode (incbin)
 - `src/bios/font64.bin` — 4-pixel font for 64-column mode, generated from `src/bios/font64.ch8` (all 256 glyphs) by `tools/mkfont64.py`, which writes each row into both nibbles (`0xA0` -> `0xAA`) so the renderer merges a glyph into either half of a screen byte with one mask and no shift
@@ -355,7 +358,8 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   A final `^Z` is preserved on save. EDIT transfers up to 16 records per
   F20 or F21 through `2800-2FFF` and resets F44 after each transfer.
 - `src/tools/screen.asm` — `SCREEN.COM`, the screen-width utility (BIOS fn 32).
-  `SCREEN n file` stages a raw CH8 font in the TPA and uses XMOVE/MOVE to
+  `SCREEN n file` stages CH8 or PSF1/PSF2 data in the TPA. It selects one
+  half of a 512-glyph +3 pair, folds 16 rows to eight and uses XMOVE/MOVE to
   replace codes 32–127 or all 256 glyphs in the selected bank-6 font.
   For 64 columns it detects the source nibble and copies it into both halves
   of every row.
@@ -442,6 +446,8 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   `REGTEST`, `INPTEST`, `FIXTEST`, `RSXTEST`, `RSXBAD`, `RSXNEXT`, `CKBENCH`, `SCREENBM`) built onto
   `build/cpm3-test.dsk` only. The three builds of `rsxtest.asm` check
   relocation, F59/F60, failed installation, persistence and removal.
+  `XTETEST` T7 checks a PSF2AMS partial load across the font boundary
+  and SETFONT readback and restore through `SCR_RUN_ROUTINE`.
   `FIXTEST` X1 checks F22 duplicate detection
   beyond a deleted directory slot.. The smoke runner checks both directions of
   the `TERMTEST` 24x80 flip across all rows, including a lone glyph in
