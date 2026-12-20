@@ -59,12 +59,21 @@ screen, the screen has stopped changing for 50 frames and the disc motor is
 off.  The whole suite takes about five and a half minutes.  Each `PASS` line gives the
 package's time.
 
-After the boot the runner types `SCREEN 64` (or the package's `columns`),
-which sets the width and clears the sign-on, so every package starts on an
-empty 64-column screen.  `--screenshots DIR` writes `DIR/<id>.png` for each
-package that passes: the 256x192 screen with an 8-pixel border,
-pixel-doubled to 544x416, as the README images are.  The capture is taken
-after the start command, or after the last step marked `"screenshot": true`.
+After boot the runner types `SCREEN 64` or the width in `columns` to clear the
+sign-on. With `--screenshots DIR` each passing package produces `DIR/<id>.png`
+after the start command or the last step marked `"screenshot": true`. A step
+marked `"screenshot_right": true` also produces `DIR/<id>-right.png`.
+Both images show the 256x192 screen with an 8-pixel border, pixel-doubled
+to 544x416.
+
+To refresh the 24x80 pairs and FSWP command screen, run
+
+```bash
+python3 tools/zx84_realworld.py --package catchum513 du54 fswp wordstar40 --screenshots docs/images/compat
+python3 tools/zx84_realworld.py --package supercalc1 supercalc2_80 hitchhiker planetfall starcross --screenshots docs/images/compat
+python3 tools/zx84_realworld.py --package multiplan_80 wordstar30_80 turbo3_80 cardfile friday tmaker --screenshots docs/images/compat
+python3 tools/zx84_realworld.py --package wordstar33 perfectwriter datastar superwriter peachtext --screenshots docs/images/compat
+```
 
 The emulator checkout is found through `--zx84`, `ZX84_DIR`, a sibling
 `zx84/` checkout, or the local `F:\src\zx\zx84` path. Some ZIPs use a
@@ -82,7 +91,7 @@ separate, explicitly triggered workflow.
 | `zork1` | Zork I | Large `.DAT`, random reads, console | Pass |
 | `dbase2` | dBASE II 2.43 | FCB random I/O, overlays, dot prompt | Pass |
 | `supercalc2` | SuperCalc2 1.00 | Spreadsheet, overlays, VT-100 output | Pass |
-| `supercalc2_80` | SuperCalc2 1.00 (24x80) | 80-column banner, grid and status row, right-half flip | Pass |
+| `supercalc2_80` | SuperCalc2 1.00 (24x80) | Grid, SGR attributes, help prompt and columns G/H | Pass (highlight lost on page flip) |
 | `multiplan` | Microsoft Multiplan 1.05 | Spreadsheet, overlays, 80-column grid | Pass |
 | `multiplan_80` | Microsoft Multiplan 1.05 (24x80) | 80-column command bar/grid, right-half flip | Pass |
 | `vedit` | VEDIT Plus 2.33 (CRT) | Installer (VT-52), then open/edit a file | Pass |
@@ -113,7 +122,7 @@ separate, explicitly triggered workflow.
 | `zork2` | Zork II | Large `.DAT`, save-file write | Pass |
 | `zork3` | Zork III | Paged intro, large `.DAT`, save-file write | Pass |
 | `wordmaster` | MicroPro WordMaster 1.07A | Full-screen edit, BREAK/ESC, save, TYPE | Pass |
-| `supercalc1` | SuperCalc 1.05 | Spreadsheet start, cell entry, quit | Pass |
+| `supercalc1` | SuperCalc 1.05 (24x80) | Install DEC VT52, enter 123 in A1, check B1 and columns G/H, quit | Pass |
 | `pacman95` | Pac-Man 95 | Arcade maze redraw, keyboard at speed | Pass |
 | `star` | STAR (Star Trek) | Long wrapped console output, name prompt | Pass |
 | `hunt` | Hunt | Shop screen, maze redraw | Pass |
@@ -121,9 +130,9 @@ separate, explicitly triggered workflow.
 | `othello` | Othello | Paged prompt, FORTRAN-built board game | Pass |
 | `mscp` | MSCP 1.4 (chess) | Scripted game: moves accepted/rejected, `bd` board dump, `quit` | Pass |
 | `advent` | Colossal Cave Adventure (A02) | 3-digit seed, movement, on-disk message files | Pass |
-| `hitchhiker` | The Hitchhiker's Guide to the Galaxy | 113K `.DAT` streamed as the game runs; save, re-save and restore | Pass |
-| `planetfall` | Planetfall | Multi-screen intro, status line; save, re-save and restore | Pass |
-| `starcross` | Starcross | Game's own status line updates every turn; save, re-save and restore | Pass |
+| `hitchhiker` | The Hitchhiker's Guide to the Galaxy (24x80) | Stream 113K of game data, check the score, save twice and restore | Pass |
+| `planetfall` | Planetfall (24x80) | Multi-screen intro, score, two saves and restore | Pass |
+| `starcross` | Starcross (24x80) | Score updates every turn, two saves and restore | Pass |
 | `mbasic529` | Microsoft BASIC-85 5.29 | Direct-mode program, `SYSTEM`, a `.BAS` file | Pass |
 | `tinyc` | Tiny-C 1.0 | Interpreter, PPS shell, loading a `.TC` program | Pass |
 | `jrtpascal` | JRT Pascal 3.0 (EXEC runtime) | `EXEC VERIFY` checksums | Pass (compiler files in the archive are damaged) |
@@ -133,9 +142,9 @@ separate, explicitly triggered workflow.
 | `p3gif` | P3GIF 1.5 | P3GRAF displays non-interlaced `P3LINE.GIF` and draws the interlaced `P3TEST.GIF` in bands | Pass with interlace limitation |
 | `p3bmp` | P3BMP 1.5 | P3GRAF displays the 128×96 BMP at the lower left | Pass |
 | `crtplus` | CRT+ 1.00 | Self-extract, `ISCRTP` | Pass (FID not loaded) |
-| `fswp` | FSWP 0.1 | Disc identification through `DRVTBL` and the DPH | Pass |
-| `du54` | DU 5.04 | `PMEXT`, main screen, drive picker (720K image) | Pass |
-| `catchum513` | CatChum 5.13 | Data file opened through F152, BIOS calls through the page-aligned jump table, a game started in 24x80 | Pass |
+| `fswp` | FSWP 0.1 | Identify A: through `DRVTBL` and the DPH, display file counts and open command help | Pass |
+| `du54` | DU 5.04 (24x80) | `PMEXT`, main screen, both pages of the drive picker, exit (720K image) | Pass (no selection highlight) |
+| `catchum513` | CatChum 5.13 (24x80) | Open `CATCHUM.DAT` through F152, start a game through the page-aligned BIOS and check the maze and scoreboard | Pass (title remnants) |
 | `sargon21` | Sargon 2.1 | Board, a move and the reply | Pass |
 | `adventur80` | Adventure (Manygame `ADVENTUR.COM`) | On-target `USQ`, then play (720K image) | Pass |
 | `zchess` | ZCHESS (Manygame) | Board and a move | Known issue (bit-7 output) |
@@ -148,7 +157,7 @@ separate, explicitly triggered workflow.
 | `condorjr` | Condor Jr 2.09 | `DEFINE` chaining to `FORMAT.DBM` (720K image) | Pass |
 | `tmaker` | T/Maker 4.03 (24x80) | `TMODIFY` install, HELP menu (720K image) | Pass |
 | `microstat` | MicroStat 3.0 | Program chaining, a calculation (720K image) | Pass |
-| `moneymaestro` | Money Maestro 1.1 | Date prompt, main menu | Known issue (writes common memory) |
+| `moneymaestro` | Money Maestro 1.1 | Date prompt, main menu | Known issue (overwrites `bv_shim`, stops at `Error #`) |
 | `wordstar33` | WordStar 3.3 (Kaypro, 24x80) | Edit, ^KD save, `TYPE` | Pass (Kaypro display codes scramble the screen) |
 | `wordstar40` | WordStar 4.0 (24x80) | `WINSTALL` DEC VT52 install, edit, ^KD save, `TYPE` | Pass |
 | `perfectwriter` | Perfect Writer 1.03 (24x80) | `PWCONFIG` VT-52 install, open a file | Pass |
@@ -159,6 +168,19 @@ separate, explicitly triggered workflow.
 Notes on individual packages (failures are described in
 [compatibility.md](compatibility.md#-doesnt-work-yet)):
 
+- **CatChum 5.13** uses a fixed frame count after selecting difficulty
+  `1`. The runner holds EXTEND+Enter for 20 frames to span an input
+  poll without reaching the 25-frame repeat delay.
+  The right page shows the player scores and the remaining cats. The
+  Microbee `^Z` clear leaves title text on that page.
+- **DU 5.04** needs `references/binaries/PMAUTOAE.COM` to extract `PMEXT`.
+  DU enters 24x80 from 64 columns itself. The test opens the format drive
+  picker, checks the menu on both pages and cancels without writing a track.
+- **FSWP 0.1** reads the CP/M 3 DPB address at DPH+12. The screenshot shows
+  the file counts and the `?` command list on the 720K disk.
+- **WordStar 4.0** uses the page-aligned BIOS jump table at `F700h`.
+  `WINSTALL` selects DEC VT52. The two screenshots show `TEST.DOC` after
+  typing `HELLO WORLD`, before `^KD` saves it and `TYPE` checks the file.
 - **ccgames_mb** stages MBASIC through the package `files` list
   (`references/realworld/mbasic/Mbasic.com`), because a package has one
   download URL; run the `mbasic` package once first to fetch it.
@@ -178,14 +200,11 @@ Notes on individual packages (failures are described in
   editor for a 64-column terminal (`SCREEN 64`), and the `turbo3_80`
   variant runs the default install after `SET24X80` and checks the right
   half.  Kaypro terminal escapes still leave stray `1` characters.
-- **SuperCalc2 1.00** the `supercalc2_80` variant fits the banner and the
-  80-column grid and flips to the right half, and its VT-100 output is
-  consumed by the CSI subset (see [ansi-subset.md](ansi-subset.md)).  SGR is
-  honoured too: in the 51-column run the grid's column-header row draws 64
-  bright cells plus 6 reversed ones (the current-column marker).  The
-  program only ever asks for `ESC[0m`, `ESC[1m` and `ESC[7m`, which the
-  Spectrum attribute register can express exactly, and both packages assert
-  the attributes with a step's `expect_attrs`.
+- **SuperCalc2 1.00** uses the [CSI subset](ansi-subset.md) for VT-100
+  output. Both runs check 64 bright attribute cells and six reversed cells
+  on the initial grid. `supercalc2_80` also checks the full help prompt,
+  then flips to the right page to verify columns G and H. The page redraw
+  changes the background brightness and loses the cell highlight.
 - **Multiplan 1.05** needs the `MP80` data overlay plus `MP.OVR`,
   `MP.HLP`, `DEFAULT.FK` and `RFILE`; `MP.COM` reports
   "no data file present (MP80 or MP40)" without it.  The
@@ -290,7 +309,9 @@ Notes on individual packages (failures are described in
   reads the CP/M directory out of the image and copies the named files out).
   `HITCHHIK.COM` and `PLANET.COM` are 256-byte stubs that pick a
   `HITCnnn`/`PLANnnn` build for the TPA size, so the suite runs the 128K
-  variants directly and leaves the stubs on the disk.
+  variants directly and leaves the stubs on the disk. All three run under
+  `SET24X80`. After `inventory` the runner flips right and checks the score
+  (`0/1`, `0/4486` and `0/2` respectively), then flips back before continuing.
 
   Each of the three also runs a **save/restore cycle**, which is the only
   third-party path in the suite that creates a file, writes it sequentially,
@@ -311,11 +332,24 @@ Notes on individual packages (failures are described in
 - **WordMaster 1.07A** edits and saves.  Leaving its insert mode needs
   `ESC`, which on the +3 is the BREAK key (`Caps Shift + Space`) per the
   CP/M Plus manual; the package runs the full edit-save-`TYPE` cycle.
-- **SuperCalc 1.05** runs its grid and accepts cell entries, but saving a
-  `.CAL` aborts with `SuperCalc program diskette MUST remain on disk
-  drive` — its media check does not accept the image.  The archive's
-  `SC.COM` also needs an `SC.HLP` that is not shipped; `SCHAZ15.COM`
-  (the pre-installed Hazeltine build) works.
+
+### SuperCalc 1.05
+
+Use the archive’s `SCHAZ15.COM` and `SC.OVL` with `INSTALL.COM`,
+`INSTALL.DAT` and `INSTALL.OVL` on the scratch disk. The installer writes
+the terminal settings into that copy of `SCHAZ15.COM`. The separate
+`SC.COM` requires `SC.HLP`, which the archive lacks.
+
+1. Run `SET24X80`, then `INSTALL`. Answer `Y` and enter `A:SCHAZ15`.
+2. Press Return at the page pause. Select `D` (DEC), `1` (VT-52), `A`
+   (save), then `Y` to confirm.
+3. Run `SCHAZ15` and press Return. Enter `123` in A1 and check that the
+   prompt moves to B1. Flip right with EXTEND+Enter to see columns G and H,
+   flip back and quit with `/Q` and `Y`.
+
+Saving a `.CAL` file fails the program diskette check.
+
+### Compiler fixtures
 
 The assembler/compiler packages use fixtures from
 `tests/realworld/fixtures/` (`HELLO.MAC`, `CHELLO.FOR`, `CHELLO.BAS`,
@@ -368,7 +402,7 @@ the shared `base` list for that package only - the Infocom games add
 `build/DIR.COM` so a step can report the size of a save file.
 
 `columns` is the screen width `SCREEN` sets after the boot: 64 by default,
-or 32/51.  Programs that need 80 columns run in 24x80 mode: `setup` is
+or 32/51.  For programs that enter 24x80 through the runner, `setup` is
 `["SET24X80"]` and `columns` is 51, where one EXTEND+Enter flip reaches every
 column (`tests/test_realworld_manifest.py` enforces the pairing).
 `supercalc2` also stays at 51, because its attribute check counts the cells
@@ -397,6 +431,13 @@ program is still busy and is lost.  A tool's banner is not enough:
   show that the program has answered, so the step runs its whole budget.
 - `"fixed": true` runs the whole budget anyway, for a program that draws its
   screen and only then starts reading keys (`sargon21`'s title screen).
+
+On a `key` step, `hold_frames` sets how long zx84 holds the key down
+(default five frames). The `frames` budget starts after release.
+
+Use `"screenshot_right": true` on a flip step to require the rightmost
+24x80 page. The runner checks that the window reaches column 80 and that
+all the step’s `expect` strings are visible there, even without `--screenshots`.
 
 ### Reading the screen
 
