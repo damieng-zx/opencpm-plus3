@@ -378,8 +378,15 @@ status clock while those rows hold data. It clears the pixels before
 restoring the colours and clock, including on a disc error. In 24x80
 mode the screen stays available for the virtual display.
 
-For a standard 180 KiB +3 disc with no resident extensions, the first
-source insertion is followed by these disc changes.
+When all 512 bytes of a sector match, DISKCOPY saves the fill byte in
+the sector table. It reconstructs the full sector for both writing and
+verification. This works for any byte value, including `E5h` on freshly
+formatted discs. A mostly blank disc can take just one swap.
+
+Each pass ends on a whole track. On double-sided media each side of a
+cylinder counts as a separate track. The table shows a standard 180 KiB
++3 disc with no repeated-byte sectors or resident extensions. Disc
+changes count from the first source insertion.
 
 | Display | C: | Data per full pass | Tracks per pass | Disc changes |
 |---|---|---:|---|---:|

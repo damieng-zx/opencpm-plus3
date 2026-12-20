@@ -422,12 +422,14 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   `DD_READ_SECTOR`/`DD_WRITE` copy track by track (formatting each target
   track just before its data, so the target needs no pre-format and the
   interleave/skew are preserved) and `DD_CHECK_SECTOR` reads every written
-  track back. With one drive, 118 sectors fit below the XDPB and stack.
-  An empty C: adds 29 sectors at the cost of one staging sector. Outside
-  24x80, the bottom 16 bitmap rows hold eight more sectors with ink equal
-  to paper and the clock suspended. Clear the pixels before restoring
-  colours and clock, including on errors. Standard passes hold 17 tracks
-  with C: empty or 14 otherwise (16 or 13 in 24x80). RSXs can reduce this.
+  track back. On one drive each pass admits whole tracks. A sector of
+  512 identical bytes takes one fill byte in the sector table. Rebuild
+  it for both write and verify. The idle `FE00h` sector is scratch only
+  during raw I/O. An empty C: supplies 29 sectors. Outside 24x80 the
+  bottom 16 bitmap rows hold eight more with ink equal to paper and
+  the clock suspended. Clear pixels before restoring colours and clock
+  on success and error. Without fills or RSXs a standard pass holds
+  17 tracks with C: empty or 14 otherwise (16 or 13 in 24x80).
   The display labels the media separately from the physical units. Row 1
   shows the source layout, row 3 shows cylinder, side (DS only), sector,
   operation and overall progress, and row 5 prompts for disk changes.

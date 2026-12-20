@@ -155,18 +155,24 @@ afterwards. The occupied C: test uses bright colours in 32 columns. The
 error test runs in 64 columns with the status clock on. The missing
 driver test uses 64 physical columns in virtual 80-column mode.
 
-- `DISKCOPY A: A:` with C: empty takes 17, 17 and 6 tracks. Bank 7 must
-  contain exactly the expected overflow data with all other bytes intact.
-- A file in user 7 on C: gives 14, 14 and 12 tracks with bank 7 intact.
+- With no uniform sectors, `DISKCOPY A: A:` with C: empty takes 17, 17
+  and 6 tracks. Bank 7 must contain only the expected overflow data.
+  A file in user 7 on C: gives 14, 14 and 12 tracks with bank 7 intact.
+- Three fills per track give 25 and 15 tracks with C: empty. Near
+  misses differ at byte 0, 255, 256 or 511. A filled tail starting
+  after 15 full tracks fits in one pass, as does a disc exercising
+  every fill byte with a valid boot sector and deleted directory.
 - `DISKCOPY B: B:` copies a 720K double-sided image with a resident RSX.
   Nine passes of 17 logical tracks and one of 7 put successive swaps
-  on alternate heads. RSXNEXT checks that the extension still runs.
+  on alternate heads. The fill case takes all 160 tracks in one pass.
+  RSXNEXT checks that the extension still runs.
 - The harness compares all 4096 hidden bytes and all 512 attributes
   at swaps and checks that the bitmap is clear after writing. Ejecting
   the target with the clock enabled tests cleanup and clock restoration
   on error.
 - In virtual 80-column mode the bitmap stays clear. Empty C: gives 16,
-  16 and 8 tracks. A missing RAMDISK.FID gives 13, 13, 13 and 1.
+  16 and 8 tracks. A missing RAMDISK.FID gives 13, 13, 13 and 1
+  with raw data or 18, 18 and 4 with three fills per track.
 
 ```text
 python3 tools/zx84_smoke.py

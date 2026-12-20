@@ -55,20 +55,28 @@ SCR_RUN_ROUTINE equ 0x00E9
 
 SECTOR_SIZE    equ 512
 
-; The resident loop ends below BUF. Initialisation runs above it and is
-; overwritten only after login and pass planning. Keep the sector IDs in
-; the spent command tail and entry code. The driver only accepts 512-byte
-; sectors, so C, H and N can be supplied at format time.
-BUF            equ 0x0900
-sector         equ BUF             ; temporary RAM7 probe during startup
-LAYOUT         equ TAIL
-TPA_MAX        equ (0xF500 - BUF) / SECTOR_SIZE
+; The descriptor table grows up from LAYOUT in the spent startup code.
+; Each pair is the physical ID (relative to XDPB_FIRST, bit 7 = fill)
+; and the fill byte for the corresponding logical sector. The two orders
+; are independent. Only non-uniform sectors take a full payload slot.
+BUF            equ 0x0B00
+LAYOUT         equ 0x09A0
+sector         equ LAYOUT          ; temporary RAM7 probe during startup
+MAX_SECTORS    equ 32
 RAM_SECTORS    equ (RAM_END - RAM_START) / SECTOR_SIZE
+; After DD_LOGIN the floppy data cache is invalid. During exclusive raw
+; I/O DD_* uses bank 6 at 9C00/9E00. Borrow its idle common sector for
+; staging and expansion. No BDOS file I/O until F_RESET.
+RAW_SECTOR     equ 0xFE00
 BITMAP         equ 0x4800
 ATTRS          equ 0x5900
 SCREEN_BYTES   equ 0x1000
 SCREEN_SECTORS equ SCREEN_BYTES / SECTOR_SIZE
-MAX_IDS        equ TPA_MAX + SCREEN_SECTORS + RAM_SECTORS - 1
+    assert (BUF - LAYOUT) / 2 >= (0xF500 - BUF) / SECTOR_SIZE + SCREEN_SECTORS + RAM_SECTORS
+; At the lowest aligned TPA limit (C100) the wrapped bank 7 payload
+; must fit below the current track until its verification finishes.
+; A screen spill requires at least another SCREEN_SECTORS slots.
+MAX_EXTRA      equ (0xC100 - BUF) / SECTOR_SIZE - RAM_SECTORS - (MAX_SECTORS - 1)
 ; Final common page: 32 bytes for XDPB, 128 for CHRN or the screen
 ; callback (never simultaneous), at least 96 bytes for the user stack.
 WORK_OFFSET    equ 32
@@ -78,6 +86,7 @@ XDPB_PSH       equ 15
 XDPB_SIDES     equ 17
 XDPB_TRACKS    equ 18
 XDPB_SECTS     equ 19
+XDPB_FIRST     equ 20
 XDPB_SSIZE     equ 21
 
 ; ==========================================================================
@@ -85,39 +94,30 @@ XDPB_SSIZE     equ 21
 ; ==========================================================================
     jp start
     include "ram7.inc"
-    assert LAYOUT + MAX_IDS <= bank_move, "sector IDs overwrite live code"
 
 ; copy_start - no more calls into the startup area from here on.
-;   In: A = tracks per pass
+;   In: A = capacity in uncompressed sectors
 ;   Out: warm boot
 ;   Clobbers: everything ; lint: ignore
 copy_start:
-    ld (per_pass), a
-
-    ; ---- Copy ----
-    xor a
-    ld (cur_track), a
+    ld (capacity), a
+    ; The command tail and ram7_empty are dead after planning.
+    ld hl, error_text
+    ld de, TAIL
+    ld bc, error_end - TAIL
+    ldir
 .pass_loop:
     ld hl, RAM_START
     ld (ram_ptr), hl
-    ; chunk = min(per_pass, total - cur_track)
-    ld a, (per_pass)
-    ld b, a
-    ld a, (total_tracks)
-    ld c, a
-    ld a, (cur_track)
-    ld d, a
-    ld a, c
-    sub d
-    cp b
-    jr nc, .chunk_ok
-    ld b, a
-.chunk_ok:
-    ld a, b
-    ld (chunk), a
-
-    ; Read the chunk from the source.
+    ld hl, (initial_start)
+    ld (data_start), hl
+    ld a, (capacity)
+    ld (available), a
+    ld a, (ram_enabled)
+    ld (scratch_ready), a
     xor a
+    ld (chunk), a
+    ld (saved_slots), a
     ld (xfer_op), a
     call do_chunk
 
@@ -180,12 +180,12 @@ copy_start:
 ; ==========================================================================
 ; Copy engine
 ; ==========================================================================
-; do_chunk - transfer `chunk` logical tracks between the drives
+; do_chunk - read until the next track cannot fit, or write the batch
 ;   In:       cur_track, chunk, xfer_op (0 = read source, 1 = write target)
 ;   Out:      buffer filled/emptied, layout tables built/used
 ;   Clobbers: everything ; lint: ignore
 do_chunk:
-    ld hl, BUF
+    ld hl, (data_start)
     ld (buf_ptr), hl
     ld hl, LAYOUT
     ld (layout_ptr), hl
@@ -207,16 +207,30 @@ do_chunk:
     ld de, msg_read_fail
     ld (fail_msg), de
     call collect_ids
-    jr nc, .failed
+    jp nc, .failed
     ld a, DD_READ_SECTOR
     call transfer_sectors
     jr nc, .failed
-    jr .next_track
+    ld hl, chunk
+    inc (hl)
+    ld hl, t_track
+    inc (hl)
+    ld a, (total_tracks)
+    cp (hl)
+    ret z
+    ld a, (same_drive)
+    or a
+    ret z
+    call room_for_track
+    ret c
+    jr .track_loop
 
     ; --- Write: format the target track as the source has it, then data ---
 .write_track:
     ld hl, (buf_ptr)
     ld (track_buf), hl
+    ld hl, (layout_ptr)
+    ld (track_layout), hl
     ld de, st_format
     call show_action
     ld de, msg_format_fail
@@ -239,6 +253,8 @@ do_chunk:
     ld (fail_msg), de
     ld hl, (track_buf)
     ld (buf_ptr), hl
+    ld hl, (track_layout)
+    ld (layout_ptr), hl
     ld a, DD_CHECK_SECTOR
     call transfer_sectors
     jr nc, .failed
@@ -261,14 +277,88 @@ do_chunk:
     call pstr
     jp report_track
 
-; collect_ids - capture the physical sector order, including skew.
+; room_for_track - admit a whole track even if no byte repeats.
+;   In: available, layout_ptr, data_start
+;   Out: carry if the next track cannot be guaranteed to fit
+;   Clobbers: AF, BC, DE, HL
+room_for_track:
+    ld a, (sectors)
+    ld b, a
+    ld a, (available)
+    sub b
+    ret c
+    ; Reinvest saved slots in the descriptor table. Grow only once,
+    ; while the payload still occupies a contiguous range in the TPA.
+    ld c, a
+    ld a, (table_extra)
+    or a
+    jr z, .check
+    ld b, a
+    ld a, c
+    cp b
+    jr c, .check
+    ld a, (saved_slots)
+    cp b
+    jr c, .check
+    ld hl, (data_start)
+    ld de, BUF
+    or a
+    sbc hl, de
+    jr nz, .check
+    ld a, (screen_live)
+    or a
+    jr nz, .check
+    ld hl, (buf_ptr)
+    ld a, b
+    add a, a
+    add a, h
+    jr c, .check
+    ld d, a
+    ld e, l
+    ld a, (buf_limit)
+    cp d
+    jr c, .check
+    ld (buf_ptr), de
+    ld a, (available)
+    sub b
+    ld (available), a
+    ld a, b
+    add a, a
+    add a, BUF >> 8
+    ld (data_start + 1), a
+    ld a, h
+    sub BUF >> 8
+    ret z                          ; no raw data to slide
+    ld b, a
+    ld c, 0
+    dec hl
+    dec de
+    lddr
+    ret
+.check:
+    ld a, (sectors)
+    add a, a
+    ld e, a
+    ld d, 0
+    ld hl, (layout_ptr)
+    add hl, de
+    ex de, hl
+    ld hl, (data_start)
+    or a
+    sbc hl, de
+    ret
+
+; collect_ids - capture the physical order without advancing layout_ptr.
 ;   In: t_track, sectors, src_unit, layout_ptr
 ;   Out: carry set on success, otherwise A = error
 ;   Clobbers: everything ; lint: ignore
 collect_ids:
+    ld de, (layout_ptr)
     ld a, (sectors)
-    ld (t_ids), a
+    ld b, a
 .loop:
+    push bc
+    push de
     ld hl, DD_READ_ID
     ld (userf_dw), hl
     ld a, (src_unit)
@@ -277,34 +367,37 @@ collect_ids:
     ld d, a
     ld ix, (xdpb_ptr)
     call userf_call
-    jr nc, .fail
-    ; dd_results + 6 is the sector ID, +7 the size code.
-    ld de, 6
-    add hl, de
-    ld de, (layout_ptr)
+    pop de
+    ld bc, 6
+    jr nc, .error
+    add hl, bc
+    pop bc
     ld a, (hl)
+    ld ix, (xdpb_ptr)
+    sub (ix + XDPB_FIRST)
+    cp 32
+    jr nc, .bad
     ld (de), a
     inc de
-    ld (layout_ptr), de
+    inc de
     inc hl
     ld a, (hl)
     cp 2
-    ld a, 6                      ; bad format if an ID is not 512 bytes
-    jr nz, .fail
-    ld a, (t_ids)
-    dec a
-    ld (t_ids), a
-    jr nz, .loop
+    jr nz, .bad
+    djnz .loop
     scf
     ret
-.fail:
+.error:
+    pop bc
+    ret
+.bad:
+    ld a, 6                      ; bad format
     or a
     ret
 
 ; format_track - lay down the target track with the captured layout
 ;   In:       t_track, dst_unit, layout_ptr, XDPB (gaps, sector size)
-;   Out:      carry set OK, or carry clear + A = error;
-;             layout_ptr advanced past this track's table
+;   Out:      carry set OK, or carry clear + A = error
 ;   Clobbers: everything ; lint: ignore
 format_track:
     ; Expand the ID list into the common scratch area for DD_FORMAT.
@@ -312,6 +405,7 @@ format_track:
     ld l, WORK_OFFSET
     push hl
     ld de, (layout_ptr)
+    ld ix, (xdpb_ptr)
     ld a, (sectors)
     ld b, a
 .id:
@@ -323,12 +417,14 @@ format_track:
     inc hl
     ld a, (de)
     inc de
+    inc de
+    and 0x7F
+    add a, (ix + XDPB_FIRST)
     ld (hl), a
     inc hl
     ld (hl), 2
     inc hl
     djnz .id
-    ld (layout_ptr), de
     ld hl, DD_FORMAT
     ld (userf_dw), hl
     ld a, (t_track)
@@ -338,7 +434,6 @@ format_track:
     ld a, (dst_unit)
     ld c, a
     pop hl
-    ld ix, (xdpb_ptr)
     jp userf_call
 
 ; transfer_sectors - walk the same sector addresses for write and verify.
@@ -355,10 +450,33 @@ transfer_sectors:
     or a
     jr nz, .output
     call read_address
+    ld hl, (buf_ptr)
+    ld a, (buf_limit)
+    cp h
+    jr nz, .address
+    ld hl, RAW_SECTOR
     jr .address
 .output:
+    ld hl, (layout_ptr)
+    bit 7, (hl)
+    jr z, .raw
+    inc hl
+    ld a, (hl)
+    ld hl, RAW_SECTOR
+    ld bc, 2
+.fill:
+    ld (hl), a
+    inc hl
+    djnz .fill
+    dec c
+    jr nz, .fill
+    ld hl, RAW_SECTOR
+    jr .address
+.raw:
     call write_address
+    ld hl, (buf_ptr)
 .address:
+    push hl
     ; E = sector index << PSH
     ld a, (psh)
     or a
@@ -383,9 +501,11 @@ transfer_sectors:
     ld a, (t_track)
     ld d, a
     ld b, 1
-    ld hl, (buf_ptr)
+    pop hl
     ld ix, (xdpb_ptr)
+    push hl
     call userf_call
+    pop hl
     ret nc
     jr z, .ok
     ld a, (sector_op)
@@ -395,11 +515,53 @@ transfer_sectors:
     or a
     ret
 .ok:
-    ld hl, (buf_ptr)
-    ld a, (buf_limit)
-    cp h
+    ld a, (xfer_op)
+    or a
+    jr z, .inspect
+    ld a, h
+    cp RAW_SECTOR >> 8
+    jr z, .next
+    jr .advance
+.inspect:
+    ld a, (same_drive)
+    or a
+    jr z, .advance              ; two drives keep a single raw track
+    push hl
+    ld a, (hl)
+    inc hl
+    ld bc, 511
+    ; CPI leaves Z from CP and sets P/V while bytes remain.
+.compare:
+    cpi
+    jr nz, .different
+    jp pe, .compare
+    pop hl
+    ld hl, (layout_ptr)
+    set 7, (hl)
+    inc hl
+    ld (hl), a
+    ; Without bank 7 the last raw slot doubles as fill workspace.
+    ld hl, scratch_ready
+    bit 0, (hl)
+    jr nz, .saved
+    inc (hl)
+    ld hl, available
+    dec (hl)
+    jr .next
+.saved:
+    ld hl, saved_slots
+    inc (hl)
+    jr .next
+.different:
+    ld hl, available
+    dec (hl)
+    pop hl
+    ld a, h
+    cp RAW_SECTOR >> 8
     jr nz, .advance
-    ; Only bank-7 reads use the staging sector at the limit.
+    ld a, (ram_enabled)
+    or a
+    jr z, .next
     ex de, hl
     ld hl, (ram_ptr)
     ld bc, SECTOR_SIZE
@@ -415,6 +577,10 @@ transfer_sectors:
     inc h
     ld (buf_ptr), hl
 .next:
+    ld hl, (layout_ptr)
+    inc hl
+    inc hl
+    ld (layout_ptr), hl
     call advance_progress
     ld a, (s_idx)
     inc a
@@ -459,9 +625,9 @@ read_address:
     ld de, BITMAP
     jp screen_move
 
-; write_address - the start of BUF has already been written and checked
+; write_address - the start of the payload has already been written and checked
 ; before reaching screen_slot. Keep the new top 4K there, restore the
-; original 4K, then wrap to BUF for the tail. Verify repeats only the wrap.
+; original 4K, then wrap to data_start for the tail. Verify repeats only the wrap.
 ;   In: buf_ptr
 ;   Out: buf_ptr ready for write or comparison
 ;   Clobbers: everything ; lint: ignore
@@ -473,7 +639,7 @@ write_address:
     ld a, (screen_live)
     or a
     ret z
-    ld de, BUF
+    ld de, (data_start)
     ld bc, SCREEN_BYTES
     ldir
     jp release_screen
@@ -481,17 +647,37 @@ write_address:
     ld a, (buf_limit)
     cp h
     ret nz
-    ld hl, BUF
+    ld hl, (data_start)
     ld (buf_ptr), hl
+    ld a, (screen_slot)
+    or a
+    jr z, .tail
+    ld de, SCREEN_BYTES
+    add hl, de
+.tail:
+    ld a, (ram_enabled)
+    or a
+    jr nz, .ram
+    ; The last uncompressed sector can occupy the idle raw workspace.
+    ld a, (scratch_ready)
+    or a
+    ret nz
+    ex de, hl
+    ld hl, RAW_SECTOR
+    ld bc, SECTOR_SIZE
+    ldir
+    ret
+.ram:
+    push hl
     ld hl, (ram_ptr)
     ld de, RAM_START
     or a
     sbc hl, de
-    ret z
     ld (ram_ptr), de
     ld b, h
     ld c, l
-    ld hl, (ram_dest)
+    pop hl
+    ret z
     xor a
     jp bank_move
 
@@ -974,9 +1160,16 @@ screen_slot:   db 0
 screen_live:   db 0
 saved_status:  db 0
 sector_op:     db 0
-ram_dest:      dw BUF
+initial_start: dw BUF
+data_start:    dw BUF
+track_layout:  dw 0
+ram_enabled:   db 0
+scratch_ready: db 0
+saved_slots:   db 0
+table_extra:   db 0
+available:     db 0
 ram_ptr:       dw 0
-per_pass:      db 0
+capacity:      db 0
 chunk:         db 0
 cur_track:     db 0
 t_track:       db 0
@@ -990,7 +1183,6 @@ work_total:    dw 0
 fraction:      dw 0
 percent:       db 0
 xfer_op:       db 0
-t_ids:         db 0
 layout_ptr:    dw 0
 fail_msg:      dw 0
 buf_ptr:       dw 0
@@ -1033,15 +1225,7 @@ msg_done:      db "Copy complete. All ", '$'
 msg_short_done: db "All ", '$'
 msg_done_tracks: db " tracks verified.", '$'
 
-msg_read_fail:    db "Read error: track ", '$'
-msg_format_fail:  db "Format error: track ", '$'
-msg_write_fail:   db "Write error: track ", '$'
-msg_verify_fail:  db "Verify error: track ", '$'
-msg_side_line:    db " side ", '$'
-msg_write_protect: db " - the TARGET disc is write-protected.", 0x0D, 0x0A, '$'
-msg_verify_mismatch: db " - the data read back does not match.", 0x0D, 0x0A, '$'
-msg_check_target: db " - the TARGET disc may be damaged.", 0x0D, 0x0A, '$'
-    assert $ <= BUF, "DISKCOPY overlaps data buffer"
+    assert $ <= LAYOUT, "DISKCOPY overlaps data buffer"
 
 ; ==========================================================================
 ; Startup only. This part of the program becomes sector storage.
@@ -1170,7 +1354,7 @@ start:
     ld a, (ix + XDPB_SECTS)
     or a
     jp z, bad_geometry
-    cp 33
+    cp MAX_SECTORS + 1
     jp nc, bad_geometry
     ld (sectors), a
     ld b, a
@@ -1219,11 +1403,24 @@ start:
 .size:
     add hl, de
     djnz .size
+    ; Round up the space for descriptors beyond the initial table.
+    ; A very large geometry may still need several passes.
+    push hl
+    ld de, 255 - (BUF - LAYOUT) / 2
+    add hl, de
+    ld a, h
+    cp MAX_EXTRA + 1
+    jr c, .fits
+    ld a, MAX_EXTRA
+.fits:
+    ld (table_extra), a
+    pop hl
     push hl
     ld d, h
     ld e, l
     add hl, hl
     add hl, de
+    ld a, (total_tracks)
     ld e, a
     ld d, 0
     add hl, de
@@ -1444,50 +1641,40 @@ msg_usage:
     db "  One drive:  A: A: or B: B:", 13, 10
     db "Target formatted and verified.", 13, 10, '$'
 
-    assert $ >= sector + SECTOR_SIZE, "RAM7 probe overlaps pass planning"
+error_text:
+    disp TAIL
+msg_read_fail:    db "Read error: track ", '$'
+msg_format_fail:  db "Format error: track ", '$'
+msg_write_fail:   db "Write error: track ", '$'
+msg_verify_fail:  db "Verify error: track ", '$'
+msg_side_line:    db " side ", '$'
+msg_write_protect: db " - the TARGET disc is write-protected.", 0x0D, 0x0A, '$'
+msg_verify_mismatch: db " - the data read back does not match.", 0x0D, 0x0A, '$'
+msg_check_target: db " - the TARGET disc may be damaged.", 0x0D, 0x0A, '$'
+error_end:
+    ent
+    assert error_end <= bank_move, "error strings overlap bank_move"
 
-; div_hl_c - HL = HL / C
-;   In:       HL = dividend, C = divisor
-;   Out:      HL = quotient
-;   Clobbers: AF, B, HL
-div_hl_c:
-    xor a
-    ld b, 16
-.loop:
-    add hl, hl
-    rla
-    jr c, .subtract
-    cp c
-    jr c, .next
-.subtract:
-    sub c
-    inc l
-.next:
-    djnz .loop
-    ret
+    assert error_text >= sector + SECTOR_SIZE, "RAM7 probe overlaps error messages"
 
-; plan_pass - fit whole tracks below the first reserved page.
+; plan_pass - count whole payload slots, including the optional overflow.
 ;   In: validated geometry, buf_limit, screen_allowed
-;   Out: A = tracks per pass
+;   Out: A = maximum raw sectors in a pass
 ;   Clobbers: AF, BC, DE, HL, IX, IY ; lint: ignore
 plan_pass:
     ld a, (same_drive)
     or a
-    ld a, 1
     jp z, copy_start
     call ram7_empty
-    ld b, 0
+    ld b, 1                       ; idle raw sector if no bank 7
     jr nz, .bitmap
-    ; Reserve the last TPA sector as staging for bank 7.
-    ld hl, buf_limit
-    dec (hl)
-    dec (hl)
+    ld a, 1
+    ld (ram_enabled), a
     ld b, RAM_SECTORS
 .bitmap:
     ld a, (screen_allowed)
     or a
     jr z, .capacity
-    ; The top 4K must remain mapped when SCR_RUN_ROUTINE pages in bank 5.
     ld a, (buf_limit)
     sub SCREEN_BYTES >> 8
     cp 0xC0
@@ -1496,19 +1683,37 @@ plan_pass:
     ld a, b
     add a, SCREEN_SECTORS
     ld b, a
-    ld hl, BUF + SCREEN_BYTES
-    ld (ram_dest), hl
 .capacity:
     ld a, (buf_limit)
     sub BUF >> 8
     srl a
     add a, b
-    ld l, a
-    ld h, 0
-    ld a, (sectors)
     ld c, a
-    call div_hl_c
-    ld a, l
+    ; Put slots left over from rounding to whole tracks towards the
+    ; table. This also handles long filled tails after a dense prefix.
+    ld a, (sectors)
+    ld b, a
+    ld a, c
+.remainder:
+    sub b
+    jr nc, .remainder
+    add a, b
+    ld b, a
+    ld a, (table_extra)
+    ld d, a
+    ld a, b
+    cp d
+    ld a, c
+    jp c, copy_start
+    sub d
+    ld c, a
+    ld a, d
+    add a, a
+    add a, BUF >> 8
+    ld (initial_start + 1), a
+    xor a
+    ld (table_extra), a
+    ld a, c
     jp copy_start
 
 screen_allowed: db 1

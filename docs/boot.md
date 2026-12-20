@@ -447,13 +447,30 @@ DISKCOPY reads the console width with F49. In virtual 80-column mode it
 reads `lg_savecols` at `A8C5h` in bank 6 via XMOVE/MOVE so the percentage
 fits on the first physical page without changing the screen mode.
 
-DISKCOPY stores up to 154 sector numbers in physical order at
-`0080h–0119h`, reusing the command tail and entry code. The page below
-BDOS or the first RSX must be at or above `C000h`. It holds the XDPB,
-128 shared bytes for the expanded CHRN table or screen callback, and
-the stack. Normally `0900h–F4FFh` holds 118 sectors. With C: empty the
-last sector stages transfers to bank 7, leaving 117 sectors plus 29
-in bank 7. Each pass rounds down to whole logical tracks.
+DISKCOPY keeps the XDPB, 128 shared bytes for the expanded CHRN
+table or screen callback, and the stack in the page below BDOS or the
+first RSX. That page must be at or above `C000h`. After startup, error
+messages reuse the command tail and RAM disc probe code at `0080h`.
+
+Each pair in the table at `09A0h` records a physical ID relative to
+`XDPB_FIRST` and a fill byte. The ID list preserves rotational order.
+Bit 7 of each entry flags a uniform sector at the corresponding
+**logical** position, independently of the physical ID. Write and
+verify each walk the same descriptors, regenerating flagged sectors
+and advancing the payload pointer only for unflagged sectors.
+
+The initial 176 pairs leave `0B00h–F4FFh` for 117 raw sectors without
+RSXs. DISKCOPY grows the table into the payload area in 512-byte
+steps, using spare slots after rounding to whole tracks or space
+saved by fills. It moves the payload at most once per pass, before
+any spill to the screen or bank 7. Each additional track must fit
+even if every sector on it needs a full slot.
+
+During exclusive raw I/O the floppy data cache is invalid and the
+XBIOS uses `9C00h` and `9E00h` in bank 6. DISKCOPY uses the idle
+`FE00h–FFFFh` sector to stage bank 7 transfers and expand fills.
+Without bank 7 it can hold the final raw sector of a pass with no
+fills. No BDOS file access may intervene before the drive reset.
 
 Outside 24x80, if the upper 4 KiB of the data buffer lies in bank 3,
 DISKCOPY can store eight extra sectors in bank 5. On overflow it

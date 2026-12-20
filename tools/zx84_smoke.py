@@ -1709,7 +1709,8 @@ class Smoke:
 
     def diskcopy_swaps(self, drive: str, passes: tuple[int, ...],
                        ram_start: int, src: Path, dst: Path,
-                       fmt: str = "180k", *, screen_start: int | None = None) -> None:
+                       fmt: str = "180k", *, screen_start: int | None = None,
+                       pattern: str = "raw") -> None:
         """Check each prompt, bank 7 and every sector of a single-drive copy.
 
         Offsets are in sectors. Zero ram_start leaves C: intact and
@@ -1774,15 +1775,29 @@ class Smoke:
             rows = re.findall(r"^[0-9A-F]{4}\s+((?:[0-9A-F]{2} ){16})", dump, re.M)
             return bytes.fromhex("".join(rows))
 
-        self.log(f"DISKCOPY {drive}: {drive}:  tracks per pass {passes}")
+        self.log(f"DISKCOPY {drive}: {drive}:  {pattern} tracks per pass {passes}")
         source = mkdsk.DSKImage(fmt)
         target = mkdsk.DSKImage(fmt)
         directory_sectors = source.dir_blocks * source.block_size // 512
-        # Distinguish every record, including the second half of each sector.
-        # Leave the directory empty for the warm boot after the final pass.
+        # Keep directory entries deleted for warm boot. In the raw case
+        # even directory sectors differ at the very last byte.
+        if pattern not in ("raw", "mixed", "filled", "tail"):
+            raise ValueError(pattern)
         for t, track in enumerate(source.tracks):
             for i, data in enumerate(track):
-                if t != source.reserved or i >= directory_sectors:
+                directory = t == source.reserved and i < directory_sectors
+                if (pattern == "filled" or (pattern == "mixed" and i % 3 == 1)
+                        or (pattern == "tail" and t >= 15)):
+                    # Vary successive fills through all 256 values.
+                    value = 0xE5 if directory else (t * source.sectors + i) % 256
+                    data[:] = bytes([value]) * 512
+                elif directory:
+                    data[-1] = i
+                elif pattern == "mixed" and i in (2, 3, 5, 6):
+                    # Near misses at both edges and both sides of the page.
+                    data[:] = bytes([t]) * 512
+                    data[{2: 0, 3: 255, 5: 256, 6: 511}[i]] ^= 0x80
+                else:
                     data[:] = b"".join(bytes((t, i, r, n)) for r in range(4)
                                        for n in range(0, 256, 8))
                 target.tracks[t][i][:] = b"\xA5" * 512
@@ -1824,7 +1839,7 @@ class Smoke:
             insert(src, observe)
             check_swap(drive, other, end - 1, start * work_per_track + count * source.sectors)
             payload = b"".join(data for track in source.tracks[start:end]
-                               for data in track)
+                               for data in track if data.count(data[0]) != 512)
             if screen_start is not None and len(payload) > (screen_start + 8) * 512:
                 check_bitmap(payload[screen_start * 512:(screen_start + 8) * 512])
             else:
@@ -1977,7 +1992,17 @@ class Smoke:
             # C: must survive even when the only file belongs to another user.
             self.dsk = ROOT / "build" / "cpm3.dsk"
             self.boot()
-            self.diskcopy_swaps("A", (17, 17, 6), 125, src, dst, screen_start=109)
+            self.diskcopy_swaps("A", (17, 17, 6), 124, src, dst, screen_start=108)
+            self.boot()
+            # The fill run starts after both screen and bank 7 overflow.
+            self.diskcopy_swaps("A", (40,), 124, src, dst, screen_start=108,
+                                pattern="tail")
+            self.boot()
+            self.diskcopy_swaps("A", (25, 15), 124, src, dst, screen_start=108,
+                                pattern="mixed")
+            self.boot()
+            self.diskcopy_swaps("A", (40,), 124, src, dst, screen_start=108,
+                                pattern="filled")
             self.boot()
             self.command("SCREEN 32", 500)
             self.command("PIP C:KEEP.COM[G7]=A:DISKCOPY.COM[V]", 1200)
@@ -1988,7 +2013,7 @@ class Smoke:
             self.finish_prompt()
             if self.memory(4, self.scr_attr, 1) != b"\x4F":
                 raise SmokeError("DISKCOPY bright colour setup failed")
-            self.diskcopy_swaps("A", (14, 14, 12), 0, src, dst, screen_start=110)
+            self.diskcopy_swaps("A", (14, 14, 12), 0, src, dst, screen_start=109)
 
             # A resident RSX takes two pages, moving both spill boundaries
             # down one sector. Keep the test programs in A:.
@@ -1999,6 +2024,8 @@ class Smoke:
             # Odd-sized passes put alternate swaps on opposite heads.
             self.diskcopy_swaps("B", (17,) * 9 + (7,), 124, src, dst, "720k",
                                 screen_start=108)
+            self.diskcopy_swaps("B", (160,), 119, src, dst, "720k",
+                                screen_start=103, pattern="filled")
             self.command("RSXNEXT", 1200)
             self.expect("DISKCOPY RSX intact", "RSX removal PASS")
 
@@ -2033,7 +2060,7 @@ class Smoke:
 
             self.boot()
             self.command("SET24X80 ON", 900)
-            self.diskcopy_swaps("A", (16, 16, 8), 117, src, dst)
+            self.diskcopy_swaps("A", (16, 16, 8), 116, src, dst)
 
             image = mkdsk.DSKImage().load(self.dsk)
             image.delete_cpm_file("RAMDISK.FID")
@@ -2046,6 +2073,9 @@ class Smoke:
             if self.memory(3, self.scb_conwidth, 1) != bytes([79]):
                 raise SmokeError("DISKCOPY expected a virtual 80-column display")
             self.diskcopy_swaps("A", (13, 13, 13, 1), 0, src, dst)
+            self.boot()
+            self.command("SET24X80 ON", 900)
+            self.diskcopy_swaps("A", (18, 18, 4), 0, src, dst, pattern="mixed")
         finally:
             self.dsk = old_dsk
             for path in (src, dst, foreign):
