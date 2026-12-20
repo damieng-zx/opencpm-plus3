@@ -226,6 +226,8 @@ bdos_entry:
     jr c, .low
     cp 99
     jr c, .mid
+    cp 152
+    jp z, bf_f152              ; parse filename
     cp 124
     jp z, bf_f124              ; private CCP helper: submit-file input
     cp 125
@@ -292,6 +294,21 @@ dispatch_ext:                             ; function 99..123
     dw bdos_eok, bdos_eok, bdos_eok, bdos_eok, bdos_eok, bdos_eok, bdos_eok  ; 113-119
     dw bf_f120, bf_f121, bf_f122, bf_f123
 
+; bdos_ret_a — return the 8-bit result in A: L = A, H = 0.  CP/M 3 hands
+;   every result back as A = L and B = H (bdos_stub copies H to B), so a
+;   function whose result is only A must not leave H as garbage: BDS C's
+;   bdos() returns BA, and a stray H makes F11 report a key on every call.
+; @proc bdos_ret_a
+; @param %result:u8 a
+; @out   hl
+; @out   a
+; @clobbers af,bc,de,hl
+; @end
+bdos_ret_a:
+    ld l, a
+    ld h, 0
+    ; fall through
+
 ; @proc bdos_ret
 ; @out   hl
 ; @out   a
@@ -313,9 +330,7 @@ bdos_ret:
 ; @end
 bdos_efail:
     ld a, 0xFF
-    ld l, a
-    ld h, 0
-    jr bdos_ret
+    jr bdos_ret_a
 
 ; @proc bdos_eok
 ; @out   a
@@ -324,9 +339,7 @@ bdos_efail:
 ; @end
 bdos_eok:
     xor a
-    ld l, a
-    ld h, a
-    jr bdos_ret
+    jr bdos_ret_a
 
 
 ; ==========================================================================
@@ -655,7 +668,7 @@ bf_f01:
     ld c, a
     call con_out               ; Echo
     pop af
-    jp bdos_ret
+    jp bdos_ret_a
 
 ; @proc bf_f02
 ; @param %param:u16 de
@@ -669,7 +682,7 @@ bf_f02:
     pop bc
     ld c, e
     call bdos_con_out
-    jp bdos_ret
+    jp bdos_eok
 
 ; F3: Auxiliary Input (reader)
 ;   Out: A = character from aux device
@@ -685,9 +698,7 @@ bf_f03:
     pop de
     pop bc
     ld a, 0x1A
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_ret_a
 
 ; F4: Auxiliary Output (punch)
 ;   In: E = character to send to aux device
@@ -704,8 +715,7 @@ bf_f04:
     pop bc
     ld c, e
     call aux_out
-    xor a
-    jp bdos_ret
+    jp bdos_eok
 
 ; F5: List Output (printer)
 ;   In: E = character to send to printer
@@ -722,8 +732,7 @@ bf_f05:
     pop bc
     ld c, e
     call list_out
-    xor a
-    jp bdos_ret
+    jp bdos_eok
 
 ; @proc bf_f06
 ; @param %param:u16 de
@@ -744,7 +753,7 @@ bf_f06:
     jr z, .wait
     ld c, e
     call con_out               ; direct I/O bypasses BDOS pagination
-    jp bdos_ret
+    jp bdos_eok
 .input:
     xor a
     ld (bdos_page_row), a
@@ -752,10 +761,8 @@ bf_f06:
     or a
     jr z, .none
     call con_in
-    jp bdos_ret
 .none:
-    xor a
-    jp bdos_ret
+    jp bdos_ret_a
 ; E=FDh: wait for a character and return it without echoing (CP/M 3).
 ; "Press any key" prompts use this, so returning 0 here would look like a
 ; keypress and the program would carry straight on.
@@ -763,10 +770,10 @@ bf_f06:
     xor a
     ld (bdos_page_row), a
     call con_in
-    jp bdos_ret
+    jp bdos_ret_a
 .status:
     call con_status
-    jp bdos_ret
+    jp bdos_ret_a
 
 ; F7: Auxiliary input status (CP/M 3).  A = L = 0FFh when a character is
 ; ready on the AUX input device, 00h when not.  (CP/M 2.2 had Get IOBYTE
@@ -782,9 +789,7 @@ bf_f07:
     pop de
     pop bc
     call aux_in_status
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_ret_a
 
 ; F8: Auxiliary output status (CP/M 3).  A = L = 0FFh when the AUX output
 ; device can accept a character, 00h when not.  E is ignored.
@@ -799,9 +804,7 @@ bf_f08:
     pop de
     pop bc
     call aux_out_status
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_ret_a
 
 ; F9: Print up to out_delim. Finish any automatic 24x80 flip before return.
 ; @proc bf_f09
@@ -826,12 +829,8 @@ bf_f09:
     inc de
     jr .ploop
 .done:
-    push af
-    push hl
     call _lg_flush
-    pop hl
-    pop af
-    jp bdos_ret
+    jp bdos_eok
 
 ; ==========================================================================
 ; F10: Read console buffer, with the CP/M 3 line editor
@@ -1130,7 +1129,7 @@ bf_f10:
     or a
     call nz, copy_to_user
     call f10_crlf
-    jp bdos_ret
+    jp bdos_eok
 
 ; f10_putc — Echo one character, keeping BC, DE and HL
 ; @proc f10_putc
@@ -1292,7 +1291,7 @@ bf_f11:
     pop de
     pop bc
     call con_status
-    jp bdos_ret
+    jp bdos_ret_a
 
 ; @proc bf_f12
 ; @param %param:u16 de
@@ -1449,9 +1448,7 @@ bf_f25:
     pop de
     pop bc
     ld a, (cur_disk)
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_ret_a
 
 ; F26: Set DMA address
 ; @proc bf_f26
@@ -1465,8 +1462,7 @@ bf_f26:
     pop bc
     ld (bdos_dma), de
     ld (scb_dma), de
-    xor a                       ; defined result (SETDMA has no return value)
-    jp bdos_ret
+    jp bdos_eok                 ; defined result (SETDMA has no return value)
 
 ; F27: Get allocation vector
 ; @proc bf_f27
@@ -1525,7 +1521,7 @@ bf_f28:
     or d
     ld h, a
     ld (ro_vec), hl
-    jp bdos_ret
+    jp bdos_eok
 
 ; F29: Get read-only vector
 ; @proc bf_f29
@@ -1558,7 +1554,7 @@ bf_f30:
     pop bc
     ; Select drive from FCB (or cur_disk if FCB[0]=0). Don't touch cur_disk.
     call setup_select_fcb(de)
-    jp c, .f30_not_found       ; invalid drive → not found
+    jr c, .f30_not_found       ; invalid drive → not found
     call is_fcb_readonly
     jr nz, .f30_not_found      ; read-only → not found
 
@@ -1664,15 +1660,9 @@ bf_f30:
     ld a, b
     or a
     jr z, .f30_not_found
-    xor a
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_eok
 .f30_not_found:
-    ld a, 0xFF
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_efail
 
 ; F31: Get DPB address
 ; @proc bf_f31
@@ -1713,12 +1703,10 @@ bf_f32:
     jr z, .get
     and 0x0F
     ld (cur_user), a
-    jp bdos_ret
+    jp bdos_eok
 .get:
     ld a, (cur_user)
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_ret_a
 
 ; F37: Reset drive (DE = drive vector)
 ; @proc bf_f37
@@ -1742,7 +1730,7 @@ bf_f37:
     ; a drive whose login bits we just cleared (mirrors F13 logic).
     ld a, 0xFF
     ld (cached_drive), a
-    jp bdos_ret
+    jp bdos_eok
 
 .f37_clear:                    ; (HL) &= ~DE, a 16-bit drive vector
     ld a, e
@@ -2422,7 +2410,7 @@ bf_f19:
     call setup_select_fcb(de)
     jp c, .del_none            ; invalid drive → not found
     call is_fcb_readonly
-    jp nz, .del_none           ; read-only → not deleted
+    jr nz, .del_none           ; read-only → not deleted
     ld (ix + 12), '?'          ; delete every extent, whatever the FCB's EX
 
     ; Two passes: the first only checks that no matching file is R/O, so
@@ -2511,24 +2499,16 @@ bf_f19:
     ld e, b
     jr .del_scan
 .del_ok:
-    xor a
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_eok
 .del_none:
-    ld a, 0xFF
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_efail
 .del_ro_err:
     ; File R/O: with error mode FFh (or FEh, which also prints) ro_error
     ; returns A=0xFF (nothing deleted); otherwise it prints the classic
     ; message and warm boots, exactly like the other read-only paths.
     ld a, 0xFF
     call ro_error
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_ret_a
 
 
 ; F20: Read Sequential
@@ -3369,9 +3349,7 @@ bf_f23:
     ; otherwise print the classic message and warm boot).
     ld a, 0xFF
     call ro_error
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_ret_a
 
 
 ; ==========================================================================
@@ -3494,37 +3472,25 @@ bf_f33:
     or a
     jr nz, .rdrand_read_err
     call writeback_fcb()
-    xor a
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_eok
 
 .rdrand_read_err:
-    ld a, 0xFF
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_efail
 
 .rdrand_unwritten2:
     pop ix
 .rdrand_past_rc:
     ld a, 1
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_ret_a
 
 .rdrand_unwritten:
     ld a, 4
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_ret_a
 
 .rdrand_range:
     ld a, 6                    ; invalid drive / random record out of range
 .rdrand_err:
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_ret_a
 
 
 ; ==========================================================================
@@ -3886,9 +3852,7 @@ wr_random:
     jp bf_f21_core
 
 .wrrand_ret:
-    ld l, a
-    ld h, 0
-    jp bdos_ret                ; rebases SP, dropping the flags
+    jp bdos_ret_a              ; rebases SP, dropping the flags
 
 
 ; F35: Compute File Size
@@ -3983,18 +3947,12 @@ bf_f35:
     jr .fsz_skip
 
 .fsz_bad:
-    ld a, 0xFF
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_efail
 
 .fsz_done:
     call writeback_fcb()       ; bytes 0-32
     call writeback_fcb_rrr()   ; bytes 33-35: R0/R1/R2 are the result
-    xor a
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_eok
 
 
 ; F36: Set Random Record
@@ -4448,9 +4406,7 @@ bf_f59:
     ld (bdos_dma), hl
     ld (scb_dma), hl
     ld a, (ms_result)
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_ret_a
 
 
 ; F98: Clean Up Disc (called by the CCP when a program terminates)
@@ -4523,13 +4479,13 @@ bf_f124:
     ld a, 1
     ld (subin_active), a
     xor a
-    jp bdos_ret
+    jp bdos_ret_a
 .full:
     pop hl
     pop hl
     pop de
     ld a, 0xFF
-    jp bdos_ret
+    jp bdos_ret_a
 
 
 ; F125: the rest of a "cmd1!cmd2" line (private CCP helper, not a CP/M 3 call)
@@ -4565,11 +4521,11 @@ bf_f125:
     ld de, pend_buf
     call copy_from_user
     ld a, (pend_len)
-    jp bdos_ret
+    jp bdos_ret_a
 .fetch:
     ld a, (pend_len)
     or a
-    jp z, bdos_ret              ; nothing pending
+    jp z, bdos_ret_a              ; nothing pending
     ld c, a
     ld b, 0
     ld hl, pend_buf
@@ -4579,11 +4535,183 @@ bf_f125:
     xor a
     ld (pend_len), a
     ld a, c
-    jp bdos_ret
+    jp bdos_ret_a
 
 PEND_MAX equ 126
 pend_len:  db 0                 ; characters pending
 pend_buf:  ds PEND_MAX
+
+
+; F152: Parse Filename (CP/M 3)
+;   In:  DE = PFCB in the TPA: dw string address, dw FCB address.
+;        The string holds [d:]name[.typ][;password]; leading blanks and
+;        tabs are skipped, lower case is folded and '*' fills the rest of
+;        its field with '?'.
+;   Out: FCB bytes 0-31 set: drive (0 = default, 1-16 = A:-P:), name and
+;        type blank padded, 12-15 zero, password in 16-23 (blank padded)
+;        with its length in byte 26, the rest zero.  Bytes 32-35 are left.
+;        HL = 0 when only blanks follow the filespec before a NUL or CR,
+;        0FFFFh on an error (bad drive, a field too long, a control
+;        character), else the address of the first non-blank character
+;        after the filespec.  A = L.
+; @proc bf_f152
+; @param %pfcb:u16  de
+; @param %func:u8   c
+; @out   a
+; @out   hl
+; @clobbers af,bc,de,hl,ix
+; @end
+bf_f152:
+    ; lint-exempt: stack  ; errors in .field leave through bdos_ret
+    pop de
+    pop bc
+    ex de, hl                   ; HL = PFCB in the TPA
+    ld de, fcb_buf
+    ld bc, 4
+    call copy_from_user         ; fcb_buf = string and FCB addresses
+    ld hl, (fcb_buf)
+    push hl                     ; string address
+    ld de, (fcb_buf + 2)
+    call setup_fcb              ; IX = fcb_buf, a copy of the caller's FCB
+    ld hl, fcb_buf
+    ld b, 32
+    xor a
+    call .fill                  ; bytes 0-31 zero
+    ld hl, fcb_buf + 1
+    ld a, ' '
+    ld b, 11
+    call .fill                  ; blank name and type
+    ld hl, fcb_buf + 16
+    ld b, 8
+    call .fill                  ; blank password
+    pop de                      ; DE = string in the TPA
+    call .skip_blanks
+    call .is_delim
+    jr z, .name                 ; nothing before the delimiter: no drive
+    ld b, a                     ; a drive letter if ':' follows
+    inc de
+    call .getc
+    cp ':'
+    jr z, .drive
+    dec de
+    jr .name
+.drive:
+    ld a, b
+    sub 'A'
+    cp 16
+    jr nc, .error
+    inc a
+    ld (ix + 0), a
+    inc de
+.name:
+    ld hl, fcb_buf + 1
+    ld b, 8
+    call .field
+    cp '.'
+    jr nz, .no_type
+    inc de
+    ld hl, fcb_buf + 9
+    ld b, 3
+    call .field
+.no_type:
+    cp ';'
+    jr nz, .no_pass
+    inc de
+    ld hl, fcb_buf + 16
+    ld b, 8
+    call .field
+    ld a, 8
+    sub b
+    ld (ix + 26), a             ; password length
+.no_pass:
+    call .skip_blanks
+    ex de, hl                   ; HL = the delimiter's address
+    or a
+    jr z, .eol
+    cp 13
+    jr nz, .parsed
+.eol:
+    ld hl, 0
+.parsed:
+    push hl
+    call writeback_fcb
+    pop hl
+.done:
+    ld a, l
+    jp bdos_ret
+.error:
+    ld hl, 0xFFFF               ; the caller's FCB is left as it was
+    jr .done
+
+; .field — copy one field. In: HL = field in fcb_buf, B = its size,
+;   DE = string.  Out: A = the delimiter, DE at it, B = bytes left unused.
+.field:
+    call .getc
+    call .is_delim
+    ret z
+    inc de
+    cp '*'
+    jr z, .star
+    cp ' '
+    jr c, .error                ; control character
+    inc b
+    dec b
+    jr z, .error                ; field too long
+    ld (hl), a
+    inc hl
+    dec b
+    jr .field
+.star:
+    ld a, '?'
+    inc b
+    dec b
+    call nz, .fill              ; the rest of the field matches anything
+    jr .field
+
+; .skip_blanks — Out: A = the first character at DE that is not a blank
+;   or tab (upper case), DE at it.
+.skip_blanks:
+    call .getc
+    cp ' '
+    jr z, .sb_next
+    cp 9
+    ret nz
+.sb_next:
+    inc de
+    jr .skip_blanks
+
+; .getc — A = the character at DE in the TPA, folded to upper case.
+.getc:
+    push bc
+    call read_user_byte
+    pop bc
+    cp 'a'
+    ret c
+    cp 'z' + 1
+    ret nc
+    sub 0x20
+    ret
+
+; .is_delim — Z if A is a filespec delimiter.
+.is_delim:
+    push hl
+    push bc
+    ld hl, .delims
+    ld bc, .delims_end - .delims
+    cpir
+    pop bc
+    pop hl
+    ret
+.delims:
+    db " ", 9, 13, 0, ";=<>.:,[]/|"
+.delims_end:
+
+; .fill — store A at HL, B times (B > 0). Out: HL past the last, B = 0.
+.fill:
+    ld (hl), a
+    inc hl
+    djnz .fill
+    ret
 
 
 ; F49: Get/Set System Control Block
@@ -5146,9 +5274,7 @@ bf_f110:
 .dl_get:
     ld a, (out_delim)
 .dl_ret:
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_ret_a
 
 
 ; F107: Get Serial Number
@@ -5491,10 +5617,7 @@ bf_f99:
     djnz .f99_clear_map
 .f99_ok:
     call writeback_fcb
-    xor a
-    ld l, a
-    ld h, a
-    jp bdos_ret
+    jp bdos_eok
 
 .f99_err:
     jp bdos_efail
@@ -5628,9 +5751,7 @@ bf_f120:
     pop de
     pop bc
     ld a, (bdos_order)
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_ret_a
 
 
 ; F121: Set SETDEF order byte
@@ -5946,6 +6067,14 @@ bf_f17:
     pop bc
     ; DE = FCB pointer in TPA — copy to fcb_buf for system-side access
     call setup_fcb(de)         ; Copy 36 bytes from TPA to fcb_buf, IX = fcb_buf
+    ; CP/M zeroes S2 before the search unless EX is '?' (DRI's clr$modnum),
+    ; so a stale S2 in the caller's FCB still finds the file's first module.
+    ; Only the shadow copy is cleared: the caller's FCB is left untouched.
+    ld a, (ix + 12)
+    cp '?'
+    jr z, .any_module
+    ld (ix + 14), 0
+.any_module:
     ld de, fcb_buf
     ld (search_fcb), de        ; Point search at system copy
     ld hl, 0
@@ -5998,10 +6127,7 @@ search_next_entry:
 
 .not_found:
     ; Return 0xFF = not found
-    ld a, 0xFF
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_efail
 
 .found:
     ; Store position for Search Next
@@ -6023,9 +6149,7 @@ search_next_entry:
     dec de                     ; Back to the matched entry
     ld a, e
     and 0x03                   ; Index within 128-byte sector (0-3)
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_ret_a
 
 
 ; @proc match_fcb
@@ -6189,10 +6313,7 @@ bf_f15:
     jr .restart
 
 .none:
-    ld a, 0xFF
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_efail
 
 .found:
     ; The directory entry, after the user byte, becomes FCB bytes 1-31.
@@ -6215,10 +6336,7 @@ bf_f15:
 .own_user:
     ld (ix + 32), 0            ; CR = 0
     call writeback_fcb()
-    xor a
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_eok
 
 
 ; F16: Close File
@@ -6251,9 +6369,7 @@ bf_f16:
     call writeback_fcb()
     xor a
 .f16_ret:
-    ld l, a
-    ld h, 0
-    jp bdos_ret
+    jp bdos_ret_a
 
 .f16_err:
     ld a, 0xFF

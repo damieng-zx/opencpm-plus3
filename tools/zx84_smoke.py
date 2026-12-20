@@ -2420,7 +2420,8 @@ class Smoke:
             raise SmokeError("BDOSTEST did not reach F104")
         for marker in ("F07 AUX_IST  : PASS", "F08 AUX_OST  : PASS",
                        "F37 RESETDRV : PASS", "F98 CLEANUP  : PASS",
-                       "F107 SERIAL  : PASS", "F112 PRTBLK  : PASS"):
+                       "F107 SERIAL  : PASS", "F112 PRTBLK  : PASS",
+                       "F152 PARSE   : PASS", "F17 SEARCH1  : PASS"):
             if not any(marker in l for l in self.history):
                 raise SmokeError("BDOSTEST did not report " + marker)
         # F6 E=FDh must block until a key arrives.  A FAIL line means it

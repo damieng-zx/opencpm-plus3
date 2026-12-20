@@ -58,9 +58,10 @@ for the current image sizes.
 | **Sargon** | 2.1 | Options, board, `E2-E4`, Sargon's reply and the redrawn board | Its redraws are runs of line feeds, so the BDOS page pause stops them; RETURN continues |
 | **Nemesis** | 1.2 | `TERMDEF` installs its built-in VT-52 entry; `NEMESIS ARAGORN` shows the castle menu and the character sheet and enters the dungeon | 720K image (35 files, the manual left out). DELETE is Caps+0 |
 | **Creative Computing games** | — | `MBASIC AMAZING` draws a maze; `RUN "MENU"` chains to the menu, which runs Hamurabi for a year | BASIC sources run under MBASIC 5.21 |
-| **Adventure** (Manygame) | `ADVENTUR.COM` | The bundled USQ 1.5 unsqueezes `ADVENTUR.MQG`; seed, `in`, `take lamp`, `inventory` | Same Goetz port as `advent`. USQ is a BDS C program and waits for a key after each character it prints, see [below](#-doesnt-work-yet) |
+| **Adventure** (Manygame) | `ADVENTUR.COM` | The bundled USQ 1.5 unsqueezes `ADVENTUR.MQG`; seed, `in`, `take lamp`, `inventory` | Same Goetz port as `advent`. USQ is a BDS C program, whose `bdos()` reads the result from A and B (CP/M 3 returns `B = H`) |
 | **dBASE II** | 2.4 (1 April 1983) | `CREATE` with two fields, `APPEND BLANK`/`REPLACE`, `DISPLAY STRUCTURE`, `LIST`; a second session reopens the file and `LIST FOR AGE > 40` finds the record | `Dbase41.zip`, a different build from the 2.43 above |
 | **Friday!** | 1.0 | Drive and date set-up, main menu, a two-field file designed, two records added and paged back | dBASE II run-time application. 24x80, 720K image (192K of modules). EXTEND+Q ends form input |
+| **Condor Jr** (Condor Series 20/rDBMS) | 2.09 | `TERM LEAR`, then `DEFINE PHONE` chains to `FORMAT.DBM`, which asks to create a form and opens the form editor in Rep Mode | 720K image (the DBM set does not fit 180K). `DEFINE` finds `FORMAT.DBM` with F17 on an FCB inside its own code whose S2 byte is `CDh`; F17 clears S2 before matching, as CP/M does |
 | **T/Maker** | 4.03 | `TMODIFY` installs the “Victor” terminal (the VT52 set), `TMAKER` shows its banner and the HELP menu, `END`/`STOP` leave | 24x80, 720K image. The ANSI and Kaypro entries do not fit this console: ANSI needs `ESC[L/M/@/P`, and the Kaypro insert line ends in `ESC E`, which clears the screen here |
 | **MicroStat** | 3.0 | Main menu; `L`, `A`, `C` computes C(10,3) = 120 | 720K image. It chains programs named `A/MAIN.002` and so on, which the archive spells with `-`; MBASIC `NAME` restores them (the CCP's REN stops a name at the `/`) |
 | **WHATSIT?** | Model CP-1 | `WHATSNEW` creates a database; `WHATSIT` stores `BOB'S PHONE'S 555-1212` and answers `WHO'S BOB?` | CBASIC program run by `CRUN` 1.03 |
@@ -86,14 +87,12 @@ for the current image sizes.
 | **3CLCK clock display** | `CLOCKCLR` says `CLOCK.FID is not loaded`; the clock never appears on the status line. | The FID is not loaded, and is not a gap to close: `CLOCK.FID` and `SERIAL.FID` are built for Locomotive's private common-memory ABI (they `CALL` fixed addresses such as `FF04`/`FF05`/`FF08`/`FF09`, which land inside this system's own common stub) and carry a different header format, so loading them would mean reserving those addresses and reimplementing an undocumented interface. The status line shows `HH:MM` natively instead (see `docs/API.md`, *Status line*), from the `scb_date`/`scb_minute`/`scb_sec` the ISR maintains. |
 | **ZSID / SID / DDT breakpoints** | `G` with a stop address (and `T`/`U` tracing) stops at a random address inside the program instead of at the breakpoint, and a long ZSID command such as a large `F` fill is cut short the same way. Loading, short dumps and `G0` work. | Not fixable without breaking +3 compatibility; see [Debuggers and RST 7](#debuggers-and-rst-7). Automated as `zsid_break` (known issue). |
 | **PLAN80 (PASCAL/M)** | `PLAN80` prints `! Non-existent Proc/Seg called; At PC= D736h SP= CC94h` and returns to the prompt; no title screen. | Not a Turbo Pascal program: it is **Sorcim PASCAL/M** P-code. `PLAN80.COM` is the loader, `PLAN80.OV1` the compiled program (`&PLAN80 VERSION 2.4 (C) 1982`) and `PLAN80.OV2` the runtime library (`Sorcim PASCAL/M Library`, dated 04/22/80). The overlays are found and read correctly - a test probe read all 37,888 bytes of OV1 and 9,728 of OV2 and both matched the archive byte for byte, and removing either makes the loader say `File PLAN80.OVx not found` instead. Fragmentation, the 180K/720K layout and floppy vs RAM disk all make no difference, and the only BDOS calls it makes (F1, F2, F11, F15, F16, F20, F22, F26) are all implemented. The Proc/Seg error is the runtime failing to find a segment the program asks for, and the two files are two years apart: most likely a PASCAL/M library/program version mismatch in the archive itself. See [PLAN80 and PASCAL/M](#plan80-and-pascalm). |
-| **CatChum** 5.13 | Returns to `A>` without printing anything. | On CP/M 3 it builds the FCB for `CATCHUM.DAT` with F152 (Parse Filename), which this BDOS does not implement; the F17 search then runs on a blank FCB and fails. Automated as `catchum513` (known issue). |
-| **Condor Jr** (Condor Series 20 2.09) | `DEFINE` stops with `ERROR - Cannot Find Command: FORMAT  DBM`. | It searches (F17) with an FCB inside its own code, whose S2 byte holds `CDh`. CP/M clears S2 before an F17 match unless EX is `?`; this BDOS compares it, so the search misses. Typing `FORMAT` directly works. Automated as `condorjr` (known issue). |
+| **CatChum** 5.13 | Returns to `A>` without printing anything. | It parses `CATCHUM.DAT` with F152, opens it and reads its settings, then calls the BIOS with `LD HL,(0001h)`, `LD L,0Ch`, `JP (HL)`, the page-aligned jump table assumption described for WordStar 4.0 below, and lands in WBOOT. Automated as `catchum513` (known issue). |
 | **ZCHESS** (Manygame) | Unreadable: every character appears as one of the font's upper glyphs. | It sends all output with bit 7 set, and the console draws codes 80h-FFh from the 256-glyph font. With bit 7 masked the screen holds a working game (board, `E2-E4`, a reply). Automated as `zchess` (known issue). |
 | **Money Maestro** 1.1 | Only `W` appears after the date prompt, then a warm boot. | Its p-code interpreter writes `33h 36h` at `F6C6h`, above the TPA top in `0006h` and inside the common stub's BIOS trampoline, so the next console call jumps into page zero. Automated as `moneymaestro` (known issue). |
 | **P3GIF / P3BMP** 1.5 | The screen clears and nothing is drawn; a key gives the sign-off and `A>`. | Both are GENCOM files with the P3GRAF RSX attached. The CCP does the header move but does not install RSXs, so the private BDOS functions 51, 52 and 61 they call do nothing. Automated as `p3gif`/`p3bmp` (known issue). |
 | **NEWDRV2** | Not runnable on its own. | A FID: it calls Locomotive's `SVC_D_HOOK` at `FF05h` and the BIOS drive table at `FA42h`, the same private ABI as the 3CLCK FIDs. |
 | **JRT Pascal 3.0 compiler** | `JRTPAS3` crashes while loading `PASCAL0.INT`. | The archive is damaged: `PASCAL0/1/2/4.INT` and `PASCAL.LIB` fail the checksums `READTHIS` gives (the sum of signed 16-bit words), and `PASCAL0.INT` ends in text from another program. Its relocation table has no `FFFF` terminator, so the loader writes over the common stub. The runtime is good (see the works table). |
-| **BDS C console status** | USQ 1.5 (Manygame Adventure) waits for a key after each character it prints. | CP/M returns `A = L` and `B = H`; this BDOS returns A and HL but keeps the caller's BC. BDS C's `bdos()` builds its result from A and B, so F11's 0 reads as non-zero. The `adventur80` package presses keys while USQ runs. |
 
 ## Screenshots
 
@@ -122,7 +121,7 @@ writes them; see [realworld-suite.md](realworld-suite.md#running-it).
 | <img src="images/compat/dbase2.png" width="272" alt="dBASE II 2.43"><br>dBASE II 2.43 | <img src="images/compat/dbase24.png" width="272" alt="dBASE II 2.4"><br>dBASE II 2.4 | <img src="images/compat/friday.png" width="272" alt="Friday! 1.0"><br>Friday! 1.0 |
 | <img src="images/compat/cardfile.png" width="272" alt="CardFile 1.2"><br>CardFile 1.2 | <img src="images/compat/whatsit.png" width="272" alt="WHATSIT?"><br>WHATSIT? | <img src="images/compat/superwriter.png" width="272" alt="SuperWriter 1.02 (24x80)"><br>SuperWriter 1.02 (24x80) |
 | <img src="images/compat/datastar.png" width="272" alt="DataStar 1.101 (24x80)"><br>DataStar 1.101 (24x80) | <img src="images/compat/perfectwriter.png" width="272" alt="Perfect Writer 1.03 (24x80)"><br>Perfect Writer 1.03 (24x80) | <img src="images/compat/peachtext.png" width="272" alt="PeachText 5000 2.11 (24x80)"><br>PeachText 5000 2.11 (24x80) |
-| <img src="images/compat/wordstar33.png" width="272" alt="WordStar 3.3 Kaypro (24x80)"><br>WordStar 3.3 Kaypro (24x80) | <img src="images/compat/wordstar40.png" width="272" alt="WordStar 4.0 VT52 (24x80)"><br>WordStar 4.0 VT52 (24x80) |  |
+| <img src="images/compat/wordstar33.png" width="272" alt="WordStar 3.3 Kaypro (24x80)"><br>WordStar 3.3 Kaypro (24x80) | <img src="images/compat/wordstar40.png" width="272" alt="WordStar 4.0 VT52 (24x80)"><br>WordStar 4.0 VT52 (24x80) | <img src="images/compat/condorjr.png" width="272" alt="Condor Jr 2.09"><br>Condor Jr 2.09 |
 
 ### Games
 
@@ -383,7 +382,7 @@ the editor for 64 columns.
   (`moneymaestro`, known issue)
 - [x] dBASE II 2.4 - automated as `dbase24` (create, append, reopen, `LIST FOR`)
 - [x] Friday! 1.0 - automated as `friday` (24x80, 720K)
-- [ ] Condor Jr 2.09 - F17 compares S2 (`condorjr`, known issue)
+- [x] Condor Jr 2.09 - automated as `condorjr` (720K)
 - [x] CardFile 1.2 - automated as `cardfile` (24x80)
 - [x] What’sit - automated as `whatsit`
 
@@ -403,7 +402,7 @@ the editor for 64 columns.
 - [x] MSCP chess - automated as `mscp`
 - [x] Creative Computing games - automated as `ccgames_mb` (under MBASIC 5.21)
 - [x] Nemesis 1.2 - automated as `nemesis12` (720K)
-- [ ] CatChum 5.13 - needs F152 Parse Filename (`catchum513`, known issue)
+- [ ] CatChum 5.13 - calls the BIOS through a page-aligned jump table offset (`catchum513`, known issue)
 - [x] Manygame collection - `ADVENTUR.COM` automated as `adventur80`; `ZCHESS`
   sends bit-7 text (`zchess`, known issue)
 - [x] Sargon 2.1 (chess) - automated as `sargon21`

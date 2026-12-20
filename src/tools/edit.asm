@@ -40,7 +40,7 @@ BUF_END     equ 0xF000
 BUF_RECORDS equ (BUF_END - BUF_START) / 128
 IO_RECORDS  equ 16             ; one 2K allocation block on 720K
 iobuf       equ BUF_START - IO_RECORDS * 128
-ISR_TICK    equ 0xF774          ; common-memory 50 Hz frame counter
+ISR_TICK    equ 0xF6FB          ; common-memory 50 Hz frame counter (asserted in common.zpa)
 
 TEXT_ROWS   equ 23
 STATUS_ROW  equ 23

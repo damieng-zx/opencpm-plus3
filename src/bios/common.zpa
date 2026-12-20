@@ -234,6 +234,9 @@ isr_tick:       dw 0               ; 16-bit frame counter (~50Hz)
 isr_frac:       db 0               ; Frames within current second (0-49)
 isr_installed:  db 0               ; 1 = ISR trampoline at 0038h is set up
 
+    ; EDIT.COM reads the frame counter directly (ISR_TICK in edit.asm).
+    assert isr_tick == 0xF6FB, "edit.asm ISR_TICK must match isr_tick"
+
     ds 0xF700 - $, 0               ; pad to the page-aligned BIOS jump table
 
 
@@ -304,8 +307,9 @@ bios_visible:
 ; @proc bdos_stub
 ; @param %func:u8   c          ; CP/M function number
 ; @param %param:u16 de         ; CP/M parameter
-; @out   a                     ; result low byte
+; @out   a                     ; result low byte (= L)
 ; @out   hl                    ; result word
+; @out   b                     ; result high byte (= H)
 ; @clobbers
 ; @end
 bdos_stub:
@@ -315,9 +319,12 @@ bdos_stub:
 
     di
     ; Save the caller's registers on the user stack.  CP/M 3 returns
-    ; BDOS results only in A, HL and the flags; BC, DE, IX and IY must
-    ; reach the caller unchanged.  The handlers pop BC/DE off the BDOS
-    ; stack as parameters, and the screen and RAM-disk paths use IX/IY
+    ; every result as HL with A = L and B = H ("for compatibility", the
+    ; Programmer's Guide says: BDS C's bdos() reads BA), so B is set from
+    ; H on the way out.  C (the function number), DE, IX and IY reach the
+    ; caller unchanged; DRI's BDOS does not promise that, but our own tools
+    ; and tests were written against it.  The handlers pop BC/DE off the
+    ; BDOS stack as parameters, and the screen and RAM-disk paths use IX/IY
     ; internally.  saved_sp points at the saved block; the four pops on
     ; the way out leave SP at the caller's return address.
     push bc
@@ -364,6 +371,7 @@ bdos_stub:
     pop ix
     pop de
     pop bc
+    ld b, h                        ; CP/M 3: B = H
     ei
     ret
 

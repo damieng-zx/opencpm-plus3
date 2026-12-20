@@ -144,7 +144,7 @@ addresses before computing the file offsets.
 
 | Region                  | Used   | Window               | Slack |
 |-------------------------|--------|----------------------|-------|
-| `CPM3.SYS` head         | 16,139 | 16,384 (`C000-FFFF`) | 245   |
+| `CPM3.SYS` head         | 16,284 | 16,384 (`C000-FFFF`) | 100   |
 | common stub             | 2,022  | 2,048 (`F600-FDFF`)  | 26    |
 | bank-5 screen code      | 3,393  | 7,488 (`62C0-7FFF`)  | 4,095 |
 | `CPM3C.SYS` (both)      | 5,415  | 7,168 (staging)      | 1,753 |
@@ -397,6 +397,7 @@ F700  bios_visible        ┐
                                              USERF, TE and disc state
       ccp_run_prog, bank_sel_cpm, tpa_in, tpa_out
       char_dev_table, dev_out, deliver_fdc_data
+      fdc_exec_rd / fdc_exec_wr  FDC execution phase (bank 3 is uncontended)
 FE00  data_sector_buf      512-byte runtime sector, outside CPM3C.SYS
 FFFF  ────────────────────  end of bank 3
 ```
@@ -428,6 +429,7 @@ transfer over its own zero record.
 
 | Address  | What                          | Why pinned                                                       |
 |----------|-------------------------------|------------------------------------------------------------------|
+| `0xF6FB` | `isr_tick`                    | edit.asm `ISR_TICK` (BREAK-prefix timeout); assert at common.zpa. |
 | `0xF700` | `bios_visible`                | BIOS jump table on a page boundary: programs build an entry address with `LD L,3*n` on the page of (0001h) (WordStar 4.0). Assert at common.zpa. |
 | `0xF97A` | `copy_record_to_tpa`          | RAMDISK.FID hardcodes it; assert at common.zpa.              |
 | `0xF980` | `copy_record_from_tpa`        | Same - assert at common.zpa.                                 |

@@ -103,11 +103,12 @@ class Headroom(unittest.TestCase):
         head = table["screen5_image"].addr - 0xC000
         # The head is a static, load-time image: it never grows at runtime,
         # so this guard exists to catch runaway growth, not to leave room for
-        # anything dynamic.  It was 256 before the CP/M 3 character-device
-        # table and its redirection dispatch landed; the dispatch itself went
-        # to common memory, and this floor keeps the remaining margin honest.
-        self.assertGreaterEqual(0x4000 - head, 224,
-                                "head slack dropped below 224 bytes")
+        # anything dynamic.  F152 Parse Filename (about 245 bytes) is the
+        # largest single resident; the floor allows for it and keeps a margin
+        # for small fixes, so the next large feature has to free space first
+        # (docs/boot.md, "Image headroom and the growth plan").
+        self.assertGreaterEqual(0x4000 - head, 64,
+                                "head slack dropped below 64 bytes")
 
     def test_fixed_common_addresses_did_not_move(self):
         # RAMDISK.FID hardcodes the copy routines and miniccp.zpa the FCB;

@@ -2,16 +2,18 @@
 """Boot the +3 image and run REGTEST.COM.
 
 REGTEST plants magic values in BC/DE/IX/IY, makes BDOS calls (F12, F2,
-F25, F13, F15) and prints one line per function showing which registers
-survived.  By default this driver fails if any register was clobbered;
-pass --report-only to just print the output (evidence gathering).
+F25, F13, F15) and prints one line per function showing whether B came
+back equal to H (CP/M 3's BA = HL) and DE/IX/IY survived.  It then calls a
+table of functions and checks A = L, B = H and, for 8-bit results, H = 0.
+By default this driver fails on any '-'; pass --report-only to just print
+the output (evidence gathering).
 
 Usage:
     python3 tools/zx84_regtest.py
     python3 tools/zx84_regtest.py --report-only
 
-Exit codes: 0 = all registers preserved, 1 = clobber detected or run
-failure, 2 = setup error.
+Exit codes: 0 = every check passed, 1 = a check failed or the run
+failed, 2 = setup error.
 """
 from __future__ import annotations
 
@@ -65,12 +67,16 @@ def main() -> int:
             if args.report_only:
                 return 0
             clobbered = [ln for ln in output.splitlines()
-                         if re.search(r"[BDXY]-", ln)]
+                         if re.search(r"[BDXYLH]-", ln)]
             if clobbered:
-                print("error: BDOS clobbered registers:\n  " +
-                      "\n  ".join(clobbered), file=sys.stderr)
+                print("error: BDOS result or preserved registers wrong:\n  "
+                      + "\n  ".join(clobbered), file=sys.stderr)
                 return 1
-            print("REGTEST: all registers preserved")
+            if not re.search(r"F152:B", output):
+                print("error: REGTEST did not reach its F152 check",
+                      file=sys.stderr)
+                return 1
+            print("REGTEST: every register check passed")
             return 0
         finally:
             mcp.close()

@@ -165,10 +165,15 @@ BDOS function 124 (private, used by the CCP only):
 ### Return Values
 
 - Most functions return a status in A (0=success, 0xFF=error).
-- HL usually matches A (L = A, H = 0) for 8-bit returns.
+- As CP/M 3 specifies, the result is HL with A = L and B = H.  An 8-bit
+  result comes back as L = A with H = 0 unless the function documents H
+  (an extended error code, or the record count of a multi-sector F20/F21).
+  BDS C's `bdos()` builds its result from B and A, so a stray H reads as a
+  non-zero result.
 - 16-bit returns use HL directly.
-- Other registers (BC, DE, IX, IY) are NOT preserved across BDOS calls unless
-  the function docs say so.
+- This BDOS keeps C, DE, IX and IY, but other CP/M 3 systems do not: do not
+  rely on any register but A, B and HL across a BDOS call unless the
+  function docs say so.
 
 ---
 
@@ -348,6 +353,12 @@ BDOS restores the requested unit even when its drive parameters are cached.
 - **Note**: Only the entry for the FCB's EX matches, so a normal search
   (EX = 0) reports a multi-extent file once.  EX = `'?'` returns every
   extent (STAT does this to add up a file's size).
+- **Note**: Unless EX is `'?'`, the search clears S2 (the module byte,
+  FCB+14) first, as CP/M 2.2 and 3 do, so it finds the file's first
+  module whatever S2 held.  The BDOS clears its own copy; the caller's FCB
+  is not changed.  The lookups of one open extent (Close, and the next
+  extent of a sequential or random file) still match the FCB's S2, so
+  files past 512K keep working.
 - **Note**: A `'?'` in the drive byte (FCB+0) asks for *every* directory
   entry on the current drive, whatever its name or user, and behaves like a
   full directory scan. This is how `DIR.COM` and `DIRSYS` build their file
@@ -593,6 +604,7 @@ BDOS restores the requested unit even when its drive parameters are cached.
 #### F112 — Print Block to Printer
 - **In**: DE=character control block (same layout as F111)
 - **Out**: A=0
+- **Note**: No printer is fitted, so the block is discarded.
 
 #### F125 — Pending Command Line (private CCP helper)
 - **In**: B>0: store B characters (at most 126) from DE in the TPA.
@@ -601,7 +613,23 @@ BDOS restores the requested unit even when its drive parameters are cached.
 - **Note**: Not a CP/M 3 call.  The CCP stores the rest of a `cmd1!cmd2`
   line here and fetches it at the next prompt, because a program that runs
   in between overwrites the TPA and ends with a warm boot.
-- **Note**: No printer is fitted, so the block is discarded.
+
+#### F152 — Parse Filename
+- **In**: DE=PFCB in the TPA: `dw string, dw fcb`.  The string holds
+  `[d:]name[.typ][;password]`.
+- **Out**: HL=0 when only blanks or tabs follow the filespec before a NUL
+  or CR; HL=0FFFFh on an error; otherwise HL=the address of the first
+  non-blank character after the filespec.  A=L, B=H.
+- **Note**: Leading blanks and tabs are skipped, lower case is folded to
+  upper case and `*` fills the rest of its field with `?`.  The filespec
+  ends at a blank, tab, CR, NUL or one of `; = < > . : , [ ] / |`.
+- **Note**: On success it writes FCB bytes 0-31: the drive (0 = default,
+  1-16 = A:-P:), the name and type blank padded, bytes 12-15 zero, the
+  password in 16-23 (blank padded) with its length in byte 26, and the
+  other bytes zero.  Bytes 32-35 are left as they were.
+- **Note**: Errors (FCB unchanged): a drive letter outside A-P, a name
+  over 8, a type over 3 or a password over 8 characters, or a control
+  character in a field.
 
 ---
 
