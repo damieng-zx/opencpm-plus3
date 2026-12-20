@@ -435,14 +435,56 @@ leaves the directory block and final record containing the initialisation
 signature untouched. The descriptor lives in the driver because a file
 using the last block can overwrite the signature on the medium.
 
-PIP requires this exact descriptor, all 120 data records free (F46) and
+PIP and DISKCOPY require this descriptor, 120 free records (F46) and
 all 32 directory entries deleted. Selecting C: for F46 retires the boot
-directory copy before PIP uses XMOVE/MOVE. With no resident extensions,
-a verified single-file copy has 457 records in the TPA (`1100h–F57Fh`)
-and can borrow 119 more, for 576 records or 72 KiB. Without readback or
+directory copy before either utility uses XMOVE/MOVE.
+
+With no resident extensions, a verified PIP copy of one file has
+457 records in the TPA (`1100h–F57Fh`) and can borrow 119 more, for
+576 records or 72 KiB. Without readback or
 bank moves the 512-byte sector buffer at `0F00h` can hold four extra
 records of a single file. PIP leaves the final 128 bytes below the first
 reserved page for the stack.
+
+DISKCOPY reads the console width with F49. In virtual 80-column mode it
+reads `lg_savecols` at `A8C5h` in bank 6 via XMOVE/MOVE so the percentage
+fits on the first physical page without changing the screen mode.
+
+DISKCOPY keeps the XDPB, 128 shared bytes for the expanded CHRN
+table or screen callback, and the stack in the page below BDOS or the
+first RSX. That page must be at or above `C000h`. After startup, error
+messages reuse the command tail and RAM disc probe code at `0080h`.
+
+Each pair in the table at `09A0h` records a physical ID relative to
+`XDPB_FIRST` and a fill byte. The ID list preserves rotational order.
+Bit 7 of each entry flags a uniform sector at the corresponding
+**logical** position, independently of the physical ID. Write and
+verify each walk the same descriptors, regenerating flagged sectors
+and advancing the payload pointer only for unflagged sectors.
+
+The initial 176 pairs leave `0B00h–F4FFh` for 117 raw sectors without
+RSXs. DISKCOPY grows the table into the payload area in 512-byte
+steps, using spare slots after rounding to whole tracks or space
+saved by fills. It moves the payload at most once per pass, before
+any spill to the screen or bank 7. Each additional track must fit
+even if every sector on it needs a full slot.
+
+During exclusive raw I/O the floppy data cache is invalid and the
+XBIOS uses `9C00h` and `9E00h` in bank 6. DISKCOPY uses the idle
+`FE00h–FFFFh` sector to stage bank 7 transfers and expand fills.
+Without bank 7 it can hold the final raw sector of a pass with no
+fills. No BDOS file access may intervene before the drive reset.
+
+Outside 24x80, if the upper 4 KiB of the data buffer lies in bank 3,
+DISKCOPY can store eight extra sectors in bank 5. On overflow it
+suspends the status clock and calls `SCR_RUN_ROUTINE` to match ink to
+paper at `5900h–5AFFh` and copy those 4 KiB to `4800h–57FFh`. It
+refills the vacated space before spilling to bank 7. On output it moves
+the refill to the already verified start of the buffer and retrieves
+the original 4 KiB. It clears the bitmap before restoring attributes
+and clock, including on errors. The remaining bank 7 data follows
+the refill in the TPA. Write and verify wrap at the same sector,
+even within a track.
 
 The floppy data sector stays visible in both TPA and system mode.
 `deliver_fdc_data` pages the TPA in once for a 128-byte record or an aligned
