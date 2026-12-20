@@ -34,7 +34,20 @@ python3 tools/zx84_realworld.py --package zork1 --refresh
 
 # Treat known issues as failures
 python3 tools/zx84_realworld.py --strict-known
+
+# Save a screenshot of every package that passes
+python3 tools/zx84_realworld.py --screenshots docs/images/compat
+
+# Run packages from another manifest (same format)
+python3 tools/zx84_realworld.py --manifest my-packages.json --package example
 ```
+
+After the boot the runner types `SCREEN 64` (or the package's `columns`),
+which sets the width and clears the sign-on, so every package starts on an
+empty 64-column screen.  `--screenshots DIR` writes `DIR/<id>.png` for each
+package that passes: the 256x192 screen with an 8-pixel border,
+pixel-doubled to 544x416, as the README images are.  The capture is taken
+after the start command, or after the last step marked `"screenshot": true`.
 
 The emulator checkout is found through `--zx84`, `ZX84_DIR`, a sibling
 `zx84/` checkout, or the local `F:\src\zx\zx84` path. Some ZIPs use a
@@ -94,8 +107,48 @@ separate, explicitly triggered workflow.
 | `hitchhiker` | The Hitchhiker's Guide to the Galaxy | 113K `.DAT` streamed as the game runs; save, re-save and restore | Pass |
 | `planetfall` | Planetfall | Multi-screen intro, status line; save, re-save and restore | Pass |
 | `starcross` | Starcross | Game's own status line updates every turn; save, re-save and restore | Pass |
+| `mbasic529` | Microsoft BASIC-85 5.29 | Direct-mode program, `SYSTEM`, a `.BAS` file | Pass |
+| `tinyc` | Tiny-C 1.0 | Interpreter, PPS shell, loading a `.TC` program | Pass |
+| `jrtpascal` | JRT Pascal 3.0 (EXEC runtime) | `EXEC VERIFY` checksums | Pass (compiler files in the archive are damaged) |
+| `ftlmodula2` | FTL Modula-2 1.30 | `USQ` libraries, `M2` → `ML` → run (720K image) | Pass |
+| `savr3` | 3SAVR screensavers | Self-extract, `SETSAVER` | Pass (FID not loaded) |
+| `p3cpm` | P3CPM utilities | `M3`, then `PLUS3DOS` to the +3 menu | Pass |
+| `p3gif` | P3GIF 1.5 | GIF view through the attached P3GRAF RSX | Known issue (RSXs are not installed) |
+| `p3bmp` | P3BMP 1.5 | BMP view through the attached P3GRAF RSX | Known issue (RSXs are not installed) |
+| `crtplus` | CRT+ 1.00 | Self-extract, `ISCRTP` | Pass (FID not loaded) |
+| `fswp` | FSWP 0.1 | Disc identification through `DRVTBL` and the DPH | Known issue (DPB at DPH+12) |
+| `du54` | DU 5.04 | `PMEXT`, main screen, drive picker (720K image) | Pass |
+| `catchum513` | CatChum 5.13 | Data file opened through F152 | Known issue (F152 not implemented) |
+| `sargon21` | Sargon 2.1 | Board, a move and the reply | Pass |
+| `adventur80` | Adventure (Manygame `ADVENTUR.COM`) | On-target `USQ`, then play (720K image) | Pass (USQ waits for keys, see below) |
+| `zchess` | ZCHESS (Manygame) | Board and a move | Known issue (bit-7 output) |
+| `nemesis12` | Nemesis 1.2 | `TERMDEF` VT-52 install, castle, character, dungeon (720K image) | Pass |
+| `ccgames_mb` | Creative Computing games | MBASIC games, `RUN` chaining | Pass |
+| `whatsit` | WHATSIT? (CBASIC) | Create a database, store and query a fact | Pass |
+| `cardfile` | CardFile 1.2 (24x80) | Search and list a card | Pass |
+| `dbase24` | dBASE II 2.4 | Create, append, list, reopen | Pass |
+| `friday` | Friday! 1.0 (24x80) | File design, record entry (720K image) | Pass |
+| `condorjr` | Condor Jr 2.09 | `DEFINE` chaining to `FORMAT.DBM` (720K image) | Known issue (F17 compares S2) |
+| `tmaker` | T/Maker 4.03 (24x80) | `TMODIFY` install, HELP menu (720K image) | Pass |
+| `microstat` | MicroStat 3.0 | Program chaining, a calculation (720K image) | Pass |
+| `moneymaestro` | Money Maestro 1.1 | Date prompt, main menu | Known issue (writes common memory) |
+| `wordstar33` | WordStar 3.3 (Kaypro, 24x80) | Edit, ^KD save, `TYPE` | Pass (Kaypro display codes scramble the screen) |
+| `wordstar40` | WordStar 4.0 | Start | Known issue (assumes a page-aligned BIOS jump table) |
+| `perfectwriter` | Perfect Writer 1.03 (24x80) | `PWCONFIG` VT-52 install, open a file | Pass |
+| `datastar` | DataStar 1.101 (24x80) | ORDER form, date field | Pass |
+| `superwriter` | SuperWriter 1.02 (24x80) | `INSW` VT52 install, edit, save, `TYPE` | Pass |
+| `peachtext` | PeachText 5000 2.11 (24x80) | Menu, then the editor | Pass (editor codes partly understood) |
 
-Notes on individual packages:
+Notes on individual packages (failures are described in
+[compatibility.md](compatibility.md#-doesnt-work-yet)):
+
+- **ccgames_mb** stages MBASIC through the package `files` list
+  (`references/realworld/mbasic/Mbasic.com`), because a package has one
+  download URL; run the `mbasic` package once first to fetch it.
+- **adventur80** unsqueezes `ADVENTUR.MQG` with the bundled USQ 1.5, a BDS C
+  program that reads the BDOS result from A and B; this BDOS leaves B as the
+  caller had it, so USQ sees a pending key after each character and the
+  package types spaces while it runs.
 
 - **WordStar 3.0** starts and draws its no-file menu, and the automated
   check (banner and menu) passes.  It is an 80-column program, so on the
@@ -263,6 +316,7 @@ Edit `tests/realworld/manifest.json`:
 {
   "id": "example",
   "title": "Example CP/M program",
+  "columns": 64,
   "url": "http://example.invalid/EXAMPLE.ZIP",
   "archive": "zip",
   "members": ["EXAMPLE.COM", "EXAMPLE.OVR"],
@@ -272,7 +326,7 @@ Edit `tests/realworld/manifest.json`:
   "expect": ["READY"],
   "frames": 2500,
   "steps": [
-    { "key": "enter", "frames": 800, "expect": ["A>"] }
+    { "key": "enter", "frames": 800, "expect": ["A>"], "screenshot": true }
   ],
   "known_issue": "optional text; omit when the package is expected to pass",
   "notes": "what the package exercises"
@@ -296,10 +350,16 @@ Set `"format": "720k"` and a matching per-package `base` to build on the
 the shared `base` list for that package only - the Infocom games add
 `build/DIR.COM` so a step can report the size of a save file.
 
+`columns` is the screen width `SCREEN` sets after the boot: 64 by default,
+or 32/51.  Programs that need 80 columns run in 24x80 mode: `setup` is
+`["SET24X80"]` and `columns` is 51, where one EXTEND+Enter flip reaches every
+column (`tests/test_realworld_manifest.py` enforces the pairing).
+`supercalc2` also stays at 51, because its attribute check counts the cells
+of a 51-column screen.
+
 `setup` is optional: each entry is typed at the `A>` prompt before
 `command` (a string is a command, or an object with `command`, `frames` and
-`expect`).  The 24x80 variants use `["SET24X80"]` so the same package runs
-through the paged 80-column screen.
+`expect`).
 
 Steps run in order. A step with `text` types a command, `key` presses a key,
 and `wait: true` just runs the emulator for `frames` without typing — use it
@@ -346,8 +406,9 @@ only the last three characters fall outside the window, so `? for HELP`
 passes in 24x80 and fails on the left-only read.
 
 The package image is built from the manifest's `base` list: `CPM3.SYS`,
-`CPM3C.SYS`, `CCP.COM`, the three fonts, `SET24X80.COM` and
-`RAMDISK.FID`.  Keep that list in step with the boot files; a missing
+`CPM3C.SYS`, `CCP.COM`, the three fonts, `SET24X80.COM`, `RAMDISK.FID` and
+`SCREEN.COM`.  `SCREEN.COM` takes one block and one directory entry on every
+image, which the Infocom save checks count in their `Used/Max Dir Entries`.  Keep that list in step with the boot files; a missing
 `CPM3C.SYS` stops the loader.
 
 A package may override the base boot pair and ask for a different disc
@@ -381,7 +442,7 @@ need conversion first.
 | dBASE II | [DBASEII.ZIP](http://www.retroarchive.org/cpm/dbase/dbaseii.zip) | `DBASE.COM`, `DBASEOVR.COM`, `DBASEMSG.TXT` |
 | Zork I–III | [ZORK123_80.ZIP](http://www.retroarchive.org/cpm/games/zork123_80.zip) | Use one game at a time; Zork I is ~94 KB - Zork II/III automated as `zork2`/`zork3` |
 | VEDIT Plus | [D1](http://www.retroarchive.org/cpm/text/vedit_d1.zip), [D2](http://www.retroarchive.org/cpm/text/vedit_d2.zip) | Full-screen editor |
-| PeachText/PeachCalc | [PEACHTXT.ZIP](http://www.retroarchive.org/cpm/text/PEACHTXT.ZIP) | Word processor + spreadsheet |
+| PeachText/PeachCalc | [peachtxt.zip](http://www.retroarchive.org/cpm/text/peachtxt.zip) | Word processor + spreadsheet |
 | Kaypro 2X bundle | [KAYPRO2X.ZIP](http://www.retroarchive.org/cpm/os/KAYPRO2X.ZIP) | 279-entry tree of small utilities and apps |
 
 ### Languages and development tools
@@ -398,7 +459,7 @@ need conversion first.
 | Tiny C | [TINY_C.ZIP](http://www.retroarchive.org/cpm/lang/TINY_C.ZIP) |
 | JRT Pascal 3.0 | [JRTPAS30.ZIP](http://www.retroarchive.org/cpm/lang/JRTPAS30.ZIP) |
 | Pascal/Z 4.0 | [PASCALZ4.ZIP](http://www.retroarchive.org/cpm/lang/PASCALZ4.ZIP) - automated as `pascalz` |
-| FTL Modula-2 1.30 | [FTL-MODULA2-V130.ZIP](http://www.retroarchive.org/cpm/lang/FTL-MODULA2-V130.zip) |
+| FTL Modula-2 1.30 | [ftl-modula2-v130.zip](http://www.retroarchive.org/cpm/lang/ftl-modula2-v130.zip) |
 | APL/Z 1.1 | [APLZ11.ZIP](http://www.retroarchive.org/cpm/lang/aplz11.zip) - automated as `aplz` |
 | LISP/80 | [LISP80.ZIP](http://www.retroarchive.org/cpm/lang/lisp80.zip) - automated as `mulisp` (muLISP-80) |
 | M80 + L80 | [M80.COM](http://www.retroarchive.org/cpm/lang/m80.com), [L80.COM](http://www.retroarchive.org/cpm/lang/l80.com) |
@@ -417,7 +478,7 @@ need conversion first.
 | T/Maker 4.03 | [D1](http://www.retroarchive.org/cpm/text/T-MAKER403_D1.ZIP), [D2](http://www.retroarchive.org/cpm/text/T-MAKER403_D2.ZIP) |
 | Magic Wand | [Magicwnd.zip](http://www.retroarchive.org/cpm/text/Magicwnd.zip) - automated as `magicwand` |
 | DataStar | [Datastar.zip](http://www.retroarchive.org/cpm/text/Datastar.zip) |
-| WordStar 4.0 | [WS4.ARK](http://www.retroarchive.org/cpm/text/WS4.ARK) — ARC, needs unpacking |
+| WordStar 4.0 | [WS400.zip](http://www.retroarchive.org/cpm/text/WS400.zip) - automated as `wordstar40` (known issue) |
 
 ### Spreadsheets, business and databases
 

@@ -11,7 +11,8 @@
       "src/bios/font32.bin",
       "src/bios/font64.bin",
       "build/SET24X80.COM",
-      "build/RAMDISK.FID"
+      "build/RAMDISK.FID",
+      "build/SCREEN.COM"
     ]
   },
   "fixtures": "tests/realworld/fixtures",
@@ -50,6 +51,7 @@
       "frames": 2000,
       "steps": [
         {
+          "screenshot": true,
           "key": "enter",
           "frames": 1500,
           "expect": [
@@ -70,6 +72,7 @@
     {
       "id": "supercalc2",
       "title": "SuperCalc2 1.00",
+      "columns": 51,
       "url": "http://www.retroarchive.org/cpm/business/sc2.zip",
       "archive": "zip",
       "members": [
@@ -85,6 +88,7 @@
       "frames": 3000,
       "steps": [
         {
+          "screenshot": true,
           "key": "enter",
           "frames": 2500,
           "expect_attrs": {"4F": 64, "79": 6}
@@ -117,6 +121,7 @@
     {
       "id": "multiplan_80",
       "title": "Microsoft Multiplan 1.05 (24x80)",
+      "columns": 51,
       "url": "http://www.retroarchive.org/cpm/business/MP_105.ZIP",
       "archive": "zip",
       "members": [
@@ -143,6 +148,7 @@
     {
       "id": "supercalc2_80",
       "title": "SuperCalc2 1.00 (24x80)",
+      "columns": 51,
       "url": "http://www.retroarchive.org/cpm/business/sc2.zip",
       "archive": "zip",
       "members": [
@@ -161,6 +167,7 @@
           "expect": ["CORP."]
         },
         {
+          "screenshot": true,
           "key": "enter",
           "frames": 2500,
           "expect": ["Width:", "Memory:", "? for HELP"],
@@ -191,6 +198,7 @@
     {
       "id": "wordstar30_80",
       "title": "WordStar 3.0 (24x80)",
+      "columns": 51,
       "url": "http://www.retroarchive.org/cpm/text/WS30.ZIP",
       "archive": "zip",
       "members": [
@@ -250,6 +258,7 @@
       "frames": 3000,
       "steps": [
         {
+          "screenshot": true,
           "text": "Y",
           "frames": 2500,
           "expect": [
@@ -263,6 +272,7 @@
     {
       "id": "turbo3_80",
       "title": "Turbo Pascal 3.0 (24x80)",
+      "columns": 51,
       "url": "http://www.retroarchive.org/cpm/lang/tpas30.zip",
       "archive": "zip",
       "members": [
@@ -276,6 +286,7 @@
       "frames": 3500,
       "steps": [
         {
+          "screenshot": true,
           "text": "Y",
           "frames": 3000,
           "expect": ["Loading A:TURBO.MSG", "Text:"]
@@ -315,6 +326,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "HELLO",
           "frames": 800,
           "expect": [
@@ -351,6 +363,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "CHELLO",
           "frames": 1200,
           "expect": [
@@ -398,6 +411,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "CHELLO",
           "frames": 1500,
           "expect": [
@@ -449,6 +463,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "CHELLO",
           "frames": 1500,
           "expect": [
@@ -477,6 +492,7 @@
       "notes": "SLR Systems Z80ASM, a direct-to-.COM macro assembler.",
       "steps": [
         {
+          "screenshot": true,
           "text": "HELLO",
           "frames": 900,
           "expect": [
@@ -500,6 +516,7 @@
       "frames": 1500,
       "steps": [
         {
+          "screenshot": true,
           "text": "D100",
           "frames": 1200,
           "expect": [
@@ -570,6 +587,7 @@
       "frames": 2000,
       "steps": [
         {
+          "screenshot": true,
           "text": "take lantern",
           "frames": 1200,
           "expect": [
@@ -644,6 +662,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "take lantern",
           "frames": 1200,
           "expect": [
@@ -718,6 +737,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "1",
           "frames": 3500,
           "expect": [
@@ -750,6 +770,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "KIRK",
           "frames": 3000,
           "expect": [
@@ -774,6 +795,7 @@
       "frames": 2500,
       "steps": [
         {
+          "screenshot": true,
           "text": "123",
           "frames": 2500,
           "expect": [
@@ -812,6 +834,7 @@
           "frames": 1000
         },
         {
+          "screenshot": true,
           "text": "P",
           "frames": 3500,
           "expect": [
@@ -837,6 +860,7 @@
       "frames": 3000,
       "steps": [
         {
+          "screenshot": true,
           "key": "enter",
           "frames": 2500,
           "expect": [
@@ -911,6 +935,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "bd",
           "frames": 2000,
           "expect": [
@@ -964,6 +989,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "s",
           "frames": 2500,
           "expect": [
@@ -994,6 +1020,7 @@
       ],
       "steps": [
         {
+          "screenshot": true,
           "text": "inventory",
           "frames": 2500,
           "expect": [
@@ -1085,7 +1112,7 @@
           "expect": [
             "HITCHHIK SAV   11K",
             "Total 1K Blocks =    11",
-            "Used/Max Dir Entries For Drive A:   19/  64"
+            "Used/Max Dir Entries For Drive A:   20/  64"
           ]
         },
         {
@@ -1147,6 +1174,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "inventory",
           "frames": 2500,
           "expect": [
@@ -1227,7 +1255,7 @@
           "expect": [
             "PLANETFA SAV   15K",
             "Total 1K Blocks =    15",
-            "Used/Max Dir Entries For Drive A:   19/  64"
+            "Used/Max Dir Entries For Drive A:   20/  64"
           ]
         },
         {
@@ -1288,6 +1316,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "inventory",
           "frames": 2500,
           "expect": [
@@ -1367,7 +1396,7 @@
           "expect": [
             "STARCROS SAV   11K",
             "Total 1K Blocks =    11",
-            "Used/Max Dir Entries For Drive A:   17/  64"
+            "Used/Max Dir Entries For Drive A:   18/  64"
           ]
         },
         {
@@ -1421,6 +1450,7 @@
           "frames": 2500
         },
         {
+          "screenshot": true,
           "text": "HELLO WORLD",
           "frames": 1200,
           "expect": [
@@ -1476,6 +1506,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "123",
           "frames": 1000
         },
@@ -1526,6 +1557,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "LINK /N:A:HELLO A:HELLO /G",
           "frames": 3000,
           "expect": [
@@ -1558,6 +1590,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "(TIMES 6 7)",
           "frames": 800,
           "expect": [
@@ -1598,6 +1631,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "1 2 3 + 4 5 6",
           "frames": 800,
           "expect": [
@@ -1660,6 +1694,7 @@
           "frames": 1500
         },
         {
+          "screenshot": true,
           "text": "VPLUS SMOKE.TXT",
           "frames": 4000,
           "expect": ["LINE:", "SMOKE.TXT"]
@@ -1718,6 +1753,7 @@
           "expect": ["HELLO    COM"]
         },
         {
+          "screenshot": true,
           "text": "HELLO",
           "frames": 3000,
           "expect": ["HELLO, WORLD", "FROM A LITERAL"]
@@ -1747,6 +1783,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "CLOCKCLR",
           "frames": 1500,
           "expect": ["CLOCK.FID is not loaded"]
@@ -1777,6 +1814,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "SALVAGE",
           "frames": 2500,
           "expect": [
@@ -1813,6 +1851,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "TAPEDISC",
           "frames": 3000,
           "expect": [
@@ -1848,6 +1887,7 @@
           "expect": ["8080 AS 2.3", "0  Assembly errors"]
         },
         {
+          "screenshot": true,
           "text": "HELLO",
           "frames": 2500,
           "expect": ["Hi, sailor. New in town?"]
@@ -1873,6 +1913,7 @@
       "frames": 3000,
       "steps": [
         {
+          "screenshot": true,
           "key": "enter",
           "frames": 2500,
           "expect": [
@@ -1918,6 +1959,7 @@
           ]
         },
         {
+          "screenshot": true,
           "text": "DSKWRITE",
           "frames": 2000,
           "expect": [
@@ -1968,9 +2010,2770 @@
       "steps": [
         {"text": "DIR HELLO.CRL", "frames": 1200, "expect": ["HELLO    CRL"]},
         {"text": "CLINK HELLO", "frames": 3000, "expect": ["BD Software C Linker"]},
-        {"text": "HELLO", "frames": 2000, "expect": ["HELLO, WORLD"]}
+        {"screenshot": true, "text": "HELLO", "frames": 2000, "expect": ["HELLO, WORLD"]}
       ],
       "notes": "End to end: CC compiles HELLO.C, CLINK links the CRL against DEFF.CRL and DEFF2.CRL, and the result prints HELLO, WORLD.  The compiler does return to the CCP; the old 'exit hang' note was the CCP prompt waiting for input.  DEFF2.CRL (the part II library) was simply missing from the staged files, so CLINK stopped at 'Missing function(s): PUTCHAR'."
+    },
+    {
+      "id": "mbasic529",
+      "title": "Microsoft BASIC-85 5.29",
+      "url": "http://www.retroarchive.org/cpm/lang/mbasic.zip",
+      "archive": "zip",
+      "members": [
+        "MBASIC.COM"
+      ],
+      "fixtures": [
+        "HELLO.BAS"
+      ],
+      "command": "MBASIC",
+      "expect": [
+        "BASIC-85 Rev. 5.29",
+        "Bytes free",
+        "Ok"
+      ],
+      "frames": 2000,
+      "steps": [
+        {
+          "text": "10 FOR I=1 TO 5",
+          "frames": 300
+        },
+        {
+          "text": "20 PRINT I;I*I;SQR(I)",
+          "frames": 300
+        },
+        {
+          "text": "30 NEXT I",
+          "frames": 300
+        },
+        {
+          "text": "RUN",
+          "frames": 900,
+          "expect": [
+            "5  25  2.23607"
+          ],
+          "screenshot": true
+        },
+        {
+          "text": "SYSTEM",
+          "frames": 900,
+          "expect": [
+            "A>"
+          ]
+        },
+        {
+          "text": "MBASIC HELLO",
+          "frames": 2000,
+          "expect": [
+            "REAL OK"
+          ]
+        }
+      ],
+      "notes": "MBASIC 5.29 (the archive is imploded, extracted through 7z): banner, Ok prompt, a direct-entry program with FOR/NEXT and SQR, SYSTEM back to CP/M, then MBASIC HELLO loads and runs a .BAS file."
+    },
+    {
+      "id": "tinyc",
+      "title": "Tiny-C 1.0",
+      "url": "http://www.retroarchive.org/cpm/lang/TINY_C.ZIP",
+      "archive": "zip",
+      "members": [
+        "TC.COM",
+        "PPS.TC",
+        "FACT.TC"
+      ],
+      "command": "TC",
+      "expect": [
+        "TINY-C   VERSION 1.0",
+        ">>>"
+      ],
+      "frames": 1500,
+      "steps": [
+        {
+          "text": ".r A:PPS.TC",
+          "frames": 1200,
+          "expect": [
+            ">>>.r A:PPS.TC"
+          ]
+        },
+        {
+          "text": ".g",
+          "frames": 1200,
+          "expect": [
+            ">"
+          ]
+        },
+        {
+          "text": ".r A:FACT.TC",
+          "frames": 1000,
+          "expect": [
+            "193"
+          ]
+        },
+        {
+          "text": ".test 5",
+          "frames": 1500,
+          "expect": [
+            "factorial of  5 is  120"
+          ],
+          "screenshot": true
+        },
+        {
+          "text": ".x",
+          "frames": 800
+        },
+        {
+          "text": ".x",
+          "frames": 800,
+          "expect": [
+            "A>"
+          ]
+        }
+      ],
+      "notes": "Tiny-C 1.0 interpreter: the loader's .r reads the PPS program-preparation system (PPS.TC) and .g starts it; PPS's .r loads FACT.TC and '.test 5' runs the recursive factorial.  File names need an explicit drive (A:): without one, TC's CP/M installation (CTC.ASM 'drive') takes the default drive from F25 and then tests the Z flag the BDOS happens to leave, which this BDOS does not set, so the open reports IMPROPER DRIVE."
+    },
+    {
+      "id": "jrtpascal",
+      "title": "JRT Pascal 3.0 (EXEC runtime)",
+      "url": "http://www.retroarchive.org/cpm/lang/JRTPAS30.ZIP",
+      "archive": "zip",
+      "members": [
+        "EXEC.COM",
+        "PASCAL.LIB",
+        "VERIFY.INT",
+        "SIN.PAS",
+        "PASCAL0.INT"
+      ],
+      "command": "EXEC VERIFY",
+      "expect": [
+        "Exec  ver 3.0",
+        "enter filename or 'end'"
+      ],
+      "frames": 2000,
+      "steps": [
+        {
+          "text": "SIN.PAS",
+          "frames": 3000,
+          "expect": [
+            "sectors =    8        sum =   9287473"
+          ]
+        },
+        {
+          "text": "EXEC.COM",
+          "frames": 4000,
+          "expect": [
+            "sectors =  186",
+            "61403522"
+          ],
+          "screenshot": true
+        },
+        {
+          "text": "PASCAL0.INT",
+          "frames": 4000,
+          "expect": [
+            "sectors =  188"
+          ]
+        },
+        {
+          "text": "end",
+          "frames": 1200,
+          "expect": [
+            "A>"
+          ]
+        }
+      ],
+      "notes": "JRT Pascal 3.0: EXEC runs the distribution's VERIFY.INT, which prints the sector count and checksum READTHIS lists for each file; SIN.PAS and EXEC.COM match.  The compiler cannot be tested from this archive: PASCAL0/1/2/4.INT and PASCAL.LIB fail READTHIS's checksums (PASCAL0.INT's tail is text from a North Star disk-copy program), and JRTPAS3 relocates the corrupt PASCAL0.INT with a relocation table that has no FFFF end, writing over the common stub at F6EE and crashing."
+    },
+    {
+      "id": "ftlmodula2",
+      "title": "FTL Modula-2 1.30",
+      "url": "http://www.retroarchive.org/cpm/lang/ftl-modula2-v130.zip",
+      "archive": "zip",
+      "format": "720k",
+      "base": {
+        "boot": "build/bootsect720.bin",
+        "system": "build/loader720.bin"
+      },
+      "members": [
+        "disk-1/M2.COM",
+        "disk-1/M2OVL.OVR",
+        "disk-1/ERRMSG.DAT",
+        "disk-1/ML.COM",
+        "disk-1/USQ.COM",
+        "disk-1/MODULA2.LQR",
+        "disk-2/SYMFILES.LQR",
+        "disk-1/HITHERE.MOD"
+      ],
+      "setup": [
+        {
+          "command": "USQ MODULA2.LQR",
+          "frames": 5000,
+          "expect": [
+            "MODULA2.LQR -> MODULA2.LBR"
+          ]
+        }
+      ],
+      "command": "USQ SYMFILES.LQR",
+      "expect": [],
+      "frames": 4000,
+      "steps": [
+        {
+          "wait": true,
+          "frames": 2000,
+          "expect": [
+            "SYMFILES.LQR -> SYMFILES.LBR",
+            "A>"
+          ]
+        },
+        {
+          "text": "M2 HITHERE.MOD",
+          "frames": 3000
+        },
+        {
+          "wait": true,
+          "frames": 1500,
+          "expect": [
+            "FTL Modula-2 V1.30",
+            "Compilation Complete"
+          ]
+        },
+        {
+          "text": "ML HITHERE",
+          "frames": 4000
+        },
+        {
+          "wait": true,
+          "frames": 2000,
+          "expect": [
+            "link complete"
+          ]
+        },
+        {
+          "text": "HITHERE",
+          "frames": 800,
+          "expect": [
+            "Hi There"
+          ],
+          "screenshot": true
+        }
+      ],
+      "notes": "FTL Modula-2 1.30 (Dave Moore): the package's own USQ.COM unsqueezes MODULA2.LQR (the linker's REL library) and SYMFILES.LQR (the compiler's SYM library) on the target, M2 compiles HITHERE.MOD (the extension must be given), ML links it against MODULA2.LBR and HITHERE prints Hi There.  Needs the 720K layout: the libraries take ~240K once unsqueezed.  The archive name on retroarchive.org is lower case (ftl-modula2-v130.zip); the upper-case URL 404s."
+    },
+    {
+      "id": "savr3",
+      "title": "3SAVR screensavers (John Elliott)",
+      "url": "https://www.seasip.info/Cpm/software/3savrsea.com",
+      "archive": "file",
+      "save_as": "3SAVRSEA.COM",
+      "command": "3SAVRSEA",
+      "expect": [
+        "PMsfx v2.10",
+        "Three screensaver programs.",
+        "Extract? (Y/N)"
+      ],
+      "frames": 2500,
+      "steps": [
+        {
+          "key": "shift+y",
+          "frames": 3000,
+          "expect": [
+            "SAVER   .FID Extracting OK",
+            "SETSAVER.COM Extracting OK"
+          ]
+        },
+        {
+          "text": "SETSAVER",
+          "frames": 1500,
+          "expect": [
+            "SAVER.FID is not loaded"
+          ],
+          "screenshot": true
+        }
+      ],
+      "notes": "Self-extractor and SETSAVER work. The screensavers are FIDs (SAVER.FID/.RBW/.STR) built for Locomotive's FID loader (they call its service entries at FF04h/FF0Ah); this BIOS loads only RAMDISK.FID, so SETSAVER reports SAVER.FID is not loaded."
+    },
+    {
+      "id": "p3cpm",
+      "title": "P3CPM utilities (John Elliott)",
+      "url": "https://www.seasip.info/Cpm/software/p3cpmsea.com",
+      "archive": "file",
+      "save_as": "P3CPMSEA.COM",
+      "command": "P3CPMSEA",
+      "expect": [
+        "PMsfx v2.10",
+        "Extract? (Y/N)"
+      ],
+      "frames": 2500,
+      "steps": [
+        {
+          "key": "shift+y",
+          "frames": 3000,
+          "expect": [
+            "PLUS3DOS.COM Extracting OK",
+            "M3      .COM Extracting OK"
+          ]
+        },
+        {
+          "text": "M3",
+          "frames": 1000,
+          "expect": [
+            "A>"
+          ]
+        },
+        {
+          "text": "PLUS3DOS",
+          "frames": 3000,
+          "screenshot": true,
+          "expect_attrs": {
+            "38": 600,
+            "68": 10
+          }
+        }
+      ],
+      "notes": "M3 returns to A> when no Multiface button press is pending. PLUS3DOS pages ROM 0 in and RST 0s: the +3 opening menu (Loader / +3 BASIC / Calculator / 48 BASIC) appears, checked by its attributes."
+    },
+    {
+      "id": "p3gif",
+      "title": "P3GIF 1.5 GIF viewer (John Elliott)",
+      "url": "https://www.seasip.info/Cpm/software/p3gifsea.com",
+      "archive": "file",
+      "save_as": "P3GIFSEA.COM",
+      "fixtures": [
+        "P3TEST.GIF"
+      ],
+      "command": "P3GIFSEA",
+      "expect": [
+        "PMsfx v2.10",
+        "Extract? (Y/N)"
+      ],
+      "frames": 2500,
+      "steps": [
+        {
+          "key": "shift+y",
+          "frames": 3000,
+          "expect": [
+            "P3GIF   .COM Extracting OK",
+            "P3GRAF  .RSX Extracting OK"
+          ]
+        },
+        {
+          "text": "P3GIF P3TEST",
+          "frames": 5000,
+          "expect_attrs": {
+            "42": 8
+          }
+        },
+        {
+          "key": "enter",
+          "frames": 1000,
+          "expect": [
+            "You used the NOLDAS GIF Viewer v 1.5 1996.",
+            "A>"
+          ]
+        }
+      ],
+      "known_issue": "P3GIF.COM is a GENCOM COM file with the P3GRAF RSX attached; the CCP performs the header move but does not install attached RSXs, so the RSX's private BDOS functions (51, 52, 61: set colour, clear, plot) reach the BDOS and do nothing. The screen clears, no picture is drawn, and a key returns to A> with the sign-off message."
+    },
+    {
+      "id": "p3bmp",
+      "title": "P3BMP 1.5 BMP viewer (John Elliott)",
+      "url": "https://www.seasip.info/Cpm/software/p3bmpsea.com",
+      "archive": "file",
+      "save_as": "P3BMPSEA.COM",
+      "fixtures": [
+        "P3TEST.BMP"
+      ],
+      "command": "P3BMPSEA",
+      "expect": [
+        "PMsfx v2.10",
+        "Extract? (Y/N)"
+      ],
+      "frames": 2500,
+      "steps": [
+        {
+          "key": "shift+y",
+          "frames": 3000,
+          "expect": [
+            "P3BMP   .COM Extracting OK",
+            "P3GRAF  .RSX Extracting OK"
+          ]
+        },
+        {
+          "text": "P3BMP P3TEST",
+          "frames": 5000,
+          "expect_attrs": {
+            "42": 8
+          }
+        },
+        {
+          "key": "enter",
+          "frames": 1000,
+          "expect": [
+            "This program is based on the NOLDAS GIF viewer.",
+            "A>"
+          ]
+        }
+      ],
+      "known_issue": "Same as p3gif: P3BMP.COM carries the attached P3GRAF RSX, which is not installed, so nothing is plotted."
+    },
+    {
+      "id": "crtplus",
+      "title": "CRT+ 1.00 screen driver (John Elliott)",
+      "url": "https://www.seasip.info/Cpm/software/crtplsea.com",
+      "archive": "file",
+      "save_as": "CRTPLSEA.COM",
+      "command": "CRTPLSEA",
+      "expect": [
+        "PMsfx v2.10",
+        "Extract? (Y/N)"
+      ],
+      "frames": 2500,
+      "steps": [
+        {
+          "key": "shift+y",
+          "frames": 3000,
+          "expect": [
+            "CRTPLUS .3   Extracting OK",
+            "ISCRTP  .COM Extracting OK"
+          ]
+        },
+        {
+          "text": "ISCRTP",
+          "frames": 1500,
+          "screenshot": true
+        }
+      ],
+      "notes": "Self-extractor works and ISCRTP runs (it reports only through the program return code). CRT+ itself is CRTPLUS.3, a FID for Locomotive's FID loader (calls FF0Ah and F620h); it is not loaded, so the ESC + / ESC - effects are unavailable."
+    },
+    {
+      "id": "fswp",
+      "title": "FSWP 0.1 file sweep (John Elliott)",
+      "url": "https://www.seasip.info/Cpm/software/fswp_sea.com",
+      "archive": "file",
+      "save_as": "FSWPSEA.COM",
+      "format": "720k",
+      "command": "FSWPSEA",
+      "expect": [
+        "PMsfx v2.10",
+        "Extract? (Y/N)"
+      ],
+      "frames": 2500,
+      "steps": [
+        {
+          "key": "shift+y",
+          "frames": 5000,
+          "expect": [
+            "FSWP    .COM Extracting OK",
+            "FS001SEA.COM Extracting OK",
+            "ADFSTYPE.DAT Extracting OK"
+          ]
+        },
+        {
+          "text": "FS001SEA",
+          "frames": 4000,
+          "expect": [
+            "PMsfx Version 2.00",
+            "FS_CPM  .PRL Extracting OK",
+            "FS_DOS2 .PRL Extracting OK"
+          ]
+        },
+        {
+          "text": "FSWP",
+          "frames": 4000,
+          "screenshot": true,
+          "expect": [
+            "Trying with 0A:FS_CPM.PRL",
+            "files on the disc."
+          ]
+        }
+      ],
+      "base": {
+        "boot": "build/bootsect720.bin",
+        "system": "build/loader720.bin"
+      },
+      "known_issue": "FS_CPM.PRL rejects every drive ('Cannot identify this disc / image file.'). FSWP reads the DPB pointer at DPH+12 (the CP/M 3 DPH layout); this BIOS's DPHs use the CP/M 2.2 layout (DPB at +10, CSV at +12), so FSWP gets csv_a (A740h) as the DPB, and FS_CPM's DRM check on that garbage fails."
+    },
+    {
+      "id": "du54",
+      "title": "DU54 disc utility (John Elliott)",
+      "url": "https://www.seasip.info/Cpm/software/du54.pma",
+      "archive": "file",
+      "save_as": "DU54.PMA",
+      "format": "720k",
+      "base": {
+        "boot": "build/bootsect720.bin",
+        "system": "build/loader720.bin"
+      },
+      "files": [
+        "references/binaries/PMAUTOAE.COM"
+      ],
+      "command": "PMAUTOAE",
+      "expect": [
+        "PMsfx Version 2.00 for CP/M",
+        "PMEXT   .COM Extracting OK"
+      ],
+      "frames": 4000,
+      "steps": [
+        {
+          "wait": true,
+          "frames": 3000
+        },
+        {
+          "text": "PMEXT DU54 *.*",
+          "frames": 5000,
+          "expect": [
+            "DU54    .COM",
+            "End of archive."
+          ]
+        },
+        {
+          "text": "DU54",
+          "frames": 3000,
+          "expect": [
+            "Disc Utility v5.04",
+            "Resident on Sinclair Spectrum +3",
+            "BREAK=Leave"
+          ]
+        },
+        {
+          "key": "2",
+          "frames": 1000,
+          "expect": [
+            "Which drive?",
+            "Drive A:",
+            "Drive B:"
+          ],
+          "screenshot": true
+        },
+        {
+          "key": "shift+space",
+          "frames": 800
+        },
+        {
+          "key": "shift+space",
+          "frames": 800,
+          "expect": [
+            "Are you sure?"
+          ]
+        },
+        {
+          "key": "shift+6",
+          "frames": 500
+        },
+        {
+          "key": "enter",
+          "frames": 1500,
+          "expect": [
+            "A>"
+          ]
+        }
+      ],
+      "notes": "PMAUTOAE (references/binaries) provides PMEXT, which unpacks DU54.PMA. DU54 enters 24x80 itself (ESC x), draws its three-line header and menu, '2' opens the Which drive? box, BREAK and Yes leave to A>. ESC p/q reverse video is ignored, so the header and the menu bar are not inverted."
+    },
+    {
+      "id": "catchum513",
+      "title": "CatChum 5.13",
+      "url": "http://www.retroarchive.org/cpm/misc/CATCHUM.ZIP",
+      "archive": "zip",
+      "members": [
+        "CATCHUM.COM",
+        "CATCHUM.DAT"
+      ],
+      "command": "CATCHUM",
+      "expect": [
+        "Difficulty level"
+      ],
+      "frames": 2500,
+      "known_issue": "CatChum 5.13 sees CP/M 3 (F12 = 31h) and builds its CATCHUM.DAT FCB with F152 Parse Filename, which the BDOS treats as unsupported (returns 0, FCB untouched); the F17 search for the blank name fails and the game returns to A> without printing anything.",
+      "notes": "Pac-Man-style game, pre-configured for a Microbee (ADM-3A-style ESC = cursor addressing, ^Z clear) in CATCHUM.DAT; CATCONF.COM is not in the archive."
+    },
+    {
+      "id": "sargon21",
+      "title": "Sargon 2.1 (chess)",
+      "url": "http://www.retroarchive.org/cpm/games/sargon.zip",
+      "archive": "zip",
+      "members": [
+        "SARGON.COM"
+      ],
+      "command": "SARGON",
+      "expect": [
+        "Press RETURN to continue."
+      ],
+      "frames": 2500,
+      "steps": [
+        {
+          "key": "enter",
+          "frames": 1000,
+          "expect": [
+            "DO YOU WANT THE ERROR BELL?"
+          ]
+        },
+        {
+          "key": "shift+n",
+          "frames": 1000,
+          "expect": [
+            "Press RETURN to continue."
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 1000,
+          "expect": [
+            "SARGON 2.1",
+            "SPRACKLEN"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 1000,
+          "expect": [
+            "NEW GAME, CHANGE BOARD OR EXIT? (G,C,X):"
+          ]
+        },
+        {
+          "key": "shift+g",
+          "frames": 800,
+          "expect": [
+            "PRINTER?(Y,N)"
+          ]
+        },
+        {
+          "key": "shift+n",
+          "frames": 800,
+          "expect": [
+            "YOUR COLOR? (B,W):"
+          ]
+        },
+        {
+          "key": "shift+w",
+          "frames": 800,
+          "expect": [
+            "LEVEL OF PLAY? (1-6):"
+          ]
+        },
+        {
+          "key": "1",
+          "frames": 800,
+          "expect": [
+            "DISPLAY BOARD EVERY MOVE?(Y OR N)"
+          ]
+        },
+        {
+          "key": "shift+y",
+          "frames": 1500,
+          "expect": [
+            "Press RETURN to continue."
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 1500,
+          "expect": [
+            "8 BR BN BB BQ BK BB BN BR 8",
+            "1 WR WN WB WQ WK WB WN WR 1",
+            "PLAYER  SARGON"
+          ]
+        },
+        {
+          "text": "E2E4",
+          "frames": 4000,
+          "expect": [
+            " 1 E2-E4   "
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 2000,
+          "expect": [
+            "4 ::    ::    WP    ::    4",
+            "7 BP BP BP BP",
+            " 2"
+          ],
+          "screenshot": true
+        }
+      ],
+      "notes": "Sargon 2.1 for CP/M. Its screen clears and board redraws are runs of line feeds, so the BDOS page mode pauses them (RETURN continues). Covers the option prompts, the board display and one exchange at level 1; Sargon's reply varies from run to run, so only the player's E2-E4 and the redrawn board are checked."
+    },
+    {
+      "id": "adventur80",
+      "title": "Adventure (Manygame ADVENTUR.COM, Goetz port)",
+      "url": "http://www.retroarchive.org/cpm/games/manygame.zip",
+      "archive": "zip",
+      "members": [
+        "ADVENT~2/ADVENTUR.COM",
+        "ADVENT~2/ADVENTUR.MQG",
+        "ADVENT~2/USQ.COM",
+        "ADVENT~2/ATAB.DAT",
+        "ADVENT~2/COMMON.DAT",
+        "ADVENT~2/KTAB.DAT",
+        "ADVENT~2/LTEXT.DAT",
+        "ADVENT~2/RTEXT.DAT",
+        "ADVENT~2/STEXT.DAT",
+        "ADVENT~2/TRAVEL.DAT"
+      ],
+      "command": "USQ ADVENTUR.MQG",
+      "frames": 2000,
+      "format": "720k",
+      "base": {
+        "boot": "build/bootsect720.bin",
+        "system": "build/loader720.bin"
+      },
+      "expect": [
+        "File unsqueezer version 1.5"
+      ],
+      "steps": [
+        {
+          "text": "                                        ",
+          "frames": 600
+        },
+        {
+          "text": "                                        ",
+          "frames": 600
+        },
+        {
+          "text": "                                        ",
+          "frames": 600
+        },
+        {
+          "text": "                                        ",
+          "frames": 600
+        },
+        {
+          "text": "                                        ",
+          "frames": 600
+        },
+        {
+          "text": "                                        ",
+          "frames": 600
+        },
+        {
+          "wait": true,
+          "frames": 2000
+        },
+        {
+          "text": "ADVENTUR",
+          "frames": 3000,
+          "expect": [
+            "Type 3 digits, please."
+          ]
+        },
+        {
+          "text": "123",
+          "frames": 2500,
+          "expect": [
+            "Would you like instructions"
+          ]
+        },
+        {
+          "text": "n",
+          "frames": 2500,
+          "expect": [
+            "You are standing at the end of a road"
+          ]
+        },
+        {
+          "text": "in",
+          "frames": 2500,
+          "expect": [
+            "inside a building"
+          ],
+          "screenshot": true
+        },
+        {
+          "text": "take lamp",
+          "frames": 2000,
+          "expect": [
+            "OK"
+          ]
+        },
+        {
+          "text": "inventory",
+          "frames": 2000,
+          "expect": [
+            "lamp"
+          ]
+        }
+      ],
+      "notes": "ADVENTUR.COM from MANYGAME.ZIP (Goetz's Colossal Cave port, the same game as `advent`). Its message file ships squeezed, so the bundled USQ 1.5 (BDS C) unpacks it on the target first. Every key typed while USQ runs is a workaround: BDS C's bdos() builds its result from A and B, the BDOS leaves the caller's B in place, so the console-status poll after each character reads as a pending key and USQ waits in F1 for it."
+    },
+    {
+      "id": "zchess",
+      "title": "ZCHESS (Manygame CHESS/ZCHESS.OBJ)",
+      "url": "http://www.retroarchive.org/cpm/games/manygame.zip",
+      "archive": "zip",
+      "members": [
+        "CHESS/ZCHESS.OBJ"
+      ],
+      "setup": [
+        "REN ZCHESS.COM=ZCHESS.OBJ"
+      ],
+      "command": "ZCHESS",
+      "frames": 2500,
+      "expect": [
+        "WELCOME TO CHESS! CARE FOR A GAME?"
+      ],
+      "steps": [
+        {
+          "key": "shift+y",
+          "frames": 1000,
+          "expect": [
+            "PLAY WHITE (W) OR BLACK (B)?"
+          ]
+        },
+        {
+          "key": "shift+w",
+          "frames": 1000,
+          "expect": [
+            "SELECT LOOK AHEAD (1-6)"
+          ]
+        },
+        {
+          "key": "1",
+          "frames": 1500,
+          "expect": [
+            "BOARD DISPLAY EVERY MOVE?"
+          ]
+        },
+        {
+          "key": "shift+y",
+          "frames": 2500,
+          "expect": [
+            "8 BR BN BB BQ BK BB BN BR 8"
+          ],
+          "screenshot": true
+        },
+        {
+          "text": "E2-E4",
+          "frames": 4000,
+          "expect": [
+            "4 -- ** -- ** WP ** -- ** 4"
+          ]
+        }
+      ],
+      "known_issue": "ZCHESS sends every character with bit 7 set (a 7-bit terminal would drop it); the console draws codes 80h-FFh from the upper half of the font, so all its text and the board are unreadable. With bit 7 masked off the screen holds a working game: the board, E2-E4 accepted and a reply.",
+      "notes": "Z80 chess (a Sargon derivative: the score sheet heads PLAYER/SARGON) shipped as ZCHESS.OBJ, renamed to .COM on the target. Moves are entered as E2-E4 plus RETURN."
+    },
+    {
+      "id": "nemesis12",
+      "title": "Nemesis 1.2 (SuperSoft)",
+      "url": "http://www.retroarchive.org/cpm/games/nemesis.zip",
+      "archive": "zip",
+      "format": "720k",
+      "base": {
+        "boot": "build/bootsect720.bin",
+        "system": "build/loader720.bin"
+      },
+      "members": [
+        "termdef.com",
+        "aragorn.chr",
+        "castle.0",
+        "castle.com",
+        "dm.com",
+        "dungeon.com",
+        "items.1-2",
+        "items.3-4",
+        "items.4-5",
+        "items.6-7",
+        "items.c-0",
+        "l0",
+        "l1",
+        "l2",
+        "l3",
+        "l4",
+        "l5",
+        "l6",
+        "l7",
+        "level.0",
+        "level.1",
+        "level.2",
+        "level.3",
+        "level.4",
+        "level.5",
+        "level.6",
+        "level.7",
+        "level.8",
+        "level.10",
+        "monsters.0-1",
+        "monsters.2-3",
+        "monsters.4-5",
+        "monsters.6-7",
+        "nemesis.com",
+        "person.com"
+      ],
+      "command": "TERMDEF",
+      "frames": 2500,
+      "expect": [
+        "select options 1 through 6 in order",
+        "Would you like to exit and change disks?"
+      ],
+      "steps": [
+        {
+          "key": "shift+n",
+          "frames": 1500,
+          "expect": [
+            "7 -- Install definitions"
+          ]
+        },
+        {
+          "text": "2",
+          "frames": 1500,
+          "expect": [
+            "Select a terminal type:",
+            "Press RETURN to continue."
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 1000,
+          "expect": [
+            "9 - D.E.C. VT-52 and VT-100"
+          ]
+        },
+        {
+          "text": "9",
+          "frames": 1500,
+          "expect": [
+            "7 -- Install definitions"
+          ]
+        },
+        {
+          "text": "7",
+          "frames": 1500,
+          "expect": [
+            "Press RETURN to continue."
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 1500,
+          "expect": [
+            "Create new term.def file on which drive"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 1500,
+          "expect": [
+            "Creating term.def"
+          ]
+        },
+        {
+          "key": "shift+y",
+          "frames": 2500,
+          "expect": [
+            "-- Okay? Yes"
+          ]
+        },
+        {
+          "text": "8",
+          "frames": 1500
+        },
+        {
+          "key": "enter",
+          "frames": 1000
+        },
+        {
+          "text": "NEMESIS ARAGORN",
+          "frames": 3000,
+          "expect": [
+            "Nemesis Version 1.2",
+            "Please hit a key to continue."
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 3000,
+          "expect": [
+            "Welcome to the castle",
+            "E) Entrance to Dungeon",
+            "G) Exit Nemesis"
+          ],
+          "screenshot": true
+        },
+        {
+          "key": "shift+f",
+          "frames": 2000,
+          "expect": [
+            "aragorn the Lawful Female Hobbit Peasant",
+            "Gold: 117"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 2000,
+          "expect": [
+            "Welcome to the castle"
+          ]
+        },
+        {
+          "key": "shift+e",
+          "frames": 4000,
+          "expect": [
+            "aragorn"
+          ]
+        }
+      ],
+      "notes": "SuperSoft's Nemesis 1.2 (1981). TERMDEF writes TERM.DEF from its built-in VT-52 entry (the port and clock defaults are kept). NEMESIS then chains to CASTLE.COM with the bundled ARAGORN character; the castle menu, the character sheet and the jump into DUNGEON.COM are checked. TERMDEF's menus overrun a page, so RETURN dismisses the BDOS page pause; the dungeon's encounters are random, so only the character name is expected there."
+    },
+    {
+      "id": "ccgames_mb",
+      "title": "Creative Computing BASIC games (under MBASIC 5.21)",
+      "url": "http://www.retroarchive.org/cpm/games/ccgames.zip",
+      "archive": "zip",
+      "members": [
+        "DISK1/AMAZING.BAS",
+        "DISK1/HAMURABI.BAS",
+        "DISK1/MENU.BAS"
+      ],
+      "files": [
+        "references/realworld/mbasic/Mbasic.com"
+      ],
+      "command": "MBASIC AMAZING",
+      "frames": 3000,
+      "expect": [
+        "AMAZING PROGRAM",
+        "WHAT ARE YOUR WIDTH AND LENGTH"
+      ],
+      "steps": [
+        {
+          "text": "10,8",
+          "frames": 2500,
+          "expect": [
+            "GAMES MENU",
+            "HAMURABI",
+            "Enter the name of your selection:"
+          ]
+        },
+        {
+          "text": "HAMURABI",
+          "frames": 3000,
+          "expect": [
+            "TRY YOUR HAND AT GOVERNING ANCIENT SUMERIA",
+            "IN YEAR 1,",
+            "HOW MANY ACRES DO YOU WISH TO BUY?"
+          ]
+        },
+        {
+          "text": "0",
+          "frames": 1200,
+          "expect": [
+            "HOW MANY ACRES DO YOU WISH TO SELL?"
+          ]
+        },
+        {
+          "text": "0",
+          "frames": 1200,
+          "expect": [
+            "HOW MANY BUSHELS DO YOU WISH TO FEED YOUR PEOPLE?"
+          ]
+        },
+        {
+          "text": "2000",
+          "frames": 1200,
+          "expect": [
+            "HOW MANY ACRES DO YOU WISH TO PLANT WITH SEED?"
+          ]
+        },
+        {
+          "text": "500",
+          "frames": 2000,
+          "expect": [
+            "IN YEAR 2,",
+            "LAND IS TRADING AT"
+          ],
+          "screenshot": true
+        }
+      ],
+      "notes": "Creative Computing's BASIC games in ASCII form, run under MBASIC 5.21. The interpreter is the `mbasic` package's download (references/realworld/mbasic/Mbasic.com), so run that package first. AMAZING draws a maze, then RUN \"MENU\" chains to the disc's game menu, which RUNs HAMURABI; one year of Hamurabi is played."
+    },
+    {
+      "id": "whatsit",
+      "title": "WHATSIT? Model CP-1 (CBASIC)",
+      "url": "http://www.retroarchive.org/cpm/dbase/whatsit.zip",
+      "archive": "zip",
+      "members": [
+        "CRUN.COM",
+        "WHATSIT.INT",
+        "WHATSNEW.INT"
+      ],
+      "command": "CRUN WHATSNEW",
+      "expect": [
+        "CREATE",
+        "LINGO"
+      ],
+      "frames": 2500,
+      "steps": [
+        {
+          "text": "CREATE",
+          "frames": 800,
+          "expect": [
+            "Data Base name"
+          ]
+        },
+        {
+          "text": "DEMO",
+          "frames": 800,
+          "expect": [
+            "Disc ready"
+          ]
+        },
+        {
+          "text": "Y",
+          "frames": 2500,
+          "expect": [
+            "Another Request"
+          ]
+        },
+        {
+          "text": "N",
+          "frames": 1200,
+          "expect": [
+            "A>"
+          ]
+        },
+        {
+          "shell": "CRUN WHATSIT",
+          "frames": 2500,
+          "expect": [
+            "Which Data Base"
+          ]
+        },
+        {
+          "text": "DEMO",
+          "frames": 800,
+          "expect": [
+            "Discs ready"
+          ]
+        },
+        {
+          "text": "Y",
+          "frames": 2500,
+          "expect": [
+            "Whatsit?"
+          ]
+        },
+        {
+          "text": "BOB'S PHONE'S 555-1212",
+          "frames": 1200,
+          "expect": [
+            "New Subject"
+          ]
+        },
+        {
+          "text": "Y",
+          "frames": 1200,
+          "expect": [
+            "New Tag"
+          ]
+        },
+        {
+          "text": "Y",
+          "frames": 2500,
+          "expect": [
+            "Got it!"
+          ]
+        },
+        {
+          "text": "WHO'S BOB?",
+          "frames": 1500,
+          "expect": [
+            "555-1212"
+          ],
+          "screenshot": true
+        },
+        {
+          "text": "BYE",
+          "frames": 1500,
+          "expect": [
+            "A>"
+          ]
+        }
+      ],
+      "notes": "CBASIC run-time CRUN 1.03: WHATSNEW creates the DEMO database, WHATSIT stores a fact and answers a question about it."
+    },
+    {
+      "id": "cardfile",
+      "title": "CARDFILE 1.2 (24x80)",
+      "url": "http://www.retroarchive.org/cpm/dbase/CARDFILE.ZIP",
+      "archive": "zip",
+      "members": [
+        "CF.COM",
+        "CF.DAT",
+        "CF.PRM"
+      ],
+      "command": "CF",
+      "frames": 3000,
+      "steps": [
+        {
+          "key": "enter",
+          "frames": 1500,
+          "expect": [
+            "CARDFILE",
+            "Version 1.2",
+            "Recipe:"
+          ]
+        },
+        {
+          "text": "Christmas",
+          "frames": 1000,
+          "expect": [
+            "Use:"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 1000,
+          "expect": [
+            "Quantity:"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 1000,
+          "expect": [
+            "Text:"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 2000,
+          "expect": [
+            "Christmas Pudding",
+            "Press RETURN to continue"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 2000,
+          "expect": [
+            "500g raisins",
+            "Auxiliary menu"
+          ],
+          "screenshot": true
+        },
+        {
+          "text": "X",
+          "frames": 1500,
+          "expect": [
+            "A>"
+          ]
+        }
+      ],
+      "setup": [
+        "SET24X80"
+      ],
+      "expect": [
+        "Press RETURN to continue"
+      ],
+      "notes": "PL/I-80 card-index program, run under SET24X80: searches the shipped CF.DAT recipe file by its Recipe field and lists the matching card.",
+      "columns": 51
+    },
+    {
+      "id": "dbase24",
+      "title": "dBASE II 2.4",
+      "url": "http://www.retroarchive.org/cpm/dbase/Dbase41.zip",
+      "archive": "zip",
+      "members": [
+        "DBASE.COM",
+        "DBASEOVR.COM",
+        "DBASEMSG.TXT"
+      ],
+      "command": "DBASE",
+      "frames": 2500,
+      "steps": [
+        {
+          "key": "enter",
+          "frames": 1500,
+          "expect": [
+            "Ver 2.4",
+            "1 April, 1983"
+          ]
+        },
+        {
+          "text": "CREATE",
+          "frames": 1000,
+          "expect": [
+            "ENTER FILENAME"
+          ]
+        },
+        {
+          "text": "PEOPLE",
+          "frames": 1000,
+          "expect": [
+            "001"
+          ]
+        },
+        {
+          "text": "NAME,C,12",
+          "frames": 600,
+          "expect": [
+            "002"
+          ]
+        },
+        {
+          "text": "AGE,N,3",
+          "frames": 600,
+          "expect": [
+            "003"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 1200,
+          "expect": [
+            "INPUT DATA NOW?"
+          ]
+        },
+        {
+          "text": "N",
+          "frames": 1000
+        },
+        {
+          "text": "USE PEOPLE",
+          "frames": 800
+        },
+        {
+          "text": "APPEND BLANK",
+          "frames": 800
+        },
+        {
+          "text": "REPLACE NAME WITH 'SMITH', AGE WITH 42",
+          "frames": 1000,
+          "expect": [
+            "00001 REPLACEMENT(S)"
+          ]
+        },
+        {
+          "text": "APPEND BLANK",
+          "frames": 800
+        },
+        {
+          "text": "REPLACE NAME WITH 'JONES', AGE WITH 37",
+          "frames": 1000
+        },
+        {
+          "text": "DISPLAY STRUCTURE",
+          "frames": 1200,
+          "expect": [
+            "NUMBER OF RECORDS:   00002"
+          ]
+        },
+        {
+          "text": "LIST",
+          "frames": 1200,
+          "expect": [
+            "00001  SMITH          42",
+            "00002  JONES          37"
+          ],
+          "screenshot": true
+        },
+        {
+          "text": "QUIT",
+          "frames": 1500,
+          "expect": [
+            "END RUN",
+            "A>"
+          ]
+        },
+        {
+          "shell": "DBASE",
+          "frames": 2500,
+          "expect": [
+            "ENTER TODAYS DATE"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 1500
+        },
+        {
+          "text": "USE PEOPLE",
+          "frames": 800
+        },
+        {
+          "text": "LIST FOR AGE > 40",
+          "frames": 1200,
+          "expect": [
+            "00001  SMITH          42"
+          ]
+        },
+        {
+          "text": "QUIT",
+          "frames": 1500,
+          "expect": [
+            "END RUN"
+          ]
+        }
+      ],
+      "expect": [
+        "ENTER TODAYS DATE"
+      ],
+      "notes": "The Dbase41.zip build (2.4, 1 April 1983; a different DBASE.COM/DBASEOVR.COM from the 2.43 entry): CREATE defines a two-field database, APPEND BLANK/REPLACE add two records, LIST and DISPLAY STRUCTURE show them, and a second run reopens the file and filters it."
+    },
+    {
+      "id": "friday",
+      "title": "Friday! 1.0 (24x80)",
+      "url": "http://www.retroarchive.org/cpm/dbase/friday.zip",
+      "archive": "zip",
+      "format": "720k",
+      "members": [
+        "MODULE01.CMD",
+        "MODULE11.CMD",
+        "MODULE12.CMD",
+        "MODULE14.CMD",
+        "MODULE15.CMD",
+        "MODULE16.CMD",
+        "MODULE17.CMD",
+        "MODULE19.CMD",
+        "MODULE20.CMD",
+        "MODULE22.CMD",
+        "MODULE30.CMD",
+        "MODULE41.CMD",
+        "MODULE42.CMD",
+        "MODULE43.CMD",
+        "MODULE44.CMD",
+        "MODULE47.CMD",
+        "MODULE48.CMD",
+        "MODULE49.CMD",
+        "MODULE50.CMD",
+        "MODULE51.CMD",
+        "MODULE60.CMD",
+        "MODULE61.CMD",
+        "MODULE70.CMD",
+        "MODULE92.CMD",
+        "MODULE93.CMD",
+        "MODULE94.CMD",
+        "MODULE95.CMD",
+        "MODULE98.CMD",
+        "MODULE99.CMD",
+        "SYSTEMF1.SYS",
+        "SYSTEMF2.SYS",
+        "SYSTEMF2.KEY",
+        "DBRUNCMD.CMD",
+        "DBRUNOVR.COM",
+        "FRIDAY.COM",
+        "MODULE00.CMD"
+      ],
+      "command": "FRIDAY",
+      "frames": 4000,
+      "steps": [
+        {
+          "key": "enter",
+          "frames": 1000
+        },
+        {
+          "key": "shift+a",
+          "frames": 600
+        },
+        {
+          "key": "enter",
+          "frames": 2500,
+          "expect": [
+            "Enter the date"
+          ]
+        },
+        {
+          "text": "122086",
+          "frames": 3000,
+          "expect": [
+            "MAIN MENU",
+            "A - Enter Data"
+          ]
+        },
+        {
+          "key": "shift+a",
+          "frames": 3000,
+          "expect": [
+            "DATA FILES",
+            "A-Create"
+          ]
+        },
+        {
+          "key": "shift+a",
+          "frames": 2000,
+          "expect": [
+            "Enter a name and description"
+          ]
+        },
+        {
+          "text": "PEOPLE",
+          "frames": 1500
+        },
+        {
+          "text": "FRIENDS",
+          "frames": 2500,
+          "expect": [
+            "password"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 3000,
+          "expect": [
+            "DESIGN NEW FILE"
+          ]
+        },
+        {
+          "key": "shift+a",
+          "frames": 1500,
+          "expect": [
+            "Enter a field name"
+          ]
+        },
+        {
+          "text": "NAME",
+          "frames": 1500,
+          "expect": [
+            "Choose a field type"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 1500,
+          "expect": [
+            "Enter the length"
+          ]
+        },
+        {
+          "text": "20",
+          "frames": 1500,
+          "expect": [
+            "NAME         Anything    20"
+          ]
+        },
+        {
+          "key": "shift+a",
+          "frames": 1500
+        },
+        {
+          "text": "CITY",
+          "frames": 1500
+        },
+        {
+          "key": "enter",
+          "frames": 1500
+        },
+        {
+          "text": "15",
+          "frames": 1500,
+          "expect": [
+            "CITY         Anything    15"
+          ]
+        },
+        {
+          "key": "shift+s",
+          "frames": 4000,
+          "expect": [
+            "save this design"
+          ]
+        },
+        {
+          "key": "shift+y",
+          "frames": 5000,
+          "expect": [
+            "ENTER DATA",
+            "View Record:     0"
+          ]
+        },
+        {
+          "key": "shift+a",
+          "frames": 2000,
+          "expect": [
+            "Add Record:     1"
+          ]
+        },
+        {
+          "text": "ADA LOVELACE",
+          "frames": 1500
+        },
+        {
+          "text": "LONDON",
+          "frames": 3000,
+          "expect": [
+            "Add Record:     2"
+          ]
+        },
+        {
+          "text": "ALAN TURING",
+          "frames": 1500
+        },
+        {
+          "text": "WILMSLOW",
+          "frames": 3000,
+          "expect": [
+            "Add Record:     3"
+          ]
+        },
+        {
+          "key": "shift+sym+q",
+          "frames": 3000,
+          "expect": [
+            "View Record:     2",
+            "ALAN TURING",
+            "WILMSLOW"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 2500,
+          "expect": [
+            "View Record:     1",
+            "ADA LOVELACE",
+            "LONDON"
+          ],
+          "screenshot": true
+        },
+        {
+          "key": "shift+m",
+          "frames": 3000,
+          "expect": [
+            "MAIN MENU"
+          ]
+        },
+        {
+          "key": "shift+d",
+          "frames": 3000,
+          "expect": [
+            "Are you sure?"
+          ]
+        },
+        {
+          "key": "shift+y",
+          "frames": 3000,
+          "expect": [
+            "A>"
+          ]
+        }
+      ],
+      "base": {
+        "boot": "build/bootsect720.bin",
+        "system": "build/loader720.bin"
+      },
+      "setup": [
+        "SET24X80"
+      ],
+      "columns": 51,
+      "expect": [
+        "Which drive has the Friday! program?"
+      ],
+      "notes": "dBASE II run-time application under SET24X80 on a 720K image (the program and its modules total 192K): drive and date set-up, the main menu, designing a two-field file, adding two records with the form editor (Extend+Q ends input) and paging back through them."
+    },
+    {
+      "id": "condorjr",
+      "title": "Condor Series 20/rDBMS 2.09 (Condor Jr)",
+      "url": "http://www.retroarchive.org/cpm/dbase/CONDORJR.ZIP",
+      "archive": "zip",
+      "members": [
+        "M.CDM",
+        "COPY.DBM",
+        "DATA.DIC",
+        "DATE.DBM",
+        "DBMS.COM",
+        "DEF.CVL",
+        "DEF.DEF",
+        "DEF.FRM",
+        "DEFINE.DBM",
+        "DESTROY.DBM",
+        "DIC.DEF",
+        "DIC.FRM",
+        "DIR.DEF",
+        "DIR.DIR",
+        "DIR.FRM",
+        "EMPTY.DBM",
+        "ENTER.DBM",
+        "FORMAT.DBM",
+        "HELP.DBM",
+        "LIST.DBM",
+        "COMPUTE.DBM",
+        "PRINT.DBM",
+        "READ.DBM",
+        "RENAME.DBM",
+        "REORG.DBM",
+        "RUN.DBM",
+        "SAVE.DBM",
+        "SELECT.DBM",
+        "SORT.DBM",
+        "TABULATE.DBM",
+        "TERM.DBM",
+        "TEST.FRM",
+        "TITLE.DBM",
+        "UPDATE.DBM",
+        "WRITE.DBM"
+      ],
+      "command": "DBMS",
+      "frames": 3000,
+      "steps": [
+        {
+          "text": "TERM LEAR",
+          "frames": 2000,
+          "expect": [
+            "|| READY ||"
+          ]
+        },
+        {
+          "text": "DEFINE PHONE",
+          "frames": 3000,
+          "expect": [
+            "Do you wish to create a new form (Y/N)?"
+          ]
+        },
+        {
+          "key": "shift+y",
+          "frames": 3000,
+          "expect": [
+            "Rep Mode"
+          ],
+          "screenshot": true
+        }
+      ],
+      "format": "720k",
+      "base": {
+        "boot": "build/bootsect720.bin",
+        "system": "build/loader720.bin"
+      },
+      "expect": [
+        "Condor Series 20/rDBMS Version 2.09",
+        "A>>"
+      ],
+      "known_issue": "DEFINE chains to FORMAT.DBM with Search First on a 13-byte FCB at 0E8Ch embedded in DBMS's code, so its S2 byte is 0CDh; CP/M 2.2 and 3 zero S2 in F17 (clr$modnum) before matching, this BDOS compares it, the search misses and DBMS prints 'ERROR - Cannot Find Command: FORMAT  DBM'.  Running FORMAT directly works.",
+      "notes": "Full DBM set on a 720K image (it does not fit 180K). TERM LEAR selects the ADM-3A (Lear Siegler) screen codes."
+    },
+    {
+      "id": "tmaker",
+      "title": "T/Maker 4.03 (24x80)",
+      "url": "http://www.retroarchive.org/cpm/text/T-MAKER403_D1.ZIP",
+      "archive": "zip",
+      "format": "720k",
+      "base": {
+        "boot": "build/bootsect720.bin",
+        "system": "build/loader720.bin"
+      },
+      "columns": 51,
+      "setup": [
+        "SET24X80"
+      ],
+      "members": [
+        "EPSON.UTL",
+        "GROUP.TMK",
+        "HELP.1",
+        "HELP.2",
+        "HELP.3",
+        "HELP.4",
+        "HELP.5",
+        "HELP.TMK",
+        "HPLASER.UTL",
+        "LOAD.TMK",
+        "MATCH.TMK",
+        "MIX.TMK",
+        "MODELS.1",
+        "MODELS.TMK",
+        "OKIDATA.UTL",
+        "ORDER.TMK",
+        "PRINT.TMK",
+        "PRINT.UTL",
+        "SELECT.TMK",
+        "SET.TMK",
+        "SORT.TMK",
+        "TALLY.TMK",
+        "TALLY.UTL",
+        "TERMINAL.UTL",
+        "TEXAS.UTL",
+        "TMAKER.COM",
+        "TMAKER.UTL",
+        "TMAKER2.COM",
+        "TMODIFY.COM",
+        "TMODIFY.UTL",
+        "TRANSFER.TMK",
+        "TRS80.UTL",
+        "UNLOAD.TMK",
+        "UPDATE.TMK",
+        "ALIGN.TMK",
+        "ARRANGE.TMK",
+        "BAR.TMK",
+        "COMBINE.TMK",
+        "COMPLETE.TMK",
+        "COMPUTE.TMK",
+        "EDITOR.TMK"
+      ],
+      "command": "TMODIFY",
+      "frames": 3000,
+      "steps": [
+        {
+          "key": "enter",
+          "frames": 1500,
+          "expect": [
+            "ENTER OPTION NUMBER?"
+          ]
+        },
+        {
+          "text": "1",
+          "frames": 2500,
+          "expect": [
+            "STANDARD TERMINAL INITIALIZION",
+            "ANSI"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "key": "enter",
+          "frames": 150
+        },
+        {
+          "wait": true,
+          "frames": 300,
+          "expect": [
+            "Victor"
+          ]
+        },
+        {
+          "text": "YES",
+          "frames": 2000,
+          "expect": [
+            "ENTER OPTION NUMBER?"
+          ]
+        },
+        {
+          "text": "99",
+          "frames": 3000,
+          "expect": [
+            "CHANGES SAVED",
+            "A>"
+          ]
+        },
+        {
+          "shell": "TMAKER",
+          "frames": 3000,
+          "expect": [
+            "T / M A K E R",
+            "V4.03",
+            "WHAT NEXT?"
+          ]
+        },
+        {
+          "text": "HELP",
+          "frames": 3000,
+          "expect": [
+            "H E L P      M E N U",
+            "SpreadSheet",
+            "END Help Session"
+          ],
+          "screenshot": true
+        },
+        {
+          "text": "END",
+          "frames": 2000,
+          "expect": [
+            "WHAT NEXT?"
+          ]
+        },
+        {
+          "text": "STOP",
+          "frames": 2000,
+          "expect": [
+            "A>"
+          ]
+        }
+      ],
+      "expect": [
+        "T/MODIFY Version 3.02",
+        "Press RETURN to continue"
+      ],
+      "notes": "Disk 1 on a 720K image under SET24X80.  TMODIFY option 1 installs the 'Victor' terminal (38th in TERMINAL.UTL; its codes are exactly the VT52 set: ESC E/K/J/L/M/N, ESC Y) and saves TMAKER.UTL; TMAKER then shows its banner, the HELP menu, and STOP returns to A>."
+    },
+    {
+      "id": "microstat",
+      "title": "MicroStat 3.0 (baZic)",
+      "url": "http://www.retroarchive.org/cpm/business/MICROSTA.ZIP",
+      "archive": "zip",
+      "format": "720k",
+      "base": {
+        "boot": "build/bootsect720.bin",
+        "system": "build/loader720.bin"
+      },
+      "members": [
+        "A-MAIN.002",
+        "B-DMS.002",
+        "C-MMT.002",
+        "D-RSORT.002",
+        "E-VERT.002",
+        "F-COPY.002",
+        "G-LAGTRA.002",
+        "H-DESC.002",
+        "I-FREQ.002",
+        "INSTALL.002",
+        "J-ANOVA.002",
+        "K-PLOT.002",
+        "L-CORR.002",
+        "MBASIC.COM",
+        "MICROSTA.COM",
+        "M-REGR.002",
+        "N-NONPAR.002",
+        "O-CTAB.002",
+        "PARM1.003",
+        "PARM2.003",
+        "P-FPCP.002",
+        "P-FPCP1.002",
+        "P-FPCP2.002",
+        "Q-PTEST.002"
+      ],
+      "command": "MBASIC",
+      "frames": 2000,
+      "steps": [
+        {
+          "text": "NAME \"A-MAIN.002\" AS \"A/MAIN.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"B-DMS.002\" AS \"B/DMS.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"C-MMT.002\" AS \"C/MMT.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"D-RSORT.002\" AS \"D/RSORT.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"E-VERT.002\" AS \"E/VERT.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"F-COPY.002\" AS \"F/COPY.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"G-LAGTRA.002\" AS \"G/LAGTRA.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"H-DESC.002\" AS \"H/DESC.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"I-FREQ.002\" AS \"I/FREQ.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"J-ANOVA.002\" AS \"J/ANOVA.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"K-PLOT.002\" AS \"K/PLOT.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"L-CORR.002\" AS \"L/CORR.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"M-REGR.002\" AS \"M/REGR.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"N-NONPAR.002\" AS \"N/NONPAR.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"O-CTAB.002\" AS \"O/CTAB.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"P-FPCP.002\" AS \"P/FPCP.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"P-FPCP1.002\" AS \"P/FPCP1.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"P-FPCP2.002\" AS \"P/FPCP2.002\"",
+          "frames": 300
+        },
+        {
+          "text": "NAME \"Q-PTEST.002\" AS \"Q/PTEST.002\"",
+          "frames": 300
+        },
+        {
+          "text": "SYSTEM",
+          "frames": 800,
+          "expect": [
+            "A>"
+          ]
+        },
+        {
+          "shell": "MICROSTA",
+          "frames": 4000,
+          "expect": [
+            "ECOSOFT",
+            "A. DATA MANAGEMENT SUBSYSTEM",
+            "O. [TERMINATE]",
+            "ENTER: OPTION:"
+          ],
+          "screenshot": true
+        },
+        {
+          "text": "L",
+          "frames": 3000,
+          "expect": [
+            "FACTORIAL, PERMUTATIONS, COMBINATIONS"
+          ]
+        },
+        {
+          "text": "A",
+          "frames": 1500,
+          "expect": [
+            "C. COMBINATIONS"
+          ]
+        },
+        {
+          "text": "C",
+          "frames": 2000,
+          "expect": [
+            "COMBINATIONS PROGRAM",
+            "ENTER: N:"
+          ]
+        },
+        {
+          "text": "10",
+          "frames": 1000,
+          "expect": [
+            "ENTER: R:"
+          ]
+        },
+        {
+          "text": "3",
+          "frames": 2000,
+          "expect": [
+            "TAKEN 3 AT A TIME = 120"
+          ]
+        }
+      ],
+      "setup": [],
+      "expect": [
+        "BASIC-80 Rev 5.21",
+        "Ok"
+      ],
+      "notes": "MicroStat 3.0 is a set of baZic programs run by MICROSTA.COM (the baZic run time), which CHAINs them by their original CP/M names A/MAIN.002, B/DMS.002 and so on.  The archive spells the '/' as '-' (a DOS-safe rename), the CCP's REN stops a name at the '/', so MBASIC's NAME restores each name first.  Then the main menu, and option L computes C(10,3) = 120."
+    },
+    {
+      "id": "moneymaestro",
+      "title": "Money Maestro 1.1",
+      "url": "http://www.retroarchive.org/cpm/business/MONYMAES.zip",
+      "archive": "zip",
+      "members": [
+        "CATEGORY.HBS",
+        "CHECKREG.HBS",
+        "ETQM.HBI",
+        "GCQM.HBI",
+        "GTQM.HBI",
+        "MAESTRO.CPM",
+        "MAESTRO1.HBP",
+        "MAESTRO2.HBP",
+        "MAESTRO3.HBP",
+        "MBQM.HBI",
+        "MFPC.HBI",
+        "NYQM.HBI",
+        "PAQM.HBI",
+        "PARMS.HBS",
+        "PAYEE.HBS",
+        "QCQM.HBI",
+        "RCQM.HBI",
+        "UCQM.HBI",
+        "UPCM.HBI",
+        "UPQM.HBI"
+      ],
+      "setup": [
+        "REN MAESTRO.COM=MAESTRO.CPM"
+      ],
+      "command": "MAESTRO",
+      "frames": 4000,
+      "steps": [
+        {
+          "text": "12/20/86",
+          "frames": 3000,
+          "expect": [
+            "M A I N    M E N U"
+          ]
+        }
+      ],
+      "expect": [
+        "M O N E Y   M A E S T R O",
+        "Version  1.1",
+        "Enter today's date"
+      ],
+      "known_issue": "After the date is entered the program's p-code interpreter (PC 03F4h) stores 33h,36h at F6C6h-F6C7h, above the TPA top (0006h = F600h), which overwrites the BIOS trampoline's 'call bv_shim' at F6C7h.  The next BIOS CONST call then executes 36h 24h F7h (RST 30h) into the CCP loader stub left in page zero, which calls BDOS F253 and warm-boots; only 'W' is printed.  The archive's MAESTRO.CPM is the program (staged as MAESTRO.COM).",
+      "notes": "InnoSys Money Maestro (1981): MAESTRO.CPM renamed to MAESTRO.COM by the setup REN."
+    },
+    {
+      "id": "wordstar33",
+      "title": "WordStar 3.3 (Kaypro, 24x80)",
+      "url": "http://www.retroarchive.org/cpm/text/Wskpro33.zip",
+      "archive": "zip",
+      "members": [
+        "WS.COM",
+        "WSMSGS.OVR",
+        "WSOVLY1.OVR"
+      ],
+      "setup": [
+        "SET24X80"
+      ],
+      "command": "WS",
+      "expect": [
+        "O P E N I N G   M E N U"
+      ],
+      "frames": 3500,
+      "steps": [
+        {
+          "key": "d",
+          "frames": 1500,
+          "expect": [
+            "edit?"
+          ]
+        },
+        {
+          "text": "TEST.TXT",
+          "frames": 2500,
+          "expect": [
+            "NEW FILE",
+            "A:TEST.TXT"
+          ]
+        },
+        {
+          "text": "HELLO WORLD",
+          "frames": 1500,
+          "expect": [
+            "HELLO WORLD"
+          ],
+          "screenshot": true
+        },
+        {
+          "key": "shift+sym+k",
+          "frames": 600
+        },
+        {
+          "key": "d",
+          "frames": 3000,
+          "expect": [
+            "O P E N I N G   M E N U",
+            "TEST.TXT"
+          ]
+        },
+        {
+          "key": "x",
+          "frames": 2000,
+          "expect": [
+            "A>"
+          ]
+        },
+        {
+          "shell": "TYPE TEST.TXT",
+          "frames": 1500,
+          "expect": [
+            "HELLO WORLD"
+          ]
+        }
+      ],
+      "notes": "Kaypro build of WordStar 3.3 under SET24X80: D opens TEST.TXT, the text is typed, ^KD saves, X exits and TYPE shows the line. The display is garbled: the Kaypro '84 video attribute codes ESC B n / ESC C n are taken as VT52 cursor up/down with the digit printed, and ^Z (1Ah, the ADM-3A/Kaypro clear screen) is ignored, so old screens are never cleared. WINSTALL refuses terminal installation on this OEM build ('already installed for your hardware').",
+      "columns": 51
+    },
+    {
+      "id": "wordstar40",
+      "title": "WordStar 4.0 (CP/M Edition)",
+      "url": "http://www.retroarchive.org/cpm/text/WS400.zip",
+      "archive": "zip",
+      "members": [
+        "WS.COM",
+        "WS.OVR",
+        "WSMSGS.OVR",
+        "WSHELP.OVR",
+        "WSSHORT.OVR"
+      ],
+      "command": "WS",
+      "frames": 3000,
+      "steps": [],
+      "expect": [
+        "WordStar"
+      ],
+      "known_issue": "WS.COM (and WINSTALL) print nothing and hang. They reach the BIOS with LD HL,(0001h) / LD L,n / JP (HL), which assumes the BIOS jump table starts on a page boundary; here WBOOT is at F667, so L=0Ch lands at F60C instead of CONOUT (F670).",
+      "notes": "WS400.zip (the ARK is not needed). Uninstalled; WINSTALL offers DEC VT52 but cannot be reached for the same reason."
+    },
+    {
+      "id": "perfectwriter",
+      "title": "Perfect Writer 1.03 (VT-52, 24x80)",
+      "url": "http://www.retroarchive.org/cpm/text/PERF103.ZIP",
+      "archive": "zip",
+      "members": [
+        "PW.COM",
+        "PW.HLP",
+        "PW.SYM",
+        "PWCONFIG.COM",
+        "TEST.MSS"
+      ],
+      "command": "PWCONFIG",
+      "frames": 3000,
+      "steps": [
+        {
+          "key": "n",
+          "frames": 2000,
+          "expect": [
+            "7 -- Install definitions"
+          ]
+        },
+        {
+          "text": "2",
+          "frames": 2000,
+          "expect": [
+            "D.E.C. VT-52 and VT-100"
+          ]
+        },
+        {
+          "text": "9",
+          "frames": 2000
+        },
+        {
+          "text": "4",
+          "frames": 2000,
+          "expect": [
+            "How many pages?"
+          ]
+        },
+        {
+          "text": "32",
+          "frames": 2000
+        },
+        {
+          "key": "enter",
+          "frames": 2000
+        },
+        {
+          "key": "enter",
+          "frames": 2000
+        },
+        {
+          "key": "enter",
+          "frames": 2000
+        },
+        {
+          "key": "enter",
+          "frames": 2000
+        },
+        {
+          "key": "enter",
+          "frames": 2000
+        },
+        {
+          "key": "enter",
+          "frames": 2000
+        },
+        {
+          "key": "n",
+          "frames": 2000
+        },
+        {
+          "text": "7",
+          "frames": 3000,
+          "expect": [
+            "Create new swap file on which drive"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 3000,
+          "expect": [
+            "Creating 33K swap file pw.swp"
+          ]
+        },
+        {
+          "key": "y",
+          "frames": 5000
+        },
+        {
+          "key": "enter",
+          "frames": 2000
+        },
+        {
+          "text": "8",
+          "frames": 3000,
+          "expect": [
+            "A>"
+          ]
+        },
+        {
+          "text": "PW TEST.MSS",
+          "frames": 4000,
+          "expect": [
+            "Perfect Writer 1.03",
+            "TEST.MSS",
+            "This is boldface."
+          ],
+          "screenshot": true
+        }
+      ],
+      "setup": [
+        "SETDEF [NOPAGE]",
+        "SET24X80"
+      ],
+      "columns": 51,
+      "files": [
+        "build/SETDEF.COM"
+      ],
+      "expect": [
+        "Perfect Writer Configuration Program Version 1.03",
+        "Would you like to exit and change disks?"
+      ],
+      "notes": "PWCONFIG picks the D.E.C. VT-52 terminal entry and a 32-page swap file and writes A:PW.SWP (CP/M 3 page mode must be off: SETDEF [NOPAGE], or the BDOS pauses its long help screens). PW opens TEST.MSS and draws it with the mode line. Editing is not checked: the archive lacks FUNCTS.TXT/FUNCTS.DSC, so PWBIND/WRTBIND cannot write the key bindings into the swap file, and the first key typed in PW warm-boots."
+    },
+    {
+      "id": "datastar",
+      "title": "MicroPro DataStar 1.101 (24x80)",
+      "url": "http://www.retroarchive.org/cpm/text/Datastar.zip",
+      "archive": "zip",
+      "members": [
+        "DATASTAR.COM",
+        "FORMGEN.COM",
+        "INSTALL.COM",
+        "ORDER",
+        "ORDER.DTA",
+        "ORDER.NDX",
+        "CUSTOMER.DTA",
+        "CUSTOMER.NDX",
+        "PRODUCTS.DTA",
+        "PRODUCTS.NDX",
+        "OKSTATES.DTA",
+        "OKSTATES.NDX"
+      ],
+      "command": "DATASTAR",
+      "frames": 3000,
+      "steps": [
+        {
+          "text": "ORDER",
+          "frames": 2500,
+          "expect": [
+            "ADD MODE",
+            "current form=ORDER",
+            "Bill to:"
+          ]
+        },
+        {
+          "key": "a",
+          "frames": 1500,
+          "expect": [
+            "^B=end entry"
+          ]
+        },
+        {
+          "key": "1",
+          "frames": 400
+        },
+        {
+          "key": "2",
+          "frames": 400
+        },
+        {
+          "key": "3",
+          "frames": 400
+        },
+        {
+          "key": "1",
+          "frames": 400
+        },
+        {
+          "key": "5",
+          "frames": 400
+        },
+        {
+          "key": "8",
+          "frames": 400
+        },
+        {
+          "key": "4",
+          "frames": 800,
+          "expect": [
+            "Date (M/D/Y): 12/31/85"
+          ],
+          "screenshot": true
+        }
+      ],
+      "setup": [
+        "SET24X80"
+      ],
+      "columns": 51,
+      "expect": [
+        "MicroPro DataStar  release 1.101",
+        "Enter name of form definition file"
+      ],
+      "notes": "Preinstalled for the Osborne-1 terminal; run under SET24X80 so the 80-column ORDER form fits. Opens the sample ORDER form, A enters ADD mode and typing 12315 fills the date field as 12/31/85 and moves on to the customer number field."
+    },
+    {
+      "id": "superwriter",
+      "title": "SORCIM SuperWriter 1.02 (VT52, 24x80)",
+      "url": "http://www.retroarchive.org/cpm/text/S_writer.zip",
+      "archive": "zip",
+      "format": "720k",
+      "base": {
+        "boot": "build/bootsect720.bin",
+        "system": "build/loader720.bin"
+      },
+      "members": [
+        "INSW.COM",
+        "INSW.HLP",
+        "INSW.OVL",
+        "INCRT.DAT",
+        "INMENU.DAT",
+        "INMENU1.DAT",
+        "INMENU2.DAT",
+        "SW.COM",
+        "SW.HLP",
+        "SW1.HLP",
+        "SW1.OVL",
+        "SW2.OVL",
+        "SW3.OVL",
+        "SW31.OVL",
+        "SW.DIC",
+        "FRED"
+      ],
+      "command": "INSW",
+      "frames": 3000,
+      "steps": [
+        {
+          "key": "enter",
+          "frames": 2000,
+          "expect": [
+            "SORCIM Installation Program"
+          ]
+        },
+        {
+          "key": "y",
+          "frames": 3000,
+          "expect": [
+            "Enter  d:filename"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 2000
+        },
+        {
+          "key": "enter",
+          "frames": 1500
+        },
+        {
+          "key": "c",
+          "frames": 2000,
+          "expect": [
+            "1. DEC VT52"
+          ]
+        },
+        {
+          "key": "1",
+          "frames": 2000
+        },
+        {
+          "key": "y",
+          "frames": 3000
+        },
+        {
+          "key": "enter",
+          "frames": 2000
+        },
+        {
+          "key": "x",
+          "frames": 2500
+        },
+        {
+          "key": "a",
+          "frames": 5000
+        },
+        {
+          "key": "y",
+          "frames": 5000,
+          "expect": [
+            "You may now use your installed SuperWriter."
+          ]
+        },
+        {
+          "text": "SW",
+          "frames": 3500,
+          "expect": [
+            "DEC VT52",
+            "Main Menu:"
+          ],
+          "screenshot": true
+        },
+        {
+          "key": "enter",
+          "frames": 2000
+        },
+        {
+          "text": "TEST.TXT",
+          "frames": 2000
+        },
+        {
+          "key": "y",
+          "frames": 3000,
+          "expect": [
+            "Enter Author's name:"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 1500
+        },
+        {
+          "key": "enter",
+          "frames": 1500
+        },
+        {
+          "text": "HELLO WORLD",
+          "frames": 2000,
+          "expect": [
+            "HELLO WORLD"
+          ]
+        },
+        {
+          "key": "shift+space",
+          "frames": 1500
+        },
+        {
+          "key": "s",
+          "frames": 2500,
+          "expect": [
+            "Save your document on disk:",
+            "13  Characters"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 3000,
+          "expect": [
+            "Documents Processed",
+            "A:TEST    .txt"
+          ]
+        },
+        {
+          "key": "space",
+          "frames": 1000
+        },
+        {
+          "key": "enter",
+          "frames": 2500,
+          "expect": [
+            "A>"
+          ]
+        },
+        {
+          "shell": "TYPE TEST.TXT",
+          "frames": 1500,
+          "expect": [
+            "HELLO WORLD"
+          ]
+        }
+      ],
+      "setup": [
+        "SET24X80"
+      ],
+      "columns": 51,
+      "expect": [
+        "Press RETURN to continue."
+      ],
+      "notes": "CRT distribution preinstalled for a Microbee: INSW selects DEC VT52 and patches SW.COM, SW2.OVL and SW.HLP, then SW creates TEST.TXT (the document-history prompts take RETURN), ESC S saves it and QUIT returns to A>."
+    },
+    {
+      "id": "peachtext",
+      "title": "PeachText 5000 2.11 (Epson QX-10, 24x80)",
+      "url": "http://www.retroarchive.org/cpm/text/peachtxt.zip",
+      "archive": "zip",
+      "format": "720k",
+      "base": {
+        "boot": "build/bootsect720.bin",
+        "system": "build/loader720.bin"
+      },
+      "members": [
+        "PTMENU.COM",
+        "PT.COM",
+        "EDIT.COM",
+        "PTHELP.DAT",
+        "PC.COM",
+        "PC.OVL",
+        "PC.HLP",
+        "WORK1.CAL",
+        "PRINT.COM",
+        "SP.COM",
+        "SP.PTR",
+        "PT.THE"
+      ],
+      "command": "PT",
+      "frames": 3000,
+      "steps": [
+        {
+          "text": "ED",
+          "frames": 3000,
+          "expect": [
+            "Enter document to edit:"
+          ]
+        },
+        {
+          "key": "enter",
+          "frames": 2000,
+          "expect": [
+            "Edit Status Screen",
+            "WORK.DOC"
+          ]
+        }
+      ],
+      "setup": [
+        "SET24X80"
+      ],
+      "columns": 51,
+      "expect": [
+        "PeachText 5000",
+        "System Type: Epson QX-10",
+        "Enter Selection:"
+      ],
+      "notes": "Epson QX-10 build (PT.COM 'for EPSON QX-10'; no installer or terminal driver in the archive). PT loads PTMENU, which draws the main menu correctly under SET24X80 (80 columns); ED asks for a document and EDIT.COM opens its Edit Status Screen for WORK.DOC, but it draws over the menu without clearing it and leaves stray characters ('lc', '\\'), so its screen control codes are not ones the console implements."
     }
   ]
 }
