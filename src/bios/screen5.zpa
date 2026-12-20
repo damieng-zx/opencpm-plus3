@@ -1916,51 +1916,215 @@ _lg_flip_shift:
     jp _page_out
 
 
+; @proc _clk_two
+;   Write A (0-99) as two decimal digits at DE, advancing DE.
+; @param %val:u8  a
+; @param %dst:u16 de
+; @out   de
+; @clobbers af,b,de
+; @end
+_clk_two:
+    ld b, 0
+.tens:
+    cp 10
+    jr c, .units
+    sub 10
+    inc b
+    jr .tens
+.units:
+    push af
+    ld a, b
+    add a, '0'
+    ld (de), a
+    inc de
+    pop af
+    add a, '0'
+    ld (de), a
+    inc de
+    ret
+
+
 ; @proc _clk_draw_b5
-;   Paint clk_text on row 23 from clk_col.  Screen paged in; returns
-;   paged out.
+;   Draw the status clock and, on a single drive, the mounted letter.
 ; @clobbers af,bc,de,hl,ix
 ; @end
 _clk_draw_b5:
-    ; Write the five cells into char_buffer first, then render them.
-    ld a, SCR_ROWS - 1
-    call _row_buf_addr          ; HL = row 23 in char_buffer
-    ld a, (clk_col)
-    ld e, a
-    ld d, 0
-    add hl, de
+    ld hl, (scb_minute)
+    ld (clk_shown), hl
+    call div_hl_60              ; A = hour 0-23, L = minute 0-59
+    ld c, l                     ; C = minute
+    ld de, clk_text
+    call _clk_two               ; hour digits, DE += 2
+    ld a, ':'
+    ld (de), a
+    inc de
+    ld a, c
+    call _clk_two               ; minute digits, DE += 2
+
+    ; Right-align on the row, leaving the last cell for the '>' marker.
+    ld a, (scr_cols)
+    sub 6
+    ld c, a
     ld de, clk_text
     ld b, 5
-.lb_copy:
-    ld a, (de)
-    ld (hl), a
-    inc hl
-    inc de
-    djnz .lb_copy
-
-    xor a
-    ld (clk_i), a
-.lb_render:
-    ld a, (clk_i)
-    ld e, a
-    ld d, 0
-    ld hl, clk_text
-    add hl, de
-    ld a, (hl)
-    ld b, a                     ; B = character
-    ld a, (clk_col)
-    add a, e                    ; C = clk_col + i
-    ld c, a
-    ld a, SCR_ROWS - 1
-    ld d, a                     ; D = row 23
-    call _render_char
-    ld a, (clk_i)
-    inc a
-    ld (clk_i), a
-    cp 5
-    jr nz, .lb_render
+    call status_text_b5
+    call drive_label_b5
     jp _page_out
 
+
+; @proc drive_label_b5
+;   The first and last cells are reserved for the 24x80 page markers.
+; @clobbers af,bc,de,hl
+; @end
+drive_label_b5:
+    ld a, (mounted_drive)
+    inc a
+    ret z
+    ld de, .label
+    ld bc, 11 * 256 + 2
+    jr status_text_b5
+.label:
+    db "Drive is @:"
+
+; @proc status_text_b5
+;   In: DE = text (@ denotes the mounted letter), B = length, C = column.
+;   Paint the bottom physical row without touching the terminal cursor.
+; @clobbers af,bc,de,hl
+; @end
+status_text_b5:
+    push bc
+    push de
+    ld a, SCR_ROWS - 1
+    call _row_buf_addr
+    pop de
+    pop bc
+    ld a, c
+    add a, l
+    ld l, a
+    jr nc, .next
+    inc h
+.next:
+    ld a, (de)
+    cp '@'
+    jr nz, .paint
+    ld a, (mounted_drive)
+    add a, 'A'
+.paint:
+    ld (hl), a
+    push hl
+    push bc
+    push de
+    ld b, a
+    ld d, SCR_ROWS - 1
+    call _render_char
+    pop de
+    pop bc
+    pop hl
+    inc hl
+    inc de
+    inc c
+    djnz .next
+    ret
+
+
+; @proc swap_disc_b5
+;   In: mounted_drive = requested logical disc, motor stopped, bank 5 in.
+;   Preserve row 23 even with the status line off or a viewport active.
+; @clobbers af,bc,de,hl
+; @end
+swap_disc_b5:
+    call deblock_invalidate
+    ld (LF_DIR_CNT), a
+    dec a
+    ld (cached_drive), a       ; a direct BIOS select can bypass BDOS
+    ld (fdc_current_track), a  ; re-establish the physical head position
+
+    ld de, swap_save
+    ld hl, 0x50E0              ; bitmap row 23, scan line 0
+.save:
+    push hl
+    ld bc, 32
+    ldir
+    pop hl
+    inc h
+    bit 3, h
+    jr z, .save
+    ld hl, 0x5AE0
+    ld bc, 32
+    ldir
+    push de
+    ld a, SCR_ROWS - 1
+    call _row_buf_addr
+    pop de
+    ld bc, 64
+    ldir
+
+    ld a, (scr_attr)
+    push af
+    ld a, DEFAULT_ATTR
+    ld (scr_attr), a
+    ld de, .prompt
+    ld bc, (.end_prompt - .prompt) * 256
+    call status_text_b5
+    pop af
+    ld (scr_attr), a
+
+    ; A held key or queued SUBMIT input must never confirm a disc change.
+    ; Direct matrix polling also works for BIOS callers with interrupts off.
+.release:
+    call swap_keys_b5
+    jr nz, .release
+.press:
+    call swap_keys_b5
+    jr z, .press
+.up:
+    call swap_keys_b5
+    jr nz, .up
+
+    ld hl, swap_save
+    ld de, 0x50E0
+.restore:
+    push de
+    ld bc, 32
+    ldir
+    pop de
+    inc d
+    bit 3, d
+    jr z, .restore
+    ld de, 0x5AE0
+    ld bc, 32
+    ldir
+    push hl
+    ld a, SCR_ROWS - 1
+    call _row_buf_addr
+    ex de, hl
+    pop hl
+    ld bc, 64
+    ldir
+    ld a, (stl_on)
+    or a
+    call nz, drive_label_b5
+    jp _page_out
+.prompt:
+    db " Insert disc @: and press a key "
+.end_prompt:
+
+
+; The boot copy of the common stub in bank 5 is dead after init.
+; Save eight scan lines, their attributes and up to 64 text cells there.
+swap_save equ SCREEN5_BASE + (common_image - screen5_image)
+    assert swap_save + 352 <= 0x8000
+
+; @proc swap_keys_b5
+; @out zero                    ; Z if all keyboard matrix keys are up
+; @clobbers af
+; @end
+swap_keys_b5:
+    xor a
+    in a, (0xFE)
+    and 31
+    cp 31
+    ret
 
 ; @proc _stl_mark_b5
 ;   Body of _stl_mark (lg_vis/lg_char set).  Screen paged in; returns

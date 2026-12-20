@@ -22,8 +22,8 @@ class StatusClock(unittest.TestCase):
         self.screen5 = source("src/bios/screen5.zpa")
 
     def test_the_row_is_drawn_from_scb_minute(self):
-        draw = self.screen[self.screen.index("_clk_draw:"):
-                           self.screen.index("_stl_draw:")]
+        draw = self.screen5[self.screen5.index("_clk_draw_b5:"):
+                            self.screen5.index("drive_label_b5:")]
         self.assertIn("scb_minute", draw)
         # Hour = minute / 60, remainder = minute % 60, both already in the
         # BDOS; the clock reuses them rather than dividing again.
@@ -67,23 +67,24 @@ class StatusClock(unittest.TestCase):
 
     def test_the_clock_stops_short_of_the_page_marker(self):
         """The '>' marker owns the last cell in 24x80."""
-        draw = self.screen[self.screen.index("_clk_draw:"):
-                           self.screen.index("_stl_draw:")]
+        draw = self.screen5[self.screen5.index("_clk_draw_b5:"):
+                            self.screen5.index("drive_label_b5:")]
         self.assertIn("sub 6", draw,
                       "the clock must start six cells from the edge")
 
     def test_the_bank5_renderer_pages_out(self):
         top = self.screen5[self.screen5.index("_clk_draw_b5:"):]
-        end = top.index("; @proc _stl_mark_b5")
-        self.assertIn("_row_buf_addr", top[:end])
-        self.assertIn("_render_char", top[:end])
-        self.assertTrue(top[:end].rstrip().endswith("jp _page_out"),
+        draw = top[:top.index("; @proc drive_label_b5")]
+        self.assertIn("call status_text_b5", draw)
+        self.assertTrue(draw.rstrip().endswith("jp _page_out"),
                         "bank-5 code must leave with jp _page_out")
+        text = top[top.index("status_text_b5:"):top.index("; @proc swap_disc_b5")]
+        self.assertIn("call _row_buf_addr", text)
+        self.assertIn("call _render_char", text)
 
     def test_state_lives_outside_the_image(self):
         """clk_* are bank-6 scratch, next to the other screen state."""
-        for name, addr in (("clk_shown", "0xA8E0"), ("clk_text", "0xA8E2"),
-                           ("clk_col", "0xA8E7"), ("clk_i", "0xA8E8")):
+        for name, addr in (("clk_shown", "0xA8E0"), ("clk_text", "0xA8E2")):
             self.assertIn(f"{name}:", self.screen)
             self.assertRegex(
                 self.screen,
@@ -92,7 +93,7 @@ class StatusClock(unittest.TestCase):
 
     def test_the_two_digit_formatter_handles_limits(self):
         body = self.screen[self.screen.index("_clk_two:"):
-                           self.screen.index("_stl_draw:")]
+                           self.screen.index("_clk_draw_b5:")]
         self.assertIn("cp 10", body)
         self.assertIn("sub 10", body)
 

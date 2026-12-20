@@ -18,10 +18,10 @@ Three +3 images are produced from the same system files, plus a data image:
 - `build/cpm3.dsk` — **distribution** (180K single-sided): system, the
   alternative 32-column font `SERIF32.CH8`, the
   utilities we build
-  (`SUBMIT`, `SCREEN`, `SET24X80`, `SETDEF`, `DATE`, `SHOWXDPB`, `DUMP`,
+  (`PIP`, `SUBMIT`, `SCREEN`, `SET24X80`, `SETDEF`, `DATE`, `SHOWXDPB`, `DUMP`,
   `FORMAT`, `DISKCOPY`, `DIR`, `ERASE`, `DEVICE`, `EDIT`, `STAT`, `SYSGEN`,
   `CRC`, `UNDELETE`, `SETKEYS`) and the local `references/binaries/`
-  utilities (BBC BASIC, ED, PIP, SET, SHOW, TYPE, ...).  No test programs.
+  utilities (BBC BASIC, ED, SET, SHOW, TYPE, ...).  No test programs.
 - `build/cpm3-dist720.dsk` — the same CP/M files on a **720K** PCW DS/DD
   disc, booted by the `-DDS720` boot sector and loader.  Nothing extra yet;
   it exists for the ~570K free it leaves a larger tool set.  No test
@@ -50,7 +50,7 @@ plan*.
 
 `references/binaries/` is optional third-party software added to all three +3
 images (that is how BBC BASIC gets onto the distribution disks).  Excluded:
-`SUBMIT.COM` and `RENAME.COM` (we build SUBMIT and the CCP has a built-in
+`PIP.COM`, `SUBMIT.COM` and `RENAME.COM` (we build PIP and SUBMIT and the CCP has a built-in
 REN), `NULU11.COM` (an LBR library manager), `PROFILE.SUB` (Amstrad's
 start-up script: it works, but auto-running it copies ~10K into the 16K C:
 RAM disk at every cold boot), and `SETKEYS.COM`/`RESET.KEY` (Locomotive code,
@@ -243,7 +243,7 @@ moved address updated.
 **Screen access (mode 2: banks 4,5,6,3)**:
 - **4000-7FFF**: Bank 5 — Screen RAM (paged in temporarily by `_page_in`/`_page_out`)
 - **5B00-62BF**: Bank 5 — 80x24 logical screen for 24x80 mode (`LG_BUF`), outside the bitmap/attributes
-- **62C0-7FFF**: Bank 5 — screen code that only runs paged in (`src/bios/screen5.zpa`, ~3.3K, staged in place by the loader); the immutable GENCOM helper and boot copy of the common stub follow it
+- **62C0-7FFF**: Bank 5 — screen code that only runs paged in (`src/bios/screen5.zpa`, staged in place by the loader); the immutable GENCOM helper and boot copy of the common stub follow it
 
 ### Banking (port 1FFD)
 - Mode 0 (`BANK0_1FFD=0x01`): banks 0,1,2,3 — TPA execution
@@ -308,11 +308,19 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   leave with a final `jp _page_out` and never call anything that switches
   banks (`tools/check_bank5.py` fails the build otherwise)
 - `src/bios/keyboard.zpa` — 8×5 matrix scan, ASCII mapping, debounce/repeat
+- On a single-drive +3, BIOS `sel_disk` prompts for A: or B: in unit 0.
+  `disk_drive` stays logical for BDOS, caches and geometry. Only `fdc_unit`
+  maps the physical head and controller commands. Raw XBIOS calls always
+  take physical units. `swap_disc_b5` saves row 23 over the spent bank-5
+  staging copy of the common stub. The CCP uses SCB offset 0Eh to avoid
+  requesting a swap just to check for `$$$.SUB`.
 - `src/bios/fdc765.zpa` — uPD765A driver with sector deblocking (512→128 byte);
   login detects the format from the sector-ID group and, for the 1-9 group,
   rebuilds the XDPB from the boot sector's 10-byte AMSDOS spec (so 10-sector
   42-track layouts work)
-- `src/fid/ramdisk.asm` — `RAMDISK.FID`, the 16K C: RAM disk driver
+- `src/fid/ramdisk.asm` — `RAMDISK.FID`, the 16K C: RAM disk driver.
+  The RAM7 descriptor at header offset 51 advertises the data range
+  available for copying when the disc is empty.
 - `src/bios/fontcopy.zpa` — bank-5 compatibility for PSF2AMS and SETFONT.
   `SCR_RUN_ROUTINE` redirects their recognised font transfers to the two
   bank-6 slots. The Locomotive destination at 3000h overlaps our BDOS.
@@ -333,6 +341,15 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   For a confirmed replacement, REN checks both files for read-only
   extents and keeps the destination under a free `RENBAK0?.TMP` name
   until F23 succeeds. On failure it attempts to restore the original name.
+- `src/tools/pip.asm` — `PIP.COM`, file copies, joins, CON: and LST: transfers
+  and interactive input. F152 parses operands, F17/F18 collect wildcard names
+  before file I/O, and F44 transfers up to 128 records per call. On a
+  single drive, PIP packs ordinary wildcard files into the TPA and can
+  borrow 119 records in bank 7 after checking the RAM7 descriptor, free
+  space and all C: directory slots. F48 drops cached sectors before
+  verification. Replacements use fresh PIPTMP0?.TMP and PIPBAK0?.TMP names.
+  `python3 tools/zx84_pip_test.py` checks live sectors on scratch images.
+  `tools/zx84_pip.py` separately tests a local DRI binary on a scratch image.
 - `src/tools/dir.asm` — `DIR.COM`, the option form of DIR that the CCP's
   built-in hands over (`FULL`, `SIZE`, `ATT`, `DIR`/`SYS`/`RO`/`RW`,
   `DRIVE=`, `USER=`, `EXCLUDE`, `NOSORT`, `LENGTH=`, `MESSAGE`, `NOPAGE`/`FF`,

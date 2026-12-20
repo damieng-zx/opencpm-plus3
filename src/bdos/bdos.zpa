@@ -400,7 +400,7 @@ bdos_efail_x:
 ; short transfer at EOF or a disk-full error is visible to the caller.
 ; CP/M 3 permits short transfers; this implementation completes the whole
 ; count when the data is available.  128 is a full 16K buffer, the largest
-; the range allows and the count PIP asks for; Z80ASM asks for 8 and gets
+; the range allows and the count DRI PIP asks for; Z80ASM asks for 8 and gets
 ; its whole source block in one call.
 
 ; @proc multi_read
@@ -1333,7 +1333,7 @@ logout_floppies:
 ; F13: Reset disk system
 ; F13: Reset Disk System
 ;   Resets cur_disk, login_vec, ro_vec, bdos_dma per CP/M spec.
-;   Re-logins drive A immediately so DPB cache and ALV are valid.
+;   Re-login A: unless that would eject virtual B: during a warm start.
 ; @proc bf_f13
 ; @param %param:u16 de
 ; @param %func:u8   c
@@ -1376,7 +1376,11 @@ bf_f13:
     ld (last_dir_drv), a
     call deblock_invalidate     ; drop the cached sector (A = 0 after)
 
-    ; Re-login drive A: caches DPH/DPB/ALV pointers and rebuilds ALV
+    ; The CCP resets on every warm start. Leave virtual B: in the drive
+    ; and defer the A: login to its first actual use in that case.
+    ld a, (mounted_drive)
+    dec a
+    jp z, bdos_eok
     xor a
     call select_drive
     jp bdos_eok
@@ -1540,7 +1544,7 @@ bf_f29:
 
 ; F30: Set File Attributes
 ;   In:  DE = FCB with attribute bits set in filename bytes 9-11 (bit 7)
-;   Out: HL = 0 (OK), 0xFF (not found)
+;   Out: HL = 0 (OK), 0xFF (missing, refused or directory write error)
 ;   Clobbers: AF, BC, DE, HL
 ; @proc bf_f30
 ; @param %fcb:u16   de
@@ -1560,7 +1564,7 @@ bf_f30:
 
     ; Scan directory for matching entries
     ld de, 0
-    ld bc, 0                   ; B = found count, C = don't-care
+    ld bc, 0                   ; B = found flag, C = don't-care
 .f30_scan:
     push de
     push bc
@@ -1569,87 +1573,27 @@ bf_f30:
     pop de
     jr c, .f30_done
 
-    ; Only entries for the current user (0xE5 = deleted).
-    ld a, (hl)
-    cp 0xE5
-    jr z, .f30_next
-    ld a, (cur_user)
-    cp (hl)
-    jr nz, .f30_next
-
-    ; Match name (bytes 1-8, ignoring attribute bits)
     push de
     push bc
-    push hl
-    push ix
-    pop de                     ; DE = fcb_buf
-    ; Compare bytes 1-8 (name) with bit 7 masked
-    ld c, 8
-    inc hl                     ; Skip user byte in dir entry
-    inc de                     ; Skip drive byte in FCB
-.f30_cmp_name:
-    ld a, (de)
-    and 0x7F
-    ld b, a
-    ld a, (hl)
-    and 0x7F
-    cp b
-    jr nz, .f30_no_match
-    inc hl
-    inc de
-    dec c
-    jr nz, .f30_cmp_name
-
-    ; Compare bytes 9-11 (type) with bit 7 masked
-    ld c, 3
-.f30_cmp_type:
-    ld a, (de)
-    and 0x7F
-    ld b, a
-    ld a, (hl)
-    and 0x7F
-    cp b
-    jr nz, .f30_no_match
-    inc hl
-    inc de
-    dec c
-    jr nz, .f30_cmp_type
-
-    ; Match — update attribute bits (bytes 9-11) in directory entry
-    pop hl                     ; HL = dir entry base
-    push hl
-    ld de, 9                   ; Offset to first type byte (T1)
-    add hl, de                 ; HL = &entry[9]
-    push ix
-    pop de
-    ld a, 9
-    add a, e
-    ld e, a                    ; DE = &fcb_buf[9]
-    ; Copy attribute bits: for each of 3 bytes, replace bit 7
-    ld c, 3
-.f30_set_attr:
-    ld a, (de)                 ; FCB byte (with desired attribute bit)
-    and 0x80                   ; Keep only attribute bit
-    ld b, a
-    ld a, (hl)                 ; Directory byte
-    and 0x7F                   ; Clear old attribute bit
-    or b                       ; Set new attribute bit
-    ld (hl), a
-    inc hl
-    inc de
-    dec c
-    jr nz, .f30_set_attr
-
+    ex de, hl
+    call match_user_file
+    jr nz, .f30_skip
+    ; The seven low bits already match, so copying the three type
+    ; bytes changes only RO, SYS and archive. Leave F1-F8 alone.
+    ld hl, 9
+    add hl, de
+    ex de, hl
+    ld hl, fcb_buf + 9
+    ld bc, 3
+    ldir
     call write_dir_entry
-
-    pop hl
     pop bc
     pop de
-    inc b                      ; Found count++
+    or a
+    jr nz, .f30_not_found
+    ld b, 1
     jr .f30_next
-
-.f30_no_match:
-    pop hl
+.f30_skip:
     pop bc
     pop de
 .f30_next:
@@ -1659,10 +1603,36 @@ bf_f30:
 .f30_done:
     ld a, b
     or a
-    jr z, .f30_not_found
-    jp bdos_eok
+    jp nz, bdos_eok
 .f30_not_found:
     jp bdos_efail
+
+; F30 and F99 compare an exact name across all extents of this user.
+; @proc match_user_file
+; @param %entry:u16 de
+; @out zero
+; @clobbers af,bc,hl
+; @end
+match_user_file:
+    push de
+    ex de, hl
+    ld a, (cur_user)
+    cp (hl)
+    jr nz, .done
+    inc hl
+    ld de, fcb_buf + 1
+    ld b, 11
+.loop:
+    ld a, (de)
+    xor (hl)
+    and 0x7F
+    jr nz, .done
+    inc hl
+    inc de
+    djnz .loop
+.done:
+    pop de
+    ret
 
 ; F31: Get DPB address
 ; @proc bf_f31
@@ -1799,27 +1769,12 @@ select_drive:
     ld e, 1                    ; Already logged in
 .do_login:
     push bc                    ; save drive in C — sel_disk clobbers BC on first-login
-    push de                    ; save login flag
-    call sel_disk              ; In: C = drive. Out: HL = DPH (0 = error).
-    pop de
+    call sel_disk              ; first selection also probes the geometry
     pop bc
     ld a, h
     or l
-    jp z, .sb_err              ; Invalid drive — return CF=1
-
-    ; On first login of this drive, probe the disc format so the XDPB
-    ; reflects what's actually inserted (Freeze=FF makes re-login a no-op).
-    ld a, e
-    or a
-    jr nz, .skip_login         ; E=1 → already logged in this session
-    bit 1, c
-    jr nz, .skip_login         ; non-FDC drives provide their own SELDSK/login
-    push hl                    ; save DPH (fdc_login clobbers HL, IX)
-    push bc                    ; save drive in C (fdc_login clobbers BC)
-    call fdc_login
-    pop bc
-    pop hl
-.skip_login:
+    jr z, .sb_err
+    push hl                    ; keep this DPH while updating login_vec
 
     ; Mark drive as logged in (C = drive, preserved)
     ld a, c
@@ -1842,13 +1797,7 @@ select_drive:
     ld h, a
     ld (login_vec), hl
 
-    ; Re-fetch DPH from BIOS (we clobbered HL with login_vec work above;
-    ; C still = drive). Passing E=1 skips the fdc_login side-effect.
-    ld e, 1
-    call sel_disk
-    ld a, h
-    or l
-    jr z, .sb_err
+    pop hl
 
     ; CP/M 3 DPH: XLT(2), scratch(9), MF(1), DPB(2) at +12, CSV(2) at +14,
     ; ALV(2) at +16, then DIRBCB, DTABCB, HASH and HBANK (unused here)
@@ -2667,6 +2616,7 @@ f20_body:
 ;   In:  DE = FCB
 ;   Out: A = 0 (OK), 1 (directory full), 2 (disk full or R/O), 0xFF (error)
 ;        H = 0 on success, records committed before a failure otherwise
+;   F21, F34 and F40 clear the archive bit on each written extent.
 ;   F44 counts above one advance DMA by 128 per completed record. Floppy
 ;   writes share one metadata update per extent. On a data error or full
 ;   disk commit the successful prefix. A failed commit releases only the
@@ -2811,6 +2761,7 @@ bf_f21_core:
 
 .wseq_no_adv:
     ; Publish the extent only after its directory write succeeds.
+    ld a, 1                    ; written extent is no longer archived
     call close_dir_update
     or a
     call nz, release_write_blocks
@@ -3103,6 +3054,7 @@ wseq_close_cur:
     ld a, 0xFF
     ret
 .commit:
+    xor a                      ; plain close preserves the archive bit
     jp close_dir_update
 
 ; zero_fill_block — Fill a newly allocated data block with zeros
@@ -3794,6 +3746,7 @@ create_fcb_extent:
 
 
 ; F34: Write Random
+;   A successful write clears the archive bit of the modified extent.
 ;   In:  DE = FCB (R0/R1/R2 set)
 ;   Out: A = 0 (OK), 2 (disk full or R/O), 5 (directory full),
 ;        6 (out of range), FFh (I/O error)
@@ -4152,7 +4105,7 @@ div_hl_bc:
 ;   reads and writes the same byte.  F20/F21 apply it; the random
 ;   functions always transfer a single record.  The whole 1..128 range is
 ;   accepted, 128 being a full 16K buffer, which is what CP/M 3 documents
-;   and what PIP asks for.  An invalid count falls back to one record
+;   and what DRI PIP asks for.  An invalid count falls back to one record
 ;   rather than leaving a stale larger value.
 ; @proc bf_f44
 ; @param %param:u16 de
@@ -4319,8 +4272,8 @@ bf_f47:
     jp fn_wboot
 
 
-; F48: Flush Buffers
-;   Out: A = 0
+; F48: Flush Buffers and discard clean sectors for readback verification
+;   Out: A = 0 (OK), 0xFF (write error)
 ;   Clobbers: AF, DE, BC, HL
 ; @proc bf_f48
 ; @param %param:u16 de
@@ -4333,6 +4286,9 @@ bf_f48:
     pop de
     pop bc
     call flush_deblock
+    or a
+    jp nz, bdos_efail
+    call deblock_invalidate
     jp bdos_eok
 
 
@@ -5401,6 +5357,7 @@ bf_f112:
 
 
 ; F99: Truncate File
+;   Shortening a file clears the archive bit of extent zero.
 ;   In:  DE = FCB; R0/R1/R2 = the number of the file's new LAST record, so
 ;        the new length is R + 1 records (CP/M 3: "sets the last record of a
 ;        file to the random record number")
@@ -5451,7 +5408,7 @@ bf_f99:
     call read_dir_entry
     jr c, .p1_done
     ex de, hl                   ; DE = entry
-    call f99_match_de
+    call match_user_file
     jr nz, .p1_next
     ld a, 1
     ld (f99_found), a
@@ -5497,7 +5454,7 @@ bf_f99:
     ld a, l
     cp e
     jr c, .p2_start
-    jr z, .p2_start
+    jp z, .p2_done
     jp .f99_err
 
     ; --- pass 2: cut the extents ---------------------------------------
@@ -5510,9 +5467,24 @@ bf_f99:
     jp c, .p2_done
     ex de, hl                   ; DE = entry
     ld (f99_entry), de
-    call f99_match_de
+    call match_user_file
     jp nz, .p2_next
-    call extent_base            ; HL = base
+    call extent_base
+    ld a, h
+    or l
+    jr nz, .p2_cut
+    ; Even a cut at a 16K boundary invalidates the file's archive.
+    ld hl, 11
+    add hl, de
+    bit 7, (hl)
+    jr z, .p2_zero
+    res 7, (hl)
+    call write_dir_entry
+    or a
+    jp nz, .f99_err
+.p2_zero:
+    ld hl, 0
+.p2_cut:
     ld de, (f99_target)
     ld a, h
     cp d
@@ -5626,47 +5598,6 @@ bf_f99:
 
 .f99_err:
     jp bdos_efail
-
-
-; @proc f99_match_de
-; @param %entry:u16 de
-; @out   zero
-; @clobbers af,bc,de,hl
-; @end
-; f99_match_de — Z set when the directory entry at DE belongs to IX's file.
-f99_match_de:
-    push de
-    ex de, hl
-    ld a, (hl)
-    cp 0xE5
-    jr z, .no
-    ld b, a
-    ld a, (cur_user)
-    cp b
-    jr nz, .no
-    inc hl
-    push ix
-    pop de
-    inc de
-    ld b, 11
-.loop:
-    ld a, (de)
-    and 0x7F
-    ld c, a
-    ld a, (hl)
-    and 0x7F
-    cp c
-    jr nz, .no
-    inc hl
-    inc de
-    djnz .loop
-    pop de
-    xor a                       ; Z set = match
-    ret
-.no:
-    pop de
-    or 1                        ; Z clear = no match
-    ret
 
 
 ; @proc extent_base
@@ -6386,16 +6317,32 @@ bf_f16:
 ; @clobbers af,bc,de,hl,iy
 ; @end
 ; close_dir_update — Find directory entry matching FCB and update it
-;   In:  IX = fcb_buf (with correct EX, S2, RC, alloc map)
+;   In:  A = 1 after writing data, 0 for a close. IX = fcb_buf
 ;   Out: A = 0 (written, unchanged or no entry), 2 (read-only drive),
 ;        0xFF (BIOS write error)
 ;   Clobbers: AF, BC, DE, HL
 ; ------------------------------------------------------------------
 close_dir_update:
+    push af                    ; A = 1 after a write, 0 on close
     call find_fcb_entry        ; HL = the extent's entry
+    pop bc
     ret c                      ; directory read error (A = FFh)
     jr nz, .cl_ok              ; none: nothing to record (see bf_f16)
-    ld de, 15
+    ; Even an in-place rewrite with no RC/map change invalidates a backup.
+    ld de, 11
+    add hl, de
+    ld a, b
+    or a
+    jr z, .cl_clean
+    res 7, (ix + 11)
+    bit 7, (hl)
+    jr z, .cl_clean
+    res 7, (hl)
+    jr .cl_rc
+.cl_clean:
+    ld b, 0
+.cl_rc:
+    ld de, 4
     add hl, de                 ; HL = &entry[15] (RC)
     push ix
     pop de
@@ -6405,11 +6352,14 @@ close_dir_update:
     jr nc, .cl_nc
     inc d                      ; DE = &FCB[15]
 .cl_nc:
-    ; Only an extent whose RC or allocation map changed is written back,
+    ; Only an extent whose archive bit, RC or allocation changed is written,
     ; so closing a file that was only read never writes the directory
     ; (and works on a read-only drive).
     push hl
     push de
+    ld a, b
+    or a
+    jr nz, .cl_changed
     ld b, 17
 .cl_cmp:
     ld a, (de)

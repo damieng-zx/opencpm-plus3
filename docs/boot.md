@@ -144,14 +144,19 @@ addresses before computing the file offsets.
 
 | Region                  | Used   | Window               | Slack |
 |-------------------------|--------|----------------------|-------|
-| `CPM3.SYS` head         | 16,293 | 16,384 (`C000-FFFF`) | 91    |
+| `CPM3.SYS` head         | 16,284 | 16,384 (`C000-FFFF`) | 100   |
 | common stub             | 2,032  | 2,048 (`F600-FDFF`)  | 16    |
-| bank-5 screen code      | 3,624  | 7,488 (`62C0-7FFF`)  | 3,864 |
+| bank-5 screen code      | 3,872  | 7,488 (`62C0-7FFF`)  | 3,616 |
 | GENCOM helper           | 867    | 2,048 (`1800-1FFF`)  | 1,181 |
-| `CPM3C.SYS` (combined)  | 6,523  | 7,168 (staging)      | 645   |
-| `CCP.COM` before history | 3,547 | 3,840 (`B000-BEFF`)  | 293   |
+| `CPM3C.SYS` (combined)  | 6,771  | 7,168 (staging)      | 397   |
+| `CCP.COM` before history | 3,554 | 3,840 (`B000-BEFF`)  | 286   |
 | loader (180K)           | 1,605  | 8,704 (17 sectors)   | 7,099 |
 | loader (720K, `-DDS720`)| 1,616  | 8,704 (17 sectors)   | 7,088 |
+
+After init copies the common stub to bank 3, its staging copy in bank 5
+provides 352 bytes for the single-drive swap prompt. The BIOS saves the
+bottom row's 256 bitmap bytes, 32 attributes and up to 64 text cells
+there. The adjacent GENCOM helper stays intact.
 
 The build prints these budgets on every run (`tools/check_layout.py`); the
 table is a snapshot.
@@ -323,7 +328,7 @@ program over the CCP and helper. Only a complete read reaches
 | `0000-3FFF` | Bank 4. BIOS jump table at 0000, then state, drivers, font/CCP/FID loaders, BDOS. Asserted ≤ 16K (`system_end <= 0x4000`). |
 | `0038`      | ISR vector — JP isr_handler (in common memory).           |
 | `4000-7FFF` | Bank 7. C: RAM disk (16K) when RAMDISK.FID is loaded. Until boot is over, the loader's copy of the boot disc's directory sits at `4400`, after C:'s directory block. |
-| `8000-BFFF` | Bank 6. FONT51 at `8000`, FONT32 at `8800`, RAMDISK.FID at `9000` if loaded, FONT64 at `9400`, FDC login probes and raw transfers at `9C00`, directory sector at `9E00` (shared with `DD_CHECK_SECTOR` and F10); text/scroll buffers at `A000-A5FF`; BIOS/BDOS scratch at `A600-A6FF` and `A82D-A83C`; row-address table at `A700`, CSV/ALV at `A740-A82C`; screen cursor/ESC scratch at `A730-A739` and viewport scratch at `A73A-A73F`; loader-staged screen row table at `A890-A8BF`; status-line flag at `A8C0`, 24x80 state at `A8C1-A8DF`, status-line clock state at `A8E0-A8E8`; `KM_SET_KEY` translation table at
+| `8000-BFFF` | Bank 6. FONT51 at `8000`, FONT32 at `8800`, RAMDISK.FID at `9000` if loaded, FONT64 at `9400`, FDC login probes and raw transfers at `9C00`, directory sector at `9E00` (shared with `DD_CHECK_SECTOR` and F10); text/scroll buffers at `A000-A5FF`; BIOS/BDOS scratch at `A600-A6FF` and `A82D-A83C`; row-address table at `A700`, CSV/ALV at `A740-A82C`; screen cursor/ESC scratch at `A730-A739` and viewport scratch at `A73A-A73F`; loader-staged screen row table at `A890-A8BF`; status-line flag at `A8C0`, 24x80 state at `A8C1-A8DF`, status-line clock state at `A8E0-A8E6`; `KM_SET_KEY` translation table at
 `A900-A99F`, `KM_SET_EXPAND` slots at `A9A0-AD7F`, FCB shadow at `AD80-ADA3`, loader hand-off at `A860-A865`; staged `CCP.COM` at
 `B000-BFFF`. |
 | `F600-FFFF` | Bank 3. Common stub at `F600-FDFF` and floppy data sector at `FE00-FFFF`. |
@@ -423,6 +428,22 @@ change or C: is used: console input (the first prompt, or a program asking
 for another disc), any XBIOS call, any write and selecting C: each clear
 `LF_DIR_CNT`, and nothing sets it again until the next boot.
 
+For single-drive copies, `RAMDISK.FID` advertises a scratch range in
+header bytes 51–58 at `9033h`. The four bytes `RAM7` precede two
+little-endian words, start `4400h` and exclusive end `7F80h`. This
+leaves the directory block and final record containing the initialisation
+signature untouched. The descriptor lives in the driver because a file
+using the last block can overwrite the signature on the medium.
+
+PIP requires this exact descriptor, all 120 data records free (F46) and
+all 32 directory entries deleted. Selecting C: for F46 retires the boot
+directory copy before PIP uses XMOVE/MOVE. With no resident extensions,
+a verified single-file copy has 457 records in the TPA (`1100h–F57Fh`)
+and can borrow 119 more, for 576 records or 72 KiB. Without readback or
+bank moves the 512-byte sector buffer at `0F00h` can hold four extra
+records of a single file. PIP leaves the final 128 bytes below the first
+reserved page for the stack.
+
 The floppy data sector stays visible in both TPA and system mode.
 `deliver_fdc_data` pages the TPA in once for a 128-byte record or an aligned
 512-byte sector and restores the system mapping and interrupt state after
@@ -438,6 +459,7 @@ transfer over its own zero record.
 
 | Address  | What                          | Why pinned                                                       |
 |----------|-------------------------------|------------------------------------------------------------------|
+| `0xF60E` | `scb_swap_drive` | CCP hint for the idle submit check, pinned by `CCP_SWAP_ADDR`. |
 | `0xF6FB` | `isr_tick`                    | edit.asm `ISR_TICK` (BREAK-prefix timeout); assert at common.zpa. |
 | `0xF700` | `bios_visible`                | BIOS jump table on a page boundary: programs build an entry address with `LD L,3*n` on the page of (0001h) (WordStar 4.0). Assert at common.zpa. |
 | `0xF97A` | `copy_record_to_tpa`          | RAMDISK.FID hardcodes it; assert at common.zpa.              |

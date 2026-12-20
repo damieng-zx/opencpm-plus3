@@ -63,6 +63,7 @@ def main() -> int:
     scratch = ROOT / "build" / "pip-test.dsk"
     shutil.copyfile(base, scratch)
     image = mkdsk.DSKImage().load(scratch)
+    image.delete_cpm_file("PIP.COM")  # replace our utility only on the scratch disk
     if image.add_cpm_file("PIP.COM", src.read_bytes()) is False:
         print("error: could not add PIP.COM to the scratch image",
               file=sys.stderr)
