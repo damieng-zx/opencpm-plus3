@@ -22,9 +22,9 @@ for the current image sizes.
 | **Zork I** | Revision 88 | Boots, prints the Zork banner, reaches “West of House” | Large `.DAT` file, random reads |
 | **Zork II** | Release 48 | Banner, “Inside the Barrow”, inventory, `save` writes `ZORK2.SAV`, `quit` returns to `A>` | Large `.DAT` reads plus a save-file write |
 | **Zork III** | Release 17 | Paged intro (one More prompt), save and quit | Same engine as Zork I/II |
-| **Infocom save/restore** | Hitchhiker's, Planetfall, Starcross | `save`, two turns, a second `save` over the same name, `quit`, then `DIR [SIZE]` shows one file in unchanged blocks and one new directory entry; `restore` in a fresh session returns to the second save's turn count | Covers `F19` (per-extent delete), `F21` (extent/block reuse on rewrite), `F22` (refuse an existing name) and `F16` (close). All three saves are 11-15K, a single 16K extent |
+| **Infocom save/restore** | Hitchhiker's, Planetfall, Starcross | Check the score on the right page after `inventory` in 24x80. Save, take two turns, overwrite the save and quit. `DIR [SIZE]` shows one new directory entry and no extra blocks from the overwrite. Restoring in a fresh session returns to the second save's turn count. | Covers F19 (per-extent delete), F21 (block reuse), F22 (refuse an existing name) and F16 (close). Each 11–15K save fits in one 16K extent. |
 | **ZSID** | 1.4 | Loads a `.COM`, `D100` dumps memory, `G0` warm-boots | Debugger file load and console output |
-| **SuperCalc** | 1.05 | Banner, grid, cell entry, `/Q` + `Y` quit | `SCHAZ15.COM`, the Hazeltine build: the console does not decode Hazeltine's `~` lead-in codes, so the banner and grid are drawn out of place with stray `~` characters (the package's `INSTALL.COM` can build a VT52 `SC.COM` instead). Saving a `.CAL` fails its “program diskette” media check |
+| **SuperCalc** | 1.05 | Install DEC VT52 on `SCHAZ15.COM`, enter `123` in A1, check B1 and columns G/H, quit with `/Q` and `Y` | 24x80. Use the [installer sequence](realworld-suite.md#supercalc-105) on a scratch disk. Saving a `.CAL` file fails the program diskette check |
 | **WordMaster** | 1.07A | Banner, edit, `BREAK` (Caps+Space = ESC) to leave insert mode, `E` saves, `TYPE` shows the text | Uses the official +3 BREAK mapping |
 | **dBASE II** | 2.43 | Starts, date prompt, dot prompt, `QUIT` returns to `A>` | FCB random I/O, overlays |
 | **Multiplan** | 1.05 | Banner, command bar, 80-column grid; the 24x80 variant flips to the right half | Needs the `MP80` data overlay; terminal escapes leave artifacts |
@@ -32,7 +32,7 @@ for the current image sizes.
 | **Microsoft COBOL-80** | 4.65 | `COBOL` compiles `=HELLO`, `L80` links it, `HELLO` prints `HELLO, WORLD` | Full chain on a 720K image: the set does not fit the 174 KB data area of a 180K disc. Use `mscobol.zip`, which carries `CRTDRV.REL` |
 | **3CLCK** | 2.10 | Extractor writes `CLOCK.FID`/`CLOCK.F64`/`CLOCK.DOC`/`CLOCKCLR.COM`; CLOCKCLR reports the FID state | The clock FID is not loaded at boot; see below |
 | **BDS C** | 1.60 | `CC HELLO.C` compiles to `HELLO.CRL`, `CLINK HELLO` links it, and `HELLO` prints `HELLO, WORLD` | Full chain. `DEFF2.CRL` (the part-II library) must be on the disk or `CLINK` stops at `Missing function(s): PUTCHAR` |
-| **SuperCalc2** | 1.00 | Starts and prints the SuperCalc2 banner/version | Its VT-100 output (`ESC[?3h`, `ESC[2J`, `ESC[H`) is consumed by the [CSI subset](ansi-subset.md), and SGR takes effect: the column-header row draws bright and the current-column marker reversed |
+| **SuperCalc2** | 1.00 | Banner, grid, bright header, reversed cell and right-page columns G/H | The [VT-100 subset](ansi-subset.md) positions the grid. In 24x80 the help prompt fits, but a page flip changes the background brightness and loses the cell highlight |
 | **Microsoft BASIC-80** | 5.21 | Banner, `Ok` prompt, runs `HELLO.BAS` and prints `REAL OK` | Needs the page-zero memory ceiling at `0006h` to point at the TPA top |
 | **Turbo Pascal** | 3.0A | Banner, `Include error messages (Y/N)?`, loads `TURBO.MSG`, IDE menu and Work file prompt | 80-column IDE wraps on the 51-column screen; TINST+`SCREEN 64` or `turbo3_80` (24x80) fit it, though Kaypro escapes leave stray `1` characters |
 | **WordStar** | 3.0 | Banner and no-file menu appear; `INSTALL` patches terminals and writes `WS.COM` | 80-column layout wraps on the 51-column screen by default; `wordstar30_80` runs it under `SET24X80`, where the menu and right half are readable (Visual 200 escape artifacts remain) |
@@ -96,9 +96,10 @@ for the current image sizes.
 
 ## Screenshots
 
-Each package as the automated run left it, at 64 columns unless the caption
-says 24x80 (those show the left half).  `zx84_realworld.py --screenshots`
-writes them; see [realworld-suite.md](realworld-suite.md#running-it).
+The runner captures a selected step from each package. In 24x80, EXTEND+Enter
+switches between two overlapping views. The **Right page** links show the
+remaining columns at the same step. See [the harness instructions](realworld-suite.md#running-it)
+to reproduce the screenshots.
 
 ### Languages and development tools
 
@@ -116,8 +117,8 @@ writes them; see [realworld-suite.md](realworld-suite.md#running-it).
 | | | |
 |---|---|---|
 | <img src="images/compat/wordstar30_80.png" width="272" alt="WordStar 3.0 (24x80)"><br>WordStar 3.0 (24x80) | <img src="images/compat/wordmaster.png" width="272" alt="WordMaster 1.07A"><br>WordMaster 1.07A | <img src="images/compat/vedit.png" width="272" alt="VEDIT Plus 2.33"><br>VEDIT Plus 2.33 |
-| <img src="images/compat/magicwand.png" width="272" alt="Magic Wand 1.1"><br>Magic Wand 1.1 | <img src="images/compat/tmaker.png" width="272" alt="T/Maker 4.03"><br>T/Maker 4.03 | <img src="images/compat/supercalc2.png" width="272" alt="SuperCalc2 1.00"><br>SuperCalc2 1.00 |
-| <img src="images/compat/supercalc1.png" width="272" alt="SuperCalc 1.05 (Hazeltine build)"><br>SuperCalc 1.05 (Hazeltine build) | <img src="images/compat/multiplan_80.png" width="272" alt="Multiplan 1.05 (24x80)"><br>Multiplan 1.05 (24x80) | <img src="images/compat/microstat.png" width="272" alt="MicroStat 3.0"><br>MicroStat 3.0 |
+| <img src="images/compat/magicwand.png" width="272" alt="Magic Wand 1.1"><br>Magic Wand 1.1 | <img src="images/compat/tmaker.png" width="272" alt="T/Maker 4.03"><br>T/Maker 4.03 | <img src="images/compat/supercalc2_80.png" width="272" alt="SuperCalc2 1.00 (24x80, left page)"><br>SuperCalc2 1.00 (24x80)<br>[Right page](images/compat/supercalc2_80-right.png) |
+| <img src="images/compat/supercalc1.png" width="272" alt="SuperCalc 1.05 VT52 (24x80, left page)"><br>SuperCalc 1.05 VT52 (24x80)<br>[Right page](images/compat/supercalc1-right.png) | <img src="images/compat/multiplan_80.png" width="272" alt="Multiplan 1.05 (24x80)"><br>Multiplan 1.05 (24x80) | <img src="images/compat/microstat.png" width="272" alt="MicroStat 3.0"><br>MicroStat 3.0 |
 | <img src="images/compat/dbase2.png" width="272" alt="dBASE II 2.43"><br>dBASE II 2.43 | <img src="images/compat/dbase24.png" width="272" alt="dBASE II 2.4"><br>dBASE II 2.4 | <img src="images/compat/friday.png" width="272" alt="Friday! 1.0"><br>Friday! 1.0 |
 | <img src="images/compat/cardfile.png" width="272" alt="CardFile 1.2"><br>CardFile 1.2 | <img src="images/compat/whatsit.png" width="272" alt="WHATSIT?"><br>WHATSIT? | <img src="images/compat/superwriter.png" width="272" alt="SuperWriter 1.02 (24x80)"><br>SuperWriter 1.02 (24x80) |
 | <img src="images/compat/datastar.png" width="272" alt="DataStar 1.101 (24x80)"><br>DataStar 1.101 (24x80) | <img src="images/compat/perfectwriter.png" width="272" alt="Perfect Writer 1.03 (24x80)"><br>Perfect Writer 1.03 (24x80) | <img src="images/compat/peachtext.png" width="272" alt="PeachText 5000 2.11 (24x80)"><br>PeachText 5000 2.11 (24x80) |
@@ -128,7 +129,7 @@ writes them; see [realworld-suite.md](realworld-suite.md#running-it).
 | | | |
 |---|---|---|
 | <img src="images/compat/zork1.png" width="272" alt="Zork I"><br>Zork I | <img src="images/compat/zork2.png" width="272" alt="Zork II"><br>Zork II | <img src="images/compat/zork3.png" width="272" alt="Zork III"><br>Zork III |
-| <img src="images/compat/hitchhiker.png" width="272" alt="Hitchhiker's Guide"><br>Hitchhiker's Guide | <img src="images/compat/planetfall.png" width="272" alt="Planetfall"><br>Planetfall | <img src="images/compat/starcross.png" width="272" alt="Starcross"><br>Starcross |
+| <img src="images/compat/hitchhiker.png" width="272" alt="Hitchhiker's Guide (24x80, left page)"><br>Hitchhiker's Guide (24x80)<br>[Right page](images/compat/hitchhiker-right.png) | <img src="images/compat/planetfall.png" width="272" alt="Planetfall (24x80, left page)"><br>Planetfall (24x80)<br>[Right page](images/compat/planetfall-right.png) | <img src="images/compat/starcross.png" width="272" alt="Starcross (24x80, left page)"><br>Starcross (24x80)<br>[Right page](images/compat/starcross-right.png) |
 | <img src="images/compat/advent.png" width="272" alt="Colossal Cave Adventure"><br>Colossal Cave Adventure | <img src="images/compat/adventur80.png" width="272" alt="Adventure (Manygame)"><br>Adventure (Manygame) | <img src="images/compat/nemesis12.png" width="272" alt="Nemesis 1.2"><br>Nemesis 1.2 |
 | <img src="images/compat/mscp.png" width="272" alt="MSCP 1.4"><br>MSCP 1.4 | <img src="images/compat/sargon21.png" width="272" alt="Sargon 2.1"><br>Sargon 2.1 | <img src="images/compat/othello.png" width="272" alt="Othello"><br>Othello |
 | <img src="images/compat/star.png" width="272" alt="STAR"><br>STAR | <img src="images/compat/hunt.png" width="272" alt="Hunt"><br>Hunt | <img src="images/compat/ccgames_mb.png" width="272" alt="Creative Computing (Hamurabi)"><br>Creative Computing (Hamurabi) |
@@ -184,9 +185,10 @@ appearing in the character buffer as text.  SuperCalc2 1.00 emits `ESC[?3h`,
 the escapes.  Its SGR requests (`ESC[0m`, `ESC[1m`, `ESC[7m`) set the Spectrum
 attribute: the 51-column run draws 64 bright cells (the column headers) and 6
 reversed ones (the current-column marker in row 1, columns 2-7) instead of 768
-identical `0F` cells.  Both SuperCalc2 packages assert the attributes at run
-time; the 80-column variant checks the bright cells only, because
-EXTEND+Enter leaves the reversed part of row 1 outside the visible window.
+identical `0F` cells. Both the [51-column run](images/compat/supercalc2.png)
+and the 24x80 run check those attributes on the initial grid. In 24x80
+the page redraw uses a single attribute, so flipping back loses the reversed
+marker.
 
 
 ## Debuggers and RST 7
@@ -372,7 +374,7 @@ the editor for 64 columns.
 
 ### Spreadsheets, business and databases
 
-- [x] SuperCalc (original) - works; .CAL save blocked by its media check (automated)
+- [x] SuperCalc 1.05 - VT52, 24x80, cell entry and quit (`supercalc1`). The disk check blocks .CAL saves
 - [x] Microsoft Multiplan 1.05 - works (automated; 24x80 variant too)
 - [ ] Plan-80 - investigated, see [PLAN80 and PASCAL/M](#plan80-and-pascalm);
   the PASCAL/M segment loader reports a missing Proc/Seg even though both
@@ -440,6 +442,7 @@ the editor for 64 columns.
 ```bash
 python3 tools/zx84_realworld.py --list
 python3 tools/zx84_realworld.py --package zork1 dbase2 supercalc2
+python3 tools/zx84_realworld.py --package supercalc1 supercalc2_80 hitchhiker planetfall starcross --screenshots docs/images/compat
 python3 tools/zx84_realworld.py --package mbasic turbo3 wordstar30
 ```
 

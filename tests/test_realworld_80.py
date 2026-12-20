@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import unittest
+from unittest.mock import Mock
 
 from .layout import ROOT, source
 
@@ -81,6 +82,32 @@ class RealWorld24x80(unittest.TestCase):
                      if s.get("key") == "shift+sym+enter"]
             self.assertTrue(flips, pid)
             self.assertTrue(any(s.get("expect") for s in flips), pid)
+
+    def test_gallery_pairs_start_on_the_left_and_flip_right(self):
+        for pid in ("supercalc1", "supercalc2_80", "hitchhiker",
+                    "planetfall", "starcross"):
+            with self.subTest(package=pid):
+                pkg = self.packages[pid]
+                self.assertEqual(pkg["setup"], ["SET24X80"])
+                steps = pkg["steps"]
+                left, = [i for i, step in enumerate(steps) if step.get("screenshot")]
+                right = steps[left + 1]
+                self.assertTrue(right["screenshot_right"])
+                self.assertEqual(right["key"], "shift+sym+enter")
+                self.assertTrue(right["expect"])
+                self.assertEqual(steps[left + 2]["key"], "shift+sym+enter")
+
+    def test_supercalc_installs_vt52_on_the_105_executable(self):
+        pkg = self.packages["supercalc1"]
+        self.assertEqual(pkg["command"], "INSTALL")
+        self.assertTrue({"INSTALL.COM", "INSTALL.DAT", "INSTALL.OVL",
+                         "SCHAZ15.COM", "SC.OVL"}.issubset(pkg["members"]))
+        self.assertIn("A:SCHAZ15", [step.get("text") for step in pkg["steps"]])
+        launch, = [s for s in pkg["steps"] if s.get("shell") == "SCHAZ15"]
+        self.assertIn("VT - 52", launch["expect"])
+        cell, = [s for s in pkg["steps"] if s.get("screenshot")]
+        self.assertEqual(cell["text"], "123")
+        self.assertIn("> B1", cell["expect"])
 
     def test_runner_supports_setup(self):
         runner = source("tools/zx84_realworld.py")
@@ -169,13 +196,13 @@ class RealWorld24x80(unittest.TestCase):
         self.assertEqual(wanted[0].get("4F"), 64)   # bright column headers
         self.assertEqual(wanted[0].get("79"), 6)    # reversed cell marker
 
-        # The 80-column variant can only see the bright ones.
+        # The 80-column run checks the marker before flipping to the right.
         sc2_80 = self.packages["supercalc2_80"]
         wanted80 = [s.get("expect_attrs") for s in sc2_80.get("steps", [])]
         wanted80 = [w for w in wanted80 if w]
         self.assertTrue(wanted80, "supercalc2_80 must assert its SGR attributes")
         self.assertEqual(wanted80[0].get("4F"), 64)
-        self.assertNotIn("79", wanted80[0])
+        self.assertEqual(wanted80[0].get("79"), 6)
 
     def test_docs_do_not_claim_sgr_is_ignored(self):
         for name in ("docs/compatibility.md", "docs/realworld-suite.md"):
@@ -292,6 +319,44 @@ class ScreenReaderModes(unittest.TestCase):
         self.assertEqual(len(win), 51)
         want = "".join(chr(0x41 + (c % 26)) for c in range(29, 80))
         self.assertEqual(win, want, "window must start at lg_off")
+
+    def test_right_page_checks_the_window_even_without_screenshots(self):
+        Fake, addr = self._reader()
+        cells = {}
+        self._bank(cells, 4, addr["scr_cols"], [51])
+        self._bank(cells, 6, addr["mode80"], [1])
+        self._bank(cells, 6, addr["lg_off"], [0])
+        self._bank(cells, 5, addr["LG_BUF"], b"Left".ljust(70) + b"Score: 0/1"
+                   + b" " * (80 * 23))
+        r = Fake(cells, addr)
+        r.mcp = Mock()
+        r.shots = False
+        r.fixed_waits = False
+        step = {"key": "shift+sym+enter", "expect": ["Score: 0/1"],
+                "screenshot_right": True}
+        # The full logical buffer contains the score even if the flip failed.
+        with self.assertRaisesRegex(self.rw.RunError, "expected the right page"):
+            r.step(step)
+        self._bank(cells, 6, addr["lg_off"], [29])
+        r.step(step)
+        with self.assertRaisesRegex(self.rw.RunError, "missing"):
+            r.step(dict(step, expect=["Left"]))
+
+    def test_captures_keep_both_pages_and_reset_between_packages(self):
+        from pathlib import Path
+
+        r = self.rw.RealWorld.__new__(self.rw.RealWorld)
+        r.mcp = Mock()
+        r.mcp.call.return_value = "saved"
+        r.shot_dir = Path("cache")
+        r.captures = {}
+        r.boot = r.command = Mock()
+        r.fdc_errors = Mock(return_value=[])
+        r.screenshot()
+        r.screenshot("-right")
+        self.assertNotEqual(r.captures[""], r.captures["-right"])
+        self.rw.run_package(r, {"command": "NEXT"}, Path("next.dsk"), shots=True)
+        self.assertEqual(list(r.captures), [""])
 
     def test_status_line_reduces_the_text_rows(self):
         Fake, addr = self._reader()

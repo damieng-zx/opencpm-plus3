@@ -53,12 +53,18 @@ screen, the screen has stopped changing for 50 frames and the disc motor is
 off.  The whole suite takes about five and a half minutes.  Each `PASS` line gives the
 package's time.
 
-After the boot the runner types `SCREEN 64` (or the package's `columns`),
-which sets the width and clears the sign-on, so every package starts on an
-empty 64-column screen.  `--screenshots DIR` writes `DIR/<id>.png` for each
-package that passes: the 256x192 screen with an 8-pixel border,
-pixel-doubled to 544x416, as the README images are.  The capture is taken
-after the start command, or after the last step marked `"screenshot": true`.
+After boot the runner types `SCREEN 64` or the width in `columns` to clear the
+sign-on. With `--screenshots DIR` each passing package produces `DIR/<id>.png`
+after the start command or the last step marked `"screenshot": true`. A step
+marked `"screenshot_right": true` also produces `DIR/<id>-right.png`.
+Both images show the 256x192 screen with an 8-pixel border, pixel-doubled
+to 544x416.
+
+To refresh both pages of the spreadsheets and Infocom games, run
+
+```bash
+python3 tools/zx84_realworld.py --package supercalc1 supercalc2_80 hitchhiker planetfall starcross --screenshots docs/images/compat
+```
 
 The emulator checkout is found through `--zx84`, `ZX84_DIR`, a sibling
 `zx84/` checkout, or the local `F:\src\zx\zx84` path. Some ZIPs use a
@@ -76,7 +82,7 @@ separate, explicitly triggered workflow.
 | `zork1` | Zork I | Large `.DAT`, random reads, console | Pass |
 | `dbase2` | dBASE II 2.43 | FCB random I/O, overlays, dot prompt | Pass |
 | `supercalc2` | SuperCalc2 1.00 | Spreadsheet, overlays, VT-100 output | Pass |
-| `supercalc2_80` | SuperCalc2 1.00 (24x80) | 80-column banner, grid and status row, right-half flip | Pass |
+| `supercalc2_80` | SuperCalc2 1.00 (24x80) | Grid, SGR attributes, help prompt and columns G/H | Pass (highlight lost on page flip) |
 | `multiplan` | Microsoft Multiplan 1.05 | Spreadsheet, overlays, 80-column grid | Pass |
 | `multiplan_80` | Microsoft Multiplan 1.05 (24x80) | 80-column command bar/grid, right-half flip | Pass |
 | `vedit` | VEDIT Plus 2.33 (CRT) | Installer (VT-52), then open/edit a file | Pass |
@@ -107,7 +113,7 @@ separate, explicitly triggered workflow.
 | `zork2` | Zork II | Large `.DAT`, save-file write | Pass |
 | `zork3` | Zork III | Paged intro, large `.DAT`, save-file write | Pass |
 | `wordmaster` | MicroPro WordMaster 1.07A | Full-screen edit, BREAK/ESC, save, TYPE | Pass |
-| `supercalc1` | SuperCalc 1.05 | Spreadsheet start, cell entry, quit | Pass |
+| `supercalc1` | SuperCalc 1.05 (24x80) | Install DEC VT52, enter 123 in A1, check B1 and columns G/H, quit | Pass |
 | `pacman95` | Pac-Man 95 | Arcade maze redraw, keyboard at speed | Pass |
 | `star` | STAR (Star Trek) | Long wrapped console output, name prompt | Pass |
 | `hunt` | Hunt | Shop screen, maze redraw | Pass |
@@ -115,9 +121,9 @@ separate, explicitly triggered workflow.
 | `othello` | Othello | Paged prompt, FORTRAN-built board game | Pass |
 | `mscp` | MSCP 1.4 (chess) | Scripted game: moves accepted/rejected, `bd` board dump, `quit` | Pass |
 | `advent` | Colossal Cave Adventure (A02) | 3-digit seed, movement, on-disk message files | Pass |
-| `hitchhiker` | The Hitchhiker's Guide to the Galaxy | 113K `.DAT` streamed as the game runs; save, re-save and restore | Pass |
-| `planetfall` | Planetfall | Multi-screen intro, status line; save, re-save and restore | Pass |
-| `starcross` | Starcross | Game's own status line updates every turn; save, re-save and restore | Pass |
+| `hitchhiker` | The Hitchhiker's Guide to the Galaxy (24x80) | Stream 113K of game data, check the score, save twice and restore | Pass |
+| `planetfall` | Planetfall (24x80) | Multi-screen intro, score, two saves and restore | Pass |
+| `starcross` | Starcross (24x80) | Score updates every turn, two saves and restore | Pass |
 | `mbasic529` | Microsoft BASIC-85 5.29 | Direct-mode program, `SYSTEM`, a `.BAS` file | Pass |
 | `tinyc` | Tiny-C 1.0 | Interpreter, PPS shell, loading a `.TC` program | Pass |
 | `jrtpascal` | JRT Pascal 3.0 (EXEC runtime) | `EXEC VERIFY` checksums | Pass (compiler files in the archive are damaged) |
@@ -172,14 +178,11 @@ Notes on individual packages (failures are described in
   editor for a 64-column terminal (`SCREEN 64`), and the `turbo3_80`
   variant runs the default install after `SET24X80` and checks the right
   half.  Kaypro terminal escapes still leave stray `1` characters.
-- **SuperCalc2 1.00** the `supercalc2_80` variant fits the banner and the
-  80-column grid and flips to the right half, and its VT-100 output is
-  consumed by the CSI subset (see [ansi-subset.md](ansi-subset.md)).  SGR is
-  honoured too: in the 51-column run the grid's column-header row draws 64
-  bright cells plus 6 reversed ones (the current-column marker).  The
-  program only ever asks for `ESC[0m`, `ESC[1m` and `ESC[7m`, which the
-  Spectrum attribute register can express exactly, and both packages assert
-  the attributes with a step's `expect_attrs`.
+- **SuperCalc2 1.00** uses the [CSI subset](ansi-subset.md) for VT-100
+  output. Both runs check 64 bright attribute cells and six reversed cells
+  on the initial grid. `supercalc2_80` also checks the full help prompt,
+  then flips to the right page to verify columns G and H. The page redraw
+  changes the background brightness and loses the cell highlight.
 - **Multiplan 1.05** needs the `MP80` data overlay plus `MP.OVR`,
   `MP.HLP`, `DEFAULT.FK` and `RFILE`; `MP.COM` reports
   "no data file present (MP80 or MP40)" without it.  The
@@ -284,7 +287,9 @@ Notes on individual packages (failures are described in
   reads the CP/M directory out of the image and copies the named files out).
   `HITCHHIK.COM` and `PLANET.COM` are 256-byte stubs that pick a
   `HITCnnn`/`PLANnnn` build for the TPA size, so the suite runs the 128K
-  variants directly and leaves the stubs on the disk.
+  variants directly and leaves the stubs on the disk. All three run under
+  `SET24X80`. After `inventory` the runner flips right and checks the score
+  (`0/1`, `0/4486` and `0/2` respectively), then flips back before continuing.
 
   Each of the three also runs a **save/restore cycle**, which is the only
   third-party path in the suite that creates a file, writes it sequentially,
@@ -305,11 +310,24 @@ Notes on individual packages (failures are described in
 - **WordMaster 1.07A** edits and saves.  Leaving its insert mode needs
   `ESC`, which on the +3 is the BREAK key (`Caps Shift + Space`) per the
   CP/M Plus manual; the package runs the full edit-save-`TYPE` cycle.
-- **SuperCalc 1.05** runs its grid and accepts cell entries, but saving a
-  `.CAL` aborts with `SuperCalc program diskette MUST remain on disk
-  drive` — its media check does not accept the image.  The archive's
-  `SC.COM` also needs an `SC.HLP` that is not shipped; `SCHAZ15.COM`
-  (the pre-installed Hazeltine build) works.
+
+### SuperCalc 1.05
+
+Use the archive’s `SCHAZ15.COM` and `SC.OVL` with `INSTALL.COM`,
+`INSTALL.DAT` and `INSTALL.OVL` on the scratch disk. The installer writes
+the terminal settings into that copy of `SCHAZ15.COM`. The separate
+`SC.COM` requires `SC.HLP`, which the archive lacks.
+
+1. Run `SET24X80`, then `INSTALL`. Answer `Y` and enter `A:SCHAZ15`.
+2. Press Return at the page pause. Select `D` (DEC), `1` (VT-52), `A`
+   (save), then `Y` to confirm.
+3. Run `SCHAZ15` and press Return. Enter `123` in A1 and check that the
+   prompt moves to B1. Flip right with EXTEND+Enter to see columns G and H,
+   flip back and quit with `/Q` and `Y`.
+
+Saving a `.CAL` file fails the program diskette check.
+
+### Compiler fixtures
 
 The assembler/compiler packages use fixtures from
 `tests/realworld/fixtures/` (`HELLO.MAC`, `CHELLO.FOR`, `CHELLO.BAS`,
@@ -391,6 +409,10 @@ program is still busy and is lost.  A tool's banner is not enough:
   show that the program has answered, so the step runs its whole budget.
 - `"fixed": true` runs the whole budget anyway, for a program that draws its
   screen and only then starts reading keys (`sargon21`'s title screen).
+
+Use `"screenshot_right": true` on a flip step to require the rightmost
+24x80 page. The runner checks that the window reaches column 80 and that
+all the step’s `expect` strings are visible there, even without `--screenshots`.
 
 ### Reading the screen
 

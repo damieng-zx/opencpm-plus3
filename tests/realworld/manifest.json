@@ -158,23 +158,28 @@
       ],
       "setup": ["SET24X80"],
       "command": "SC2",
-      "expect": ["SuperCalc2", "Version"],
+      "expect": ["SuperCalc2", "Version", "CORP."],
       "frames": 4000,
       "steps": [
-        {
-          "key": "shift+sym+enter",
-          "frames": 1800,
-          "expect": ["CORP."]
-        },
         {
           "screenshot": true,
           "key": "enter",
           "frames": 2500,
           "expect": ["Width:", "Memory:", "? for HELP"],
-          "expect_attrs": {"4F": 64}
+          "expect_attrs": {"4F": 64, "79": 6}
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100,
+          "expect": ["G   ||   H   |"],
+          "screenshot_right": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100
         }
       ],
-      "notes": "24x80 variant: the banner and the grid fit 80 columns and the VT-100 escapes are consumed (the CSI subset in docs/ansi-subset.md).  The grid step asserts '? for HELP', which starts at column 43 and runs past column 51 - in the 51-column window it is cut to '? for HEL', so the check only passes now that the harness reads the 80-column logical screen.  It also asserts SGR took effect: 64 bright cells (4F) in the column-header row.  The reversed current-column marker (79) is only checked by the 51-column package, because EXTEND+Enter leaves that part of row 1 off the visible window here."
+      "notes": "Capture the VT-100 grid before the first page flip. The help prompt crosses the 51-column boundary. Check the bright header and reversed cell before flipping to columns G and H."
     },
     {
       "id": "wordstar30",
@@ -1009,6 +1014,8 @@
         "HITC128.COM",
         "HITCHHIK.DAT"
       ],
+      "columns": 51,
+      "setup": ["SET24X80"],
       "command": "HITC128",
       "expect": [
         "THE HITCHHIKER'S GUIDE TO THE GALAXY",
@@ -1027,6 +1034,16 @@
             "a splitting headache",
             "no tea"
           ]
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100,
+          "expect": ["Score: 0/1"],
+          "screenshot_right": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100
         },
         {
           "text": "look",
@@ -1144,7 +1161,7 @@
           ]
         }
       ],
-      "notes": "Infocom's Hitchhiker's Guide (Douglas Adams and Steve Meretzky). HITCHHIK.COM is a stub that picks HITC64/HITC128/HITC256 for the TPA size; the suite runs the 128K build. The 113K .DAT is streamed from disk as the game runs, so it exercises repeated small random reads. The save/restore half covers the bug-hunt file paths: saving at 0/2, waiting twice to 0/8 and saving again over the same name, then quitting and confirming with DIR that there is one 11K HITCHHIK.SAV in 11 blocks and one extra directory entry (19 of 64). Restoring in a fresh session must return to 0/8, the *second* save, so a duplicate extent or a leaked block from the overwrite changes the turn count or the file's size."
+      "notes": "24x80. The right page shows the score after inventory. Infocom's Hitchhiker's Guide (Douglas Adams and Steve Meretzky). HITCHHIK.COM is a stub that picks HITC64/HITC128/HITC256 for the TPA size; the suite runs the 128K build. The 113K .DAT is streamed from disk as the game runs, so it exercises repeated small random reads. The save/restore half covers the bug-hunt file paths: saving at 0/2, waiting twice to 0/8 and saving again over the same name, then quitting and confirming with DIR that there is one 11K HITCHHIK.SAV in 11 blocks and one extra directory entry (20 of 64). Restoring in a fresh session must return to 0/8, the *second* save, so a duplicate extent or a leaked block from the overwrite changes the turn count or the file's size."
     },
     {
       "id": "planetfall",
@@ -1156,6 +1173,8 @@
         "PLAN128.COM",
         "PLANETFA.DAT"
       ],
+      "columns": 51,
+      "setup": ["SET24X80"],
       "command": "PLAN128",
       "expect": [
         "PLANETFALL is a trademark of Infocom",
@@ -1181,6 +1200,16 @@
             "You are carrying:",
             "Patrol uniform"
           ]
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100,
+          "expect": ["Score: 0/4486"],
+          "screenshot_right": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100
         },
         {
           "text": "save",
@@ -1287,7 +1316,7 @@
           ]
         }
       ],
-      "notes": "Infocom's Planetfall. PLANET.COM is the TPA-size stub; the suite runs PLAN128.COM. The opening screen is several screens of setup text, which covers scrolling and the status line. The second half is a save/restore cycle over the bug-hunt paths: save at 0/4486, take two turns to 0/4504, save again over the same name, then quit and check with DIR that the image holds exactly one 15K PLANETFA.SAV in 15 blocks and one extra directory entry (19 of 64). Restoring in a fresh session must replay the *second* save (0/4504), which proves the re-save replaced the file instead of adding a second extent or leaking its blocks."
+      "notes": "24x80. The right page shows the score after inventory. Infocom's Planetfall. PLANET.COM is the TPA-size stub; the suite runs PLAN128.COM. The opening screen is several screens of setup text, which covers scrolling and the status line. The second half is a save/restore cycle over the bug-hunt paths: save at 0/4486, take two turns to 0/4504, save again over the same name, then quit and check with DIR that the image holds exactly one 15K PLANETFA.SAV in 15 blocks and one extra directory entry (20 of 64). Restoring in a fresh session must replay the *second* save (0/4504), which proves the re-save replaced the file instead of adding a second extent or leaking its blocks."
     },
     {
       "id": "starcross",
@@ -1298,6 +1327,8 @@
         "STARCROS.COM",
         "STARCROS.DAT"
       ],
+      "columns": 51,
+      "setup": ["SET24X80"],
       "command": "STARCROS",
       "expect": [
         "STARCROSS",
@@ -1322,6 +1353,16 @@
           "expect": [
             "You are empty handed."
           ]
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100,
+          "expect": ["Score: 0/2"],
+          "screenshot_right": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100
         },
         {
           "text": "save",
@@ -1428,7 +1469,7 @@
           ]
         }
       ],
-      "notes": "Infocom's Starcross, a two-file build (no TPA-size stub). Exercises the game's own status line, which updates on every turn. The save/restore half walks the bug-hunt paths: the first save lands at 0/3, two turns reach 0/5, a second save over the same name lands at 0/6, and DIR then reports exactly one 11K STARCROS.SAV in 11 blocks and one extra directory entry (17 of 64). Quitting and restoring in a fresh session must return to 0/6 - the *second* save - so a duplicate extent or leaked block from the overwrite would show up as a wrong turn count or a bigger file."
+      "notes": "24x80. The right page shows the score after inventory. Infocom's Starcross, a two-file build (no TPA-size stub). Exercises the game's own status line, which updates on every turn. The save/restore half walks the bug-hunt paths: the first save lands at 0/3, two turns reach 0/5, a second save over the same name lands at 0/6, and DIR then reports exactly one 11K STARCROS.SAV in 11 blocks and one extra directory entry (18 of 64). Quitting and restoring in a fresh session must return to 0/6 - the *second* save - so a duplicate extent or leaked block from the overwrite would show up as a wrong turn count or a bigger file."
     },
     {
       "id": "wordmaster",
@@ -1487,28 +1528,50 @@
       "url": "http://www.retroarchive.org/cpm/business/Suprcalc.zip",
       "archive": "zip",
       "members": [
+        "INSTALL.COM",
+        "INSTALL.DAT",
+        "INSTALL.OVL",
         "SCHAZ15.COM",
         "SC.OVL"
       ],
-      "command": "SCHAZ15",
-      "expect": [
-        "SuperCalc(tm)",
-        "Version  1.05"
-      ],
-      "frames": 2200,
+      "columns": 51,
+      "setup": ["SET24X80"],
+      "command": "INSTALL",
+      "expect": ["SUPERCALC Install Program", "Do you wish to proceed"],
+      "frames": 1200,
       "steps": [
+        {"key": "y", "frames": 350, "expect": ["Enter name :"]},
+        {"text": "A:SCHAZ15", "frames": 900, "expect": ["Press RETURN to continue."]},
+        {"key": "enter", "frames": 350, "expect": ["Enter A-O, Y, Z or ?"]},
+        {"key": "d", "frames": 350, "expect": ["VT-52"]},
+        {"key": "1", "frames": 500, "expect": ["Save SuperCalc on disk"]},
+        {"key": "a", "frames": 350, "expect": ["VT - 52 terminal", "Are all modifications complete"]},
+        {"key": "y", "frames": 900, "expect": ["You may now use your SUPERCALC", "A>"]},
+        {
+          "shell": "SCHAZ15",
+          "frames": 2200,
+          "expect": ["SuperCalc(tm)", "Version  1.05", "VT - 52"]
+        },
         {
           "key": "enter",
           "frames": 2500,
-          "expect": [
-            "Width:",
-            "Memory:"
-          ]
+          "expect": ["Width:", "Memory:", "? for HELP"]
         },
         {
           "screenshot": true,
           "text": "123",
-          "frames": 1000
+          "frames": 1000,
+          "expect": ["1|      123", "> B1", "Last Col/Row:A1"]
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100,
+          "expect": ["G   ||   H   |"],
+          "screenshot_right": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100
         },
         {
           "text": "/Q",
@@ -1525,7 +1588,7 @@
           ]
         }
       ],
-      "notes": "SuperCalc 1.05, the pre-installed Hazeltine build (SCHAZ15.COM; SC.COM in this archive wants a missing SC.HLP). Spreadsheet start-up, cell entry and quit. Saving a .CAL aborts with 'program diskette MUST remain' - SuperCalc's media check does not accept the image."
+      "notes": "INSTALL selects DEC VT-52 for the scratch copy of SCHAZ15.COM. SC.COM needs the missing SC.HLP. Check A1, B1, the rightmost column and quit in 24x80. Saving a .CAL is blocked by the program diskette check."
     },
     {
       "id": "pascalz",

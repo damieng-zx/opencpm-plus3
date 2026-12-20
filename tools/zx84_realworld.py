@@ -303,8 +303,8 @@ class RealWorld:
         self.vp_width = label_address("vp_width")
         self.lg_buf = label_address("LG_BUF")
         self.history: list[str] = []
-        # Path of the last screenshot taken for the running package.
-        self.shot: Path | None = None
+        # Keep both pages until all checks for the package pass.
+        self.captures: dict[str, Path] = {}
         self.shots = False
         self.shot_dir = Path(".")
         # True: run every budget in full, as the runner originally did.
@@ -610,17 +610,30 @@ class RealWorld:
         if self.shots and step.get("screenshot"):
             self.screenshot()
 
-    def screenshot(self) -> None:
+        if step.get("screenshot_right"):
+            state = self.screen_state()
+            if not state["mode80"] or state["lg_off"] + state["cols"] != 80:
+                raise RunError("expected the right page of the 24x80 screen")
+            visible = "\n".join(self.window())
+            for needle in step.get("expect", []):
+                if needle not in visible:
+                    raise RunError(f"right page: missing {needle!r}\n{visible}")
+            if self.shots:
+                self.screenshot("-right")
+
+    def screenshot(self, suffix: str = "") -> None:
         """Capture the current frame into the zx84 MCP cache.
 
         The MCP only writes under its own cache, so the raw 352x288 frame
-        lands there (one file per runner process, so parallel runs do not
+        lands there (one file per process and page, so parallel runs do not
         overwrite each other) and `save_screenshot` crops and copies it once
         the package has passed.
         """
-        out = self.shot_dir / f"realworld-{os.getpid()}.png"
+        out = self.shot_dir / f"realworld-{os.getpid()}{suffix}.png"
         reply = self.mcp.call("screenshot", {"file": str(out)})
-        self.shot = out if "saved" in reply else None
+        if "saved" not in reply:
+            raise RunError(f"screenshot failed: {reply}")
+        self.captures[suffix] = out
 
     def fdc_errors(self) -> list[str]:
         log = self.mcp.call("fdc_log", {})
@@ -630,7 +643,7 @@ class RealWorld:
 
 def run_package(rw: RealWorld, pkg: dict, dsk: Path,
                 shots: bool = False) -> None:
-    rw.shot = None
+    rw.captures.clear()
     rw.shots = shots
     rw.boot(dsk, int(pkg.get("columns", DEFAULT_COLUMNS)))
     for setup in pkg.get("setup", []):
@@ -781,9 +794,9 @@ def main(argv: list[str] | None = None) -> int:
                 results["PASS"] += 1
                 print(f"PASS  {pkg_id:<14} {pkg['title']} "
                       f"({time.monotonic() - began:.0f}s)", flush=True)
-                if args.screenshots and rw.shot:
-                    dest = args.screenshots / f"{pkg_id}.png"
-                    save_screenshot(rw.shot, dest)
+                for suffix, src in rw.captures.items():
+                    dest = args.screenshots / f"{pkg_id}{suffix}.png"
+                    save_screenshot(src, dest)
                     print(f"      screenshot {dest}")
             except RunError as exc:
                 if pkg.get("known_issue"):
