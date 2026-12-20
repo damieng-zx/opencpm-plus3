@@ -15,6 +15,7 @@ Usage:
     python3 tools/zx84_realworld.py --download-only
     python3 tools/zx84_realworld.py --build-only --package zork1
     python3 tools/zx84_realworld.py --zx84 F:/src/zx/zx84
+    python3 tools/zx84_realworld.py --package zork1 --screenshots docs/images/compat
 
 Some archives (e.g. Zork) use a ZIP compression method Python's zipfile does
 not support; the runner falls back to 7z/7za when available.
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -41,6 +43,9 @@ CACHE = ROOT / "references" / "realworld"
 BUILD = ROOT / "build" / "realworld"
 MANIFEST = ROOT / "tests" / "realworld" / "manifest.json"
 USER_AGENT = "opencpm-plus3-realworld/1.0"
+# Packages run at 64 columns unless they set "columns"; the 24x80 variants
+# use 51, where one EXTEND+Enter flip reaches every column.
+DEFAULT_COLUMNS = 64
 
 
 class SetupError(RuntimeError):
@@ -287,6 +292,10 @@ class RealWorld:
         self.vp_width = label_address("vp_width")
         self.lg_buf = label_address("LG_BUF")
         self.history: list[str] = []
+        # Path of the last screenshot taken for the running package.
+        self.shot: Path | None = None
+        self.shots = False
+        self.shot_dir = Path(".")
 
     def bank(self, addr: int) -> int:
         """RAM bank holding `addr` in system mode.
@@ -466,12 +475,19 @@ class RealWorld:
         raise RunError(
             "expected " + ", ".join(repr(n) for n in needles) + f"\n{self.text()}")
 
-    def boot(self, dsk: Path) -> None:
+    def boot(self, dsk: Path, columns: int = DEFAULT_COLUMNS) -> None:
         self.mcp.call("model", {"target": "zx128kplus3"})
         self.mcp.call("load", {"file": str(dsk)})
         self.mcp.call("disk_boot", {})
         self.mcp.call("run", {"frames": 1000})
         self.wait_for(["A>"], frames=500, attempts=8, label="boot")
+        # SCREEN.COM (a base file) sets the width, which also clears the
+        # sign-on, so screenshots do not carry the build number.  It takes
+        # one block and one directory entry on every package image.
+        self.mcp.call("type", {"text": f"SCREEN {columns}"})
+        self.mcp.call("key", {"name": "enter"})
+        self.mcp.call("run", {"frames": 300})
+        self.wait_for(["A>"], frames=200, attempts=4, label="screen")
 
     def command(self, cmd: str, frames: int = 2000) -> None:
         self.mcp.call("type", {"text": cmd})
@@ -504,6 +520,20 @@ class RealWorld:
             self.wait_for(step["expect"], label="step")
         if step.get("expect_attrs"):
             self.expect_attrs(step["expect_attrs"], label="step attrs")
+        if self.shots and step.get("screenshot"):
+            self.screenshot()
+
+    def screenshot(self) -> None:
+        """Capture the current frame into the zx84 MCP cache.
+
+        The MCP only writes under its own cache, so the raw 352x288 frame
+        lands there (one file per runner process, so parallel runs do not
+        overwrite each other) and `save_screenshot` crops and copies it once
+        the package has passed.
+        """
+        out = self.shot_dir / f"realworld-{os.getpid()}.png"
+        reply = self.mcp.call("screenshot", {"file": str(out)})
+        self.shot = out if "saved" in reply else None
 
     def fdc_errors(self) -> list[str]:
         log = self.mcp.call("fdc_log", {})
@@ -511,8 +541,11 @@ class RealWorld:
                 if "retry" in line.lower() or "rejected" in line.lower()]
 
 
-def run_package(rw: RealWorld, pkg: dict, dsk: Path) -> None:
-    rw.boot(dsk)
+def run_package(rw: RealWorld, pkg: dict, dsk: Path,
+                shots: bool = False) -> None:
+    rw.shot = None
+    rw.shots = shots
+    rw.boot(dsk, int(pkg.get("columns", DEFAULT_COLUMNS)))
     for setup in pkg.get("setup", []):
         if isinstance(setup, str):
             rw.command(setup, 900)
@@ -523,11 +556,30 @@ def run_package(rw: RealWorld, pkg: dict, dsk: Path) -> None:
     rw.command(pkg["command"], int(pkg.get("frames", 3000)))
     if pkg.get("expect"):
         rw.wait_for(pkg["expect"], label="start")
+    # The screenshot is the screen after the start command unless a step
+    # carries "screenshot": true; the last such step wins.
+    if shots:
+        rw.screenshot()
     for step in pkg.get("steps", []):
         rw.step(step)
     errors = rw.fdc_errors()
     if errors:
         raise RunError("FDC retry/error lines:\n" + "\n".join(errors[:20]))
+
+
+# The zx84 frame is 352x288 with the 256x192 paper at (48, 48).  Keep an
+# 8-pixel border and double each pixel, as the README screenshots do.
+SHOT_CROP = (40, 40, 312, 248)
+
+
+def save_screenshot(src: Path, dest: Path) -> None:
+    from PIL import Image  # only needed with --screenshots
+
+    with Image.open(src) as im:
+        frame = im.convert("RGB").crop(SHOT_CROP)
+    frame = frame.resize((frame.width * 2, frame.height * 2), Image.NEAREST)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    frame.quantize(colors=16).save(dest, optimize=True)
 
 
 def short_screen(rw: RealWorld) -> str:
@@ -548,10 +600,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--build-only", action="store_true")
     ap.add_argument("--strict-known", action="store_true",
                     help="treat known issues as failures")
+    ap.add_argument("--manifest", type=Path, default=MANIFEST,
+                    help="package manifest (default: tests/realworld/manifest.json)")
+    ap.add_argument("--screenshots", metavar="DIR", type=Path,
+                    help="save DIR/<id>.png for every package that passes")
     args = ap.parse_args(argv)
 
     try:
-        manifest = load_manifest()
+        manifest = load_manifest(args.manifest)
         packages = manifest.get("packages", [])
     except SetupError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -612,21 +668,27 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        mcp = MCP(find_zx84(args.zx84), args.model)
+        zx84 = find_zx84(args.zx84)
+        mcp = MCP(zx84, args.model)
     except (SmokeError, OSError) as exc:
         print(f"error: cannot start zx84 MCP: {exc}", file=sys.stderr)
         return 2
 
     rw = RealWorld(mcp)
+    rw.shot_dir = zx84 / "mcp" / ".cache"
     results = {"PASS": 0, "KNOWN": 0, "FAIL": 0}
     failures: list[str] = []
     try:
         for pkg in selected:
             pkg_id = pkg["id"]
             try:
-                run_package(rw, pkg, built[pkg_id])
+                run_package(rw, pkg, built[pkg_id], bool(args.screenshots))
                 results["PASS"] += 1
                 print(f"PASS  {pkg_id:<14} {pkg['title']}")
+                if args.screenshots and rw.shot:
+                    dest = args.screenshots / f"{pkg_id}.png"
+                    save_screenshot(rw.shot, dest)
+                    print(f"      screenshot {dest}")
             except RunError as exc:
                 if pkg.get("known_issue"):
                     if args.strict_known:

@@ -52,6 +52,9 @@ class RealWorldManifestTests(unittest.TestCase):
                     self.assertTrue(
                         "key" in step or "text" in step or "shell" in step
                         or step.get("wait"))
+                    # "screenshot": true marks the step --screenshots captures.
+                    if "screenshot" in step:
+                        self.assertIs(step["screenshot"], True)
                     # expect_attrs maps attribute hex -> minimum cell count.
                     for key, count in step.get("expect_attrs", {}).items():
                         self.assertRegex(key, r"^[0-9A-F]{2}$")
@@ -61,6 +64,17 @@ class RealWorldManifestTests(unittest.TestCase):
                     # A fixture is a name, or {"SRC.NAME": "ON.DISK.NAME"}.
                     src = name if isinstance(name, str) else next(iter(name))
                     self.assertTrue((fixtures / src).exists(), src)
+
+    def test_screen_width(self) -> None:
+        # Packages run at 64 columns by default (SCREEN.COM is a base file);
+        # the 24x80 variants enter SET24X80 from 51, where one flip reaches
+        # every column.
+        self.assertIn("build/SCREEN.COM", self.data["base"]["files"])
+        for pkg in self.data["packages"]:
+            with self.subTest(package=pkg["id"]):
+                self.assertIn(pkg.get("columns", 64), (32, 51, 64))
+                if "SET24X80" in pkg.get("setup", []):
+                    self.assertEqual(pkg.get("columns"), 51)
 
     def test_known_issues_have_text(self) -> None:
         for pkg in self.data["packages"]:

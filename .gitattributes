@@ -4,3 +4,6 @@
 *.cmd text eol=crlf
 # CP/M fixtures are consumed by CP/M tools, which expect CRLF text.
 tests/realworld/fixtures/** text eol=crlf
+# ...except the image fixtures, which are binary.
+tests/realworld/fixtures/*.GIF binary
+tests/realworld/fixtures/*.BMP binary
