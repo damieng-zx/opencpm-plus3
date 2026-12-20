@@ -2488,8 +2488,7 @@
       "base": {
         "boot": "build/bootsect720.bin",
         "system": "build/loader720.bin"
-      },
-      "known_issue": "FS_CPM.PRL rejects every drive ('Cannot identify this disc / image file.'). FSWP reads the DPB pointer at DPH+12 (the CP/M 3 DPH layout); this BIOS's DPHs use the CP/M 2.2 layout (DPB at +10, CSV at +12), so FSWP gets csv_a (A740h) as the DPB, and FS_CPM's DRM check on that garbage fails."
+      }
     },
     {
       "id": "du54",
@@ -4321,7 +4320,7 @@
     },
     {
       "id": "wordstar40",
-      "title": "WordStar 4.0 (CP/M Edition)",
+      "title": "WordStar 4.0 (CP/M Edition, VT52 in 24x80)",
       "url": "http://www.retroarchive.org/cpm/text/WS400.zip",
       "archive": "zip",
       "members": [
@@ -4329,16 +4328,148 @@
         "WS.OVR",
         "WSMSGS.OVR",
         "WSHELP.OVR",
-        "WSSHORT.OVR"
+        "WSSHORT.OVR",
+        "WINSTALL.COM"
       ],
-      "command": "WS",
-      "frames": 3000,
-      "steps": [],
+      "command": "WINSTALL",
+      "frames": 4000,
+      "steps": [
+        {
+          "text": "WS",
+          "frames": 2000,
+          "expect": [
+            "What file do you want to save any changes to?"
+          ]
+        },
+        {
+          "text": "WS",
+          "frames": 3000,
+          "expect": [
+            "Main installation menu"
+          ]
+        },
+        {
+          "key": "a",
+          "frames": 2000,
+          "expect": [
+            "Console menu",
+            "Uninstalled Terminal"
+          ]
+        },
+        {
+          "key": "a",
+          "frames": 2500,
+          "expect": [
+            "Monitor Menu",
+            "DEC VT52"
+          ]
+        },
+        {
+          "key": "d",
+          "frames": 2500,
+          "expect": [
+            "currently installed for:  VT52"
+          ]
+        },
+        {
+          "key": "x",
+          "frames": 2000,
+          "expect": [
+            "Main installation menu"
+          ]
+        },
+        {
+          "key": "x",
+          "frames": 2500,
+          "expect": [
+            "WS.COM is now installed for",
+            "VT52"
+          ]
+        },
+        {
+          "key": "y",
+          "frames": 4000,
+          "expect": [
+            "A>"
+          ]
+        },
+        {
+          "shell": "WS",
+          "frames": 5000,
+          "expect": [
+            "WordStar, CP/M Edition, Release 4",
+            "O P E N I N G   M E N U"
+          ],
+          "screenshot": true
+        },
+        {
+          "key": "d",
+          "frames": 1500,
+          "expect": [
+            "Document to open?"
+          ]
+        },
+        {
+          "text": "TEST.DOC",
+          "frames": 3000,
+          "expect": [
+            "Create a new one (Y/N)?"
+          ]
+        },
+        {
+          "key": "y",
+          "frames": 3000,
+          "expect": [
+            "A:TEST.DOC",
+            "E D I T   M E N U"
+          ]
+        },
+        {
+          "text": "HELLO WORLD",
+          "frames": 1500,
+          "expect": [
+            "HELLO WORLD"
+          ]
+        },
+        {
+          "key": "shift+sym+k",
+          "frames": 600,
+          "expect": [
+            "B L O C K   &   S A V E   M E N U"
+          ]
+        },
+        {
+          "key": "d",
+          "frames": 3000,
+          "expect": [
+            "O P E N I N G   M E N U",
+            "TEST.DOC"
+          ]
+        },
+        {
+          "key": "x",
+          "frames": 2000,
+          "expect": [
+            "A>"
+          ]
+        },
+        {
+          "shell": "TYPE TEST.DOC",
+          "frames": 1500,
+          "expect": [
+            "WORLD"
+          ]
+        }
+      ],
       "expect": [
-        "WordStar"
+        "WINSTALL 4.00",
+        "What file do you want to install?"
       ],
-      "known_issue": "WS.COM (and WINSTALL) print nothing and hang. They reach the BIOS with LD HL,(0001h) / LD L,n / JP (HL), which assumes the BIOS jump table starts on a page boundary; here WBOOT is at F667, so L=0Ch lands at F60C instead of CONOUT (F670).",
-      "notes": "WS400.zip (the ARK is not needed). Uninstalled; WINSTALL offers DEC VT52 but cannot be reached for the same reason."
+      "notes": "WS400.zip (the ARK is not needed). WINSTALL installs DEC VT52 into WS.COM, then WS edits and saves a document. WordStar sets bit 7 on some characters of a document, so TYPE shows 'HELL. WORLD'.",
+      "setup": [
+        "SET24X80"
+      ],
+      "columns": 51
     },
     {
       "id": "perfectwriter",

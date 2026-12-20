@@ -116,7 +116,7 @@ separate, explicitly triggered workflow.
 | `p3gif` | P3GIF 1.5 | GIF view through the attached P3GRAF RSX | Known issue (RSXs are not installed) |
 | `p3bmp` | P3BMP 1.5 | BMP view through the attached P3GRAF RSX | Known issue (RSXs are not installed) |
 | `crtplus` | CRT+ 1.00 | Self-extract, `ISCRTP` | Pass (FID not loaded) |
-| `fswp` | FSWP 0.1 | Disc identification through `DRVTBL` and the DPH | Known issue (DPB at DPH+12) |
+| `fswp` | FSWP 0.1 | Disc identification through `DRVTBL` and the DPH | Pass |
 | `du54` | DU 5.04 | `PMEXT`, main screen, drive picker (720K image) | Pass |
 | `catchum513` | CatChum 5.13 | Data file opened through F152 | Known issue (F152 not implemented) |
 | `sargon21` | Sargon 2.1 | Board, a move and the reply | Pass |
@@ -133,7 +133,7 @@ separate, explicitly triggered workflow.
 | `microstat` | MicroStat 3.0 | Program chaining, a calculation (720K image) | Pass |
 | `moneymaestro` | Money Maestro 1.1 | Date prompt, main menu | Known issue (writes common memory) |
 | `wordstar33` | WordStar 3.3 (Kaypro, 24x80) | Edit, ^KD save, `TYPE` | Pass (Kaypro display codes scramble the screen) |
-| `wordstar40` | WordStar 4.0 | Start | Known issue (assumes a page-aligned BIOS jump table) |
+| `wordstar40` | WordStar 4.0 (24x80) | `WINSTALL` DEC VT52 install, edit, ^KD save, `TYPE` | Pass |
 | `perfectwriter` | Perfect Writer 1.03 (24x80) | `PWCONFIG` VT-52 install, open a file | Pass |
 | `datastar` | DataStar 1.101 (24x80) | ORDER form, date field | Pass |
 | `superwriter` | SuperWriter 1.02 (24x80) | `INSW` VT52 install, edit, save, `TYPE` | Pass |
@@ -478,7 +478,7 @@ need conversion first.
 | T/Maker 4.03 | [D1](http://www.retroarchive.org/cpm/text/T-MAKER403_D1.ZIP), [D2](http://www.retroarchive.org/cpm/text/T-MAKER403_D2.ZIP) |
 | Magic Wand | [Magicwnd.zip](http://www.retroarchive.org/cpm/text/Magicwnd.zip) - automated as `magicwand` |
 | DataStar | [Datastar.zip](http://www.retroarchive.org/cpm/text/Datastar.zip) |
-| WordStar 4.0 | [WS400.zip](http://www.retroarchive.org/cpm/text/WS400.zip) - automated as `wordstar40` (known issue) |
+| WordStar 4.0 | [WS400.zip](http://www.retroarchive.org/cpm/text/WS400.zip) - automated as `wordstar40` |
 
 ### Spreadsheets, business and databases
 
