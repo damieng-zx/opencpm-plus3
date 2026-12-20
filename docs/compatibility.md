@@ -71,6 +71,8 @@ for the current image sizes.
 | **FSWP** | 0.1 | Extract both archives, identify A: through `FS_CPM.PRL`, check the file counts and open command help with `?` | On the 720K image FSWP follows `DRVTBL` and reads the DPB pointer at DPH+12. |
 | **P3CPM** | 22/08/95 | `M3` returns to `A>` with no Multiface press pending; `PLUS3DOS` drops to the +3 opening menu | |
 | **3SAVR** | SAVER 1.01 | Extractor; `SETSAVER` reports `SAVER.FID is not loaded` | The savers are Locomotive-ABI FIDs, as with 3CLCK |
+| **P3GIF** | 1.5 | P3GRAF draws the colour bars and circle in `P3LINE.GIF`. Enter returns to `A>` | Use non-interlaced GIFs. The same pixels in interlaced `P3TEST.GIF` display in bands |
+| **P3BMP** | 1.5 | P3GRAF draws `P3TEST.BMP` at the lower left. Enter returns to `A>` | The image is 128×96 pixels |
 | **CRT+** | 1.00 | Extractor; `ISCRTP` runs | `CRTPLUS.3` is a Locomotive-ABI FID and is not loaded, so CRT+'s effects are unavailable |
 | **SuperWriter** | 1.02 | `INSW` installs DEC VT52; `SW` creates `TEST.TXT`, ESC S saves, `QUIT`, and `TYPE` shows the text | Shipped installed for a Microbee. 24x80. The installer takes Y/N as a single key |
 | **DataStar** | 1.101 | The ORDER form in ADD mode; `12315` fills the date as `12/31/85` | Shipped installed for the Osborne-1. 24x80 for the 80-column form. A few non-ASCII bytes in the form draw as stray glyphs |
@@ -90,7 +92,6 @@ for the current image sizes.
 | **PLAN80 (PASCAL/M)** | `PLAN80` prints `! Non-existent Proc/Seg called; At PC= D736h SP= CC94h` and returns to the prompt; no title screen. | Not a Turbo Pascal program: it is **Sorcim PASCAL/M** P-code. `PLAN80.COM` is the loader, `PLAN80.OV1` the compiled program (`&PLAN80 VERSION 2.4 (C) 1982`) and `PLAN80.OV2` the runtime library (`Sorcim PASCAL/M Library`, dated 04/22/80). The overlays are found and read correctly - a test probe read all 37,888 bytes of OV1 and 9,728 of OV2 and both matched the archive byte for byte, and removing either makes the loader say `File PLAN80.OVx not found` instead. Fragmentation, the 180K/720K layout and floppy vs RAM disk all make no difference, and the only BDOS calls it makes (F1, F2, F11, F15, F16, F20, F22, F26) are all implemented. The Proc/Seg error is the runtime failing to find a segment the program asks for, and the two files are two years apart: most likely a PASCAL/M library/program version mismatch in the archive itself. See [PLAN80 and PASCAL/M](#plan80-and-pascalm). |
 | **ZCHESS** (Manygame) | Unreadable: every character appears as one of the font's upper glyphs. | It sends all output with bit 7 set, and the console draws codes 80h-FFh from the 256-glyph font. With bit 7 masked the screen holds a working game (board, `E2-E4`, a reply). Automated as `zchess` (known issue). |
 | **Money Maestro** 1.1 | After the date, the payee list message ends at `Error #`. The main menu never appears. | Its interpreter writes `33h 36h` to `F6C6h–F6C7h`, above the TPA. These bytes overwrite part of the `LD DE` instruction in the common BIOS shim `bv_shim`. Automated as `moneymaestro` (known issue). |
-| **P3GIF / P3BMP** 1.5 | The screen clears and nothing is drawn; a key gives the sign-off and `A>`. | Both are GENCOM files with the P3GRAF RSX attached. The CCP does the header move but does not install RSXs, so the private BDOS functions 51, 52 and 61 they call do nothing. Automated as `p3gif`/`p3bmp` (known issue). |
 | **NEWDRV2** | Not runnable on its own. | A FID: it calls Locomotive's `SVC_D_HOOK` at `FF05h` and the BIOS drive table at `FA42h`, the same private ABI as the 3CLCK FIDs. |
 | **JRT Pascal 3.0 compiler** | `JRTPAS3` crashes while loading `PASCAL0.INT`. | The archive is damaged: `PASCAL0/1/2/4.INT` and `PASCAL.LIB` fail the checksums `READTHIS` gives (the sum of signed 16-bit words), and `PASCAL0.INT` ends in text from another program. Its relocation table has no `FFFF` terminator, so the loader writes over the common stub. The runtime is good (see the works table). |
 
@@ -144,6 +145,7 @@ to reproduce the screenshots.
 | <img src="images/compat/du54.png" width="272" alt="DU54 v5.04 (24x80, drive picker)"><br>DU54 v5.04 (24x80)<br>[Right page](images/compat/du54-right.png) | <img src="images/compat/salvage.png" width="272" alt="SALVAGE 1.00"><br>SALVAGE 1.00 | <img src="images/compat/dskwrite.png" width="272" alt="DSKWRITE"><br>DSKWRITE |
 | <img src="images/compat/tapedisc.png" width="272" alt="TAPEDISC"><br>TAPEDISC | <img src="images/compat/p3cpm.png" width="272" alt="P3CPM (PLUS3DOS)"><br>P3CPM (PLUS3DOS) | <img src="images/compat/clck3.png" width="272" alt="3CLCK extractor"><br>3CLCK extractor |
 | <img src="images/compat/savr3.png" width="272" alt="3SAVR extractor"><br>3SAVR extractor | <img src="images/compat/crtplus.png" width="272" alt="CRT+ extractor"><br>CRT+ extractor | <img src="images/compat/fswp.png" width="272" alt="FSWP 0.1 disk summary and command help"><br>FSWP 0.1 |
+| <img src="images/compat/p3gif.png" width="272" alt="P3GIF displaying colour bars and a yellow circle"><br>P3GIF 1.5 (non-interlaced GIF) | <img src="images/compat/p3bmp.png" width="272" alt="P3BMP displaying a 128×96 test pattern at the lower left"><br>P3BMP 1.5 |  |
 
 ## DRI ED, SET and SETKEYS
 
@@ -158,10 +160,9 @@ system now provides:
 - **The CCP pushes a warm-boot return address.**  A program that ends with
   `RET` returns to the CCP, so `SP = TPA_TOP - 2` with `(SP) = 0000h` on
   entry.
-- **The CCP performs the CP/M 3 COM header move.**  `SET.COM` is a GENCOM
-  "COM file with header" (first byte `RET`, `comsize` at `0101h`); the CCP
-  moves the module from `0200h` down to `0100h` before jumping.  Attached RSX
-  modules are not installed, and SET runs without its RSX.
+- **GENCOM loading.** The CCP loads SET's declared host at `0100h`.
+  The attached DIRLBL extension is marked nonbanked-only, so the +3
+  skips it. The P3GRAF attachments in P3GIF and P3BMP run on the +3.
 - **SET options need brackets:** `SET FILE [RO]`.
 - **The R/O attribute is enforced.**  F19 (delete) and F23 (rename) refuse an
   entry whose filetype byte has bit 7 set, returning 0xFF in F45's return
@@ -420,8 +421,8 @@ the editor for 64 columns.
 - [x] +3 3SAVR screensaver - extractor and `SETSAVER` work (`savr3`); the
   savers are Locomotive-ABI FIDs
 - [x] +3 P3CPM utilities - automated as `p3cpm`
-- [ ] +3 P3GIF viewer - needs its attached RSX (`p3gif`, known issue)
-- [ ] +3 P3BMP viewer - needs its attached RSX (`p3bmp`, known issue)
+- [x] +3 P3GIF viewer (`p3gif`, non-interlaced GIFs)
+- [x] +3 P3BMP viewer (`p3bmp`)
 - [x] +3 TDISC tape reader - automated as `tapedisc`: the cassette shows up
   as drive T: and the tool waits for a tape
 - [x] +3 SALVAGE - automated as `salvage`: self-extracts, then draws its

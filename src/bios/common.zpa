@@ -35,12 +35,8 @@ fcb_buf:        equ 0xAD80
 ; Programs access SCB fields directly via common_base + offset (from F49).
 ; This MUST be at offset 0 from the PHASE base.
 ;
-; The first five SCB bytes are reserved, and CP/M 3 defines them as the
-; area holding the page-zero BDOS vector target.  Page zero 0005h is
-; `jp bdos_vector`, and 0006h is the address of bdos_vector, which lives
-; at the common base = TPA_TOP.  Programs (WordStar, MBASIC, Turbo
-; Pascal, ...) read (0006h) as the memory ceiling, so it *must* equal the
-; top of the TPA rather than point into the system stub above it.
+; The default page-zero JP targets this vector at TPA_TOP. With an RSX
+; installed it targets the lowest prefix + 6 and the chain ends here.
 ;
 scb_base:
 bdos_vector:
@@ -298,11 +294,8 @@ bios_visible:
 
 
 ; ==========================================================================
-; bdos_stub — BDOS entry dispatcher (reached via `jp bdos_vector` from 0005h)
-;
-; bdos_vector (the common base = TPA_TOP) is what page zero 0005h jumps to
-; and what (0006h) points at, so the memory ceiling programs compute from
-; (0006h) is the true top of the TPA.
+; bdos_stub — BDOS entry dispatcher behind the fixed F600 vector.
+; The CCP uses this vector for loader I/O even when 0005h targets an RSX.
 ;
 ; @proc bdos_stub
 ; @param %func:u8   c          ; CP/M function number
@@ -1247,45 +1240,44 @@ cd_buf_tab: db 0xFF
 
 
 ; ==========================================================================
-; ccp_run_prog — Start a freshly loaded .COM (called from the CCP's stub)
-; ==========================================================================
-;
-; The CCP's loader stub copies the program to 0100h and jumps here after
-; setting SP = TPA_TOP.  This routine pushes 0000h, so a program that ends
-; with RET warm-boots like it does under the real CP/M 3 CCP.
-;
-; If the first byte is RET (0C9h) the file carries a CP/M 3 COM header:
-; a 256-byte header with the COM module size at 0101h, the module loaded
-; at 0200h and optional RSX modules after it (see the CP/M 3 LOADER).
-; Move the module down over the header exactly as the LOADER does.  The
-; attached RSX modules are NOT installed - this system has no RSX chain -
-; see docs/third-party-tests.md.
-;
-; Lives in common memory because the loaded program overwrites the CCP.
-;
+; ccp_run_prog — commit the completed load. On a failed read the page-zero
+; stub warm boots without publishing rsx_pending. Each state word holds
+; the number of hooks in L and the first reserved page in H.
+;   In: SP at the first reserved page. Does not return.
 ; @proc ccp_run_prog
 ; @clobbers af,bc,de,hl
 ; @end
 ccp_run_prog:
-    ld a, (0x0100)
-    cp 0xC9
-    jr nz, .run
-    ld hl, (0x0101)                ; COM module size
+    jr rsx_commit
+    db 0                         ; keep state at FCA7h
+rsx_state:   dw TPA_TOP
+rsx_pending: dw TPA_TOP
+rsx_hold:    db 0
+    assert rsx_state == 0xFCA7 && rsx_hold == 0xFCAB, "rsx.zpa state mismatch"
+    assert scb_tpa == 0xF662, "rsx.zpa SCB mismatch"
+;   In: SP at the first reserved page. Out: transfer to loaded COM.
+; @proc rsx_commit
+; @clobbers af,bc,de,hl
+; @end
+rsx_commit:
+    ld hl, (rsx_pending)
+    ld (rsx_state), hl
+    ld l, 0
+    ld (scb_tpa), hl
     ld a, h
-    or l
-    jr z, .run                     ; empty module
-    ld a, h
-    cp 0xF0
-    jr nc, .run                    ; absurd size - treat as a plain COM
-    push bc                        ; keep C = current drive
-    ld bc, (0x0101)
-    ld hl, 0x0200
-    ld de, 0x0100
-    ldir                           ; module down over the header
-    pop bc
-.run:
+    cp HIGH TPA_TOP
+    jr z, .publish
+    ld l, 6                       ; skip the six serial bytes
+.publish:
+    ld (0x0006), hl
+    ld de, 0x0080
+    ld c, 26
+    call bdos_vector
+    ld c, 25
+    call bdos_vector
+    ld c, a
     ld hl, 0
-    push hl                        ; RET from the program returns to warm boot
+    push hl                        ; RET returns to warm boot
     jp 0x0100
 
     assert ccp_run_prog == 0xFCA4, "miniccp.zpa CCP_RUN_PROG must match ccp_run_prog"

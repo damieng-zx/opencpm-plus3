@@ -120,6 +120,11 @@ Anything else runs the program of that name, so `EDIT LETTER.TXT` runs
 
 `C:` is a 16K RAM disk: quick, but emptied when the machine is switched off.
 
+The CCP loads [GENCOM programs with attached resident extensions](docs/API.md#com-file-header-rsx-enabled-programs),
+including P3GIF and P3BMP. Extensions share the available program memory.
+If one leaves too little room for a utility's fixed buffers (for example,
+EDIT's 48 KiB text area), the utility prints `Not enough TPA` and exits.
+
 ## What's on the disc
 
 ### Everyday programs

@@ -13,12 +13,15 @@ from .layout import ROOT, labels, source
 
 
 class Issue01TpaStackTop(unittest.TestCase):
-    """The initial SP and scb_tpa must be COMMON_BASE, not bdos_stub."""
+    """Use the first reserved page as the exclusive stack ceiling."""
 
     def test_ccp_sets_sp_to_tpa_top(self):
         text = source("src/ccp/miniccp.zpa")
         self.assertIn("TPA_TOP equ 0xF600", text)
-        self.assertRegex(text, r"ld sp,\s*TPA_TOP")
+        text = source("src/ccp/rsx.zpa").split("rx_start:")[1].split("rx_read:")[0]
+        self.assertIn("ld a, (RX_PENDING+1)", text)
+        self.assertIn("ld l, 0", text)
+        self.assertIn("ld sp, hl", text)
         self.assertNotRegex(text, r"ld sp,\s*\(0x0006\)")
 
     def test_bios_patches_scb_tpa_with_tpa_top(self):
@@ -43,7 +46,8 @@ class Issue02IsrVector(unittest.TestCase):
     def test_jump_table_starts_after_vector(self):
         text = source("src/bios/bios.zpa")
         self.assertIn("BIOS4_BASE  equ 0x0040", text)
-        self.assertRegex(text, r"block BIOS4_BASE, 0")
+        self.assertIn("assert $ <= 0x0038", text)
+        self.assertIn("block BIOS4_BASE - $, 0", text)
 
     def test_listing_entries_do_not_cover_0038(self):
         table = labels()
@@ -283,7 +287,7 @@ class Issue14ComFcb(unittest.TestCase):
     def test_ccp_uses_common_fcb(self):
         text = source("src/ccp/miniccp.zpa")
         self.assertIn("CCP_FCB_ADDR equ 0xFB21", text)
-        self.assertIn("ld hl, CCP_FCB_ADDR", text)
+        self.assertIn("ld de, CCP_FCB_ADDR", text)
         self.assertNotIn("0xF600 - 36", text)
 
     def test_common_reserves_fcb(self):

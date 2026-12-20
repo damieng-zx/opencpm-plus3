@@ -36,10 +36,10 @@ image for real hardware.
 
 Requires: `sjasmplus` (Z80 assembler at C:\Apps\sjasmplus.exe), `python3`.
 
-Build chain: ZPA preprocessing → CCP → BIOS (BDOS, drivers, font loader) → loader → boot sector → DSK images. The BIOS head is stored as `CPM3.SYS` and the bank-5 screen code plus the common stub as `CPM3C.SYS` on the CP/M filesystem, loaded by a small stage-2 loader in track 0. The CCP is a separate file, `CCP.COM`, staged by the stage-2 loader during cold boot (see Boot Chain).
+Build chain: ZPA preprocessing → CCP → BIOS (BDOS, drivers, font loader) → loader → boot sector → DSK images. The BIOS head is stored as `CPM3.SYS` and the bank-5 screen code, GENCOM helper and common stub as `CPM3C.SYS` on the CP/M filesystem, loaded by a small stage-2 loader in track 0. The CCP is a separate file, `CCP.COM`, staged by the stage-2 loader during cold boot (see Boot Chain).
 
 `CPM3.SYS` must fit the 16K `C000-FFFF` window, the common stub the
-`F600-FDFF` window and the bank-5 screen code `62C0-7FFF` (with the stub
+`F600-FDFF` window and the bank-5 screen code `62C0-7FFF` (with the helper and stub
 behind it, `CPM3C.SYS` must fit the loader's 7K bank-5 staging budget).
 The runtime floppy data sector occupies `FE00-FFFF` in bank 3. The
 build prints the budgets, and `tools/build_memory_map.py` writes
@@ -177,17 +177,15 @@ font, so read the screen through `char_buffer`.
 2. Loader (~1.2K) → stages fonts + `CCP.COM` + FID in bank 6 and `CPM3C.SYS` in bank 5 at 62C0h, then loads CPM3.SYS to C000h
 3. Init code at C000h → copies system to bank 4, common stub from behind the bank-5 screen code to F600h (the screen code stays where the loader put it)
 4. Cold boot in bank 4 → init screen/kbd/FDC, validate the staged FID
-5. `warm_boot` → copy the staged CCP (bank 6, B000h) to 0100h
+5. `warm_boot` → copy the staged CCP (bank 6, B000h) to 0100h and GENCOM helper (bank 5) to 1800h
 6. start_tpa (common) → switch to TPA mode, set page zero, JP 0100h
 
-The CCP's `.COM` loader stub is copied to `0008h` for each run.  The CCP
-sets `SP = TPA_TOP` and enters the stub, which loads the file at 0100h.
-`ccp_run_prog` (common memory) then pushes `0000h` so a program may exit
-with `RET` (the real CP/M 3 CCP does the same), applies the CP/M 3 COM
-header rule (if 0100h holds `RET`, the module at 0200h is moved down
-`comsize` bytes from 0101h) and jumps to 0100h.  Attached RSX modules are
-not installed.  The stub must stay below `0038h` (the IM 1 vector); an
-assert enforces it.
+The CCP calls the helper before its first BDOS request to prune removable
+RSXs and publish the live chain. The helper reads GENCOM headers, installs
+banked attachments below the LOADER page at F500h and sets SP to the
+first reserved page (F600h with no chain). The final stub at 0008h reads
+the host over the CCP. Keep it below the IM 1 vector at 0038h.
+`ccp_run_prog` publishes the chain, pushes 0000h and jumps to 0100h.
 
 The CCP is **not** part of CPM3.SYS: `CCP.COM` (the MiniCCP PRL) is read from
 the boot disk into bank 6 at B000h by the stage-2 loader and copied to
@@ -199,8 +197,8 @@ loader.
 
 ### Memory Layout (Banked)
 **TPA mode (mode 0: banks 0,1,2,3)**:
-- **0000-00FF**: Page zero — JP warm_boot_stub, JP bdos_stub, JP isr_handler
-- **0100-F5FF**: TPA (~61K)
+- **0000-00FF**: Page zero — JP warm_boot_stub, JP bdos_vector or first RSX, JP isr_handler
+- **0100-F5FF**: TPA (~61K maximum, reduced by active RSXs)
 - **F600-FDFF**: Common memory stub (bank 3, always visible)
 - **FE00-FFFF**: Floppy data sector (bank 3)
 
@@ -244,7 +242,7 @@ moved address updated.
 **Screen access (mode 2: banks 4,5,6,3)**:
 - **4000-7FFF**: Bank 5 — Screen RAM (paged in temporarily by `_page_in`/`_page_out`)
 - **5B00-62BF**: Bank 5 — 80x24 logical screen for 24x80 mode (`LG_BUF`), outside the bitmap/attributes
-- **62C0-7FFF**: Bank 5 — screen code that only runs paged in (`src/bios/screen5.zpa`, ~3.3K, staged in place by the loader); the stale boot copy of the common stub follows it
+- **62C0-7FFF**: Bank 5 — screen code that only runs paged in (`src/bios/screen5.zpa`, ~3.3K, staged in place by the loader); the immutable GENCOM helper and boot copy of the common stub follow it
 
 ### Banking (port 1FFD)
 - Mode 0 (`BANK0_1FFD=0x01`): banks 0,1,2,3 — TPA execution
@@ -299,7 +297,7 @@ buffers) through common-memory helpers, which page the TPA in for the access:
 
 - `src/boot/bootsect.asm` — Boot sector (checksum must be 3 mod 256)
 - `src/boot/loader.asm` — Stage 2: stages fonts/CCP/FID in bank 6 and `CPM3C.SYS` in bank 5, then loads the `CPM3.SYS` head
-- `src/bios/bios.zpa` — Init + BIOS (PHASE 0000 for bank 4) + bank-5 screen code (PHASE 62C0) + common stub (PHASE F600)
+- `src/bios/bios.zpa` — Init + BIOS (PHASE 0000 for bank 4) + bank-5 screen code (PHASE 62C0) + GENCOM helper + common stub (PHASE F600)
 - `src/bios/common.zpa` — Common memory stub: BDOS dispatch, bank switching, inter-bank copy
 - `src/bios/screen.zpa` — 32/51/64-column text display (8px, 5px and 4px fonts)
 - `src/bios/screen5.zpa` — the screen routines that only run with the screen
@@ -322,6 +320,11 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   `write_dir_entry`, `dir_sector_to_bios`, `search_next_entry`, `match_fcb`,
   `bf_f15`-`bf_f18`, `close_dir_update`); they live in bank 4 to leave the
   common stub room; see `docs/boot.md`
+- `src/ccp/rsx.zpa` — GENCOM loader and warm-start chain repair, built as
+  `rsx.bin` and embedded between screen code and common stub. Uses
+  1800-21FF in the TPA until the final record loop takes over.
+- `src/tools/tpa.inc` — entry check for utilities with fixed buffers.
+  Set WORK_END to the exclusive upper bound before including it.
 - `src/ccp/miniccp.zpa` — CCP with the CP/M 3 built-ins DIR, DIRSYS, ERASE, RENAME, TYPE and USER (and their short forms DIRS, ERA, REN, TYP, USE) plus HELP, `cmd1!cmd2` chaining (the rest of the line is kept by private BDOS F125) and `.COM` loading; built as `CCP.COM`.  Its work buffers are `equ` addresses above the image, so they do not count against the 4K staging window.  On a cold start it submits `PROFILE.SUB` from the default drive — the SCB byte at `0x0A` (`scb_coldboot`) marks a cold boot and the CCP clears it, so a warm boot does not run the profile again.  Lines of a submit file that begin with `<` are queued for the running program (BDOS F124, a private CCP helper) and served by `con_in`/`con_status` as console input
   For a confirmed replacement, REN checks both files for read-only
   extents and keeps the destination under a free `RENBAK0?.TMP` name
@@ -415,7 +418,7 @@ buffers) through common-memory helpers, which page the TPA in for the access:
 - `tools/check_layout.py` — Verifies the init copy source, the head/common
   budgets and the bank-5 staging budget
 - `tools/check_ccp.py` — Fails the build if `CCP.COM` does not fit the bank-6 staging window
-- `tools/split_sys.py` — Splits the raw BIOS blob into `CPM3.SYS` (head) and `CPM3C.SYS` (bank-5 screen code + common stub)
+- `tools/split_sys.py` — Splits the raw BIOS blob into `CPM3.SYS` (head) and `CPM3C.SYS` (bank-5 screen code + GENCOM helper + common stub)
 - `tools/check_bank5.py` — Fails the build if bank-4/common code names a
   bank-5 label without `call _page_in` first in the same routine (`; paged`
   marks an exception), or if bank-5 code calls anything that reaches
@@ -431,8 +434,10 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   `ccp_run_prog`, and lines marked `; keep jp`
 - `src/test/*.asm` — the on-disk test programs (`SYSTEST`, `XTETEST`,
   `TERMTEST`, `DISKTEST`, `BDOSTEST`, `BIOSTEST`, `CHAINTST`, `FONTTEST`,
-  `REGTEST`, `INPTEST`, `FIXTEST`, `CKBENCH`, `SCREENBM`) built onto
-  `build/cpm3-test.dsk` only. `FIXTEST` X1 checks F22 duplicate detection
+  `REGTEST`, `INPTEST`, `FIXTEST`, `RSXTEST`, `RSXBAD`, `RSXNEXT`, `CKBENCH`, `SCREENBM`) built onto
+  `build/cpm3-test.dsk` only. The three builds of `rsxtest.asm` check
+  relocation, F59/F60, failed installation, persistence and removal.
+  `FIXTEST` X1 checks F22 duplicate detection
   beyond a deleted directory slot.. The smoke runner checks both directions of
   the `TERMTEST` 24x80 flip across all rows, including a lone glyph in
   logical column 79. `TERMTEST` checks F9 and F111 page crossings,

@@ -6,10 +6,10 @@
 ; Provides the A> prompt, reads commands via BDOS F10,
 ; and handles a few built-in commands.
 ;
-; BDOS calls go through address 0005 (set up by BIOS).
+; Normal calls go through 0005. Internal record loads use F600 directly.
 ;
 ; Assembled separately as CCP.COM and loaded from the boot disk by the
-; BIOS (cold boot), staged in bank 7, then copied to 0100h.
+; stage-2 loader (cold boot), staged in bank 6, then copied to 0100h.
 ;   sjasmplus --raw=build/CCP.COM build/zpa/miniccp.asm
 ;
 ; ==========================================================================
@@ -19,12 +19,11 @@
 BDOS    equ 0x0005             ; BDOS entry point
 FCB1    equ 0x005C             ; Default FCB 1
 DMA     equ 0x0080             ; Default DMA / command tail
-TPA_TOP equ 0xF600             ; First byte of common memory — initial stack top
-; The most 128-byte records a program may have: it loads from 0100h and the
-; last record must end before the loader's stack, just below TPA_TOP.
-MAX_COM_RECS equ (TPA_TOP - 0x0100 - 128) / 128
+TPA_TOP equ 0xF600             ; Fixed BDOS vector and unextended ceiling
+RSX_WARM equ 0x1800            ; transient helper staged with the CCP
+RSX_LOAD equ RSX_WARM + 3
 CCP_FCB_ADDR equ 0xFB21        ; common-memory FCB for the COM loader stub
-CCP_RUN_PROG equ 0xFCA4        ; common-memory ccp_run_prog (COM header check)
+CCP_RUN_PROG equ 0xFCA4        ; common-memory ccp_run_prog (program entry)
 CCP_CHAIN_ADDR equ 0xF607      ; SCB[0x07]: BDOS F47 chain pending
 CCP_RC_ADDR    equ 0xF608      ; SCB[0x08]: program return code (F108)
 CCP_ERR_ADDR   equ 0xF64B      ; SCB[0x4B]: F45 error mode
@@ -63,6 +62,7 @@ ORDER_SUB     equ 3
 ; @end
 ccp_start:
     ld sp, ccp_stack           ; Local stack
+    call RSX_WARM              ; prune the chain before the first BDOS call
 
     ; Rebuild ALV from directory (fn 13 Reset Disk System) but preserve
     ; the user's current drive across the reset — without this, running
@@ -1181,8 +1181,8 @@ parse_cmd:
     call .com_walk_path
     ret nc
     ; Found a .SUB hit. Rewrite cmd_buf as "SUBMIT <orig>" and re-enter
-    ; parse_cmd so the regular load path runs SUBMIT.COM (which the PRL
-    ; loader now handles). SUBMIT will create A:$$$.SUB and the prompt
+    ; parse_cmd so the regular load path runs SUBMIT.COM.
+    ; SUBMIT will create A:$$$.SUB and the prompt
     ; loop's existing $$$.SUB drain takes over from there.
     pop hl                     ; discard the ORDER dispatcher's return
     ld a, (type_fcb)           ; the drive the search path found it on
@@ -1239,8 +1239,8 @@ parse_cmd:
     push hl
     push bc
     ld de, type_fcb
-    ld c, 15                   ; F15: Open File
-    call BDOS
+    ld c, 15                   ; F15: open on the same path as F35/F20
+    call TPA_TOP
     pop bc
     pop hl
     cp 0xFF
@@ -1255,94 +1255,15 @@ parse_cmd:
     ret
 
 .com_opened:
-    ; Peek at the first record to spot a CP/M 3 PRL/RSX prefix (file starts
-    ; with 0xC9 RET). For these binaries the program is assembled as if
-    ; loaded at 0x0100, so there's nothing to relocate — we just have to
-    ; skip the 256-byte header before loading the rest. SUBMIT.COM and
-    ; SET.COM both follow this convention (code spans 0x0100..end of file
-    ; minus header, and all internal addresses already resolve into that
-    ; range).
-    ld de, ccp_prl_header
-    ld c, 26                   ; F26: Set DMA
-    call BDOS
+    ; The helper reads the header using a separate FCB after the argument
+    ; FCBs and tail are ready. F35 supplies the exact file record bound.
     ld de, type_fcb
-    ld c, 20                   ; F20: Read Sequential — consume record 0
-    call BDOS
+    ld c, 35
+    call TPA_TOP
     or a
-    jr nz, .com_reopen_classic
-
-    ld a, (ccp_prl_header)
-    cp 0xC9
-    jr nz, .com_reopen_classic
-    ld a, (ccp_prl_header + 1)
-    or a
-    jr nz, .com_reopen_classic
-    ld a, (ccp_prl_header + 3)
-    cp 0xC9
-    jr z, .com_opened_prl
-
-.com_reopen_classic:
-    ; Classic .COM — rewind so the loader reads from record 0 again.
-    ld de, type_fcb
-    ld c, 16                   ; F16: Close File
-    call BDOS
-    ld de, type_fcb
-    ld c, 15                   ; F15: Open File
-    call BDOS
-    cp 0xFF
-    jp z, .com_unknown
-    jr .com_do_load
-
-.com_opened_prl:
-    ; PRL/RSX — consume the second header record so the loader picks up at
-    ; record 2 (start of program code). No relocation, no BSS zero — the
-    ; reference utilities don't need either.
-    ld de, ccp_prl_header
-    ld c, 26
-    call BDOS
-    ld de, type_fcb
-    ld c, 20
-    call BDOS
-    or a
-    jp nz, .com_unknown
-
-    ; (Command tail is set up after FCB parsing, so clear_fcb_de
-    ; on FCB2 at 006Ch doesn't clobber the tail at 0080h.)
-
-.com_do_load:
-    ; A program longer than the TPA would load over common memory (and the
-    ; loader's own stack just below it).  F35 gives the file's length; the
-    ; records already read (a PRL header) are not loaded.
-    ld de, type_fcb
-    ld c, 35                   ; F35: Compute File Size
-    call BDOS
-    ld hl, (type_fcb + 33)
-    ld a, (type_fcb + 32)
-    ld e, a
-    ld d, 0
-    or a
-    sbc hl, de                 ; HL = records to load
-    ld de, MAX_COM_RECS + 1
-    sbc hl, de                 ; (carry clear: the length covers CR)
-    jr c, .com_fits
-    pop hl                     ; discard the ORDER dispatcher's return
-    ld de, msg_too_big
-    jp pstr
-.com_fits:
-
-    ; Load .COM file to 0100h via a page-zero stub.
-    ;
-    ; The stub and its FCB copy live in page zero (0x0008+).
-    ; The stub uses .stub_fcb (not 005Ch) for reading, so FCB1/FCB2
-    ; at 005Ch/006Ch remain intact for the loaded program.
-    ;
-    ; Layout in page zero:
-    ;   0x0008 .. 0x0008+stub_size-1 : loader stub code
-    ;   .stub_fcb = 0x0008+stub_size  : 36-byte command FCB copy
-    ;   0x0038                        : ISR vector (preserved: stub fits below)
+    ret nz                     ; let the ORDER dispatcher handle a miss
 
     ; --- Parse arguments into FCB1 (005Ch) and FCB2 (006Ch) ---
-    ; HL still points into cmd_buf after .com_found_space / .com_no_args.
     ; Find the first argument after the command word.
     call skip_arg
     jr z, .com_args_done       ; No args at all
@@ -1420,34 +1341,15 @@ parse_cmd:
     ld (0x0081), a             ; ...with a null at [0x0081] too
 
 .com_tail_ready:
-    ; Copy type_fcb into the common-memory buffer reserved by the BIOS
-    ; (ccp_fcb, just above COMMON_BASE).  A loaded program cannot reach
-    ; it, unlike the old copy at F5DC which a large .COM overwrote while
-    ; the loader stub was still reading it.
-    ld hl, CCP_FCB_ADDR
-    ld (.stub_fcb_addr), hl    ; Save for patching the stub
-    ex de, hl                  ; DE = common FCB address
     ld hl, type_fcb
+    ld de, CCP_FCB_ADDR
     ld bc, 36
     ldir
-
-    ; Copy the loader stub to 0x0008
     ld hl, .stub_src
     ld de, 0x0008
     ld bc, .stub_src_end - .stub_src
     ldir
-
-    ; Patch the stub's FCB address (the LD DE,xxxx at offset .stub_fcb_ref)
-    ld hl, (.stub_fcb_addr)
-    ld (0x0008 + .stub_fcb_ref - .stub_src + 1), hl
-
-    ; Set SP to the top of the TPA (COMMON_BASE, not bdos_stub — the
-    ; common SCB and visible BIOS table live above F600 and must not be
-    ; overwritten by the program's stack).
-    ld sp, TPA_TOP
-    jp 0x0008
-
-.stub_fcb_addr: dw 0          ; Patched FCB address in high TPA
+    jp RSX_LOAD
 
     ; Helper: clear the 36-byte FCB at DE (drive=0, name/ext=spaces, rest=0):
     ; parsing the empty string does exactly that.
@@ -1455,39 +1357,39 @@ parse_cmd:
     ld hl, nul_str
     jp parse_fcb
 
-    ; The stub is position-independent (JR=relative, CALL/JP=absolute).
-    ; The FCB address in the LD DE below is patched by the CCP before jumping here.
+    ; BC = records remaining. The helper has pushed the padding count in
+    ; AF on the protected entry stack. Loader I/O bypasses all RSXs.
 .stub_src:
-    ld hl, 0x0100              ; Load address
+    ld hl, 0x0100
 .stub_loop:
+    push bc
     push hl
-    ld d, h
-    ld e, l
-    ld c, 26                   ; F26: Set DMA
-    call 0x0005
-    pop hl
-    push hl
-.stub_fcb_ref:
-    ld de, 0x0000              ; FCB in high TPA (PATCHED by CCP before jump)
-    ld c, 20                   ; F20: Read Sequential
-    call 0x0005
-    pop hl
+    ex de, hl
+    ld c, 26
+    call TPA_TOP
+    ld de, CCP_FCB_ADDR
+    ld c, 20
+    call TPA_TOP
     or a
-    jr nz, .stub_done          ; EOF/error → done loading
+    jp nz, 0x0000             ; short read: never execute a partial program
+    pop hl
+    pop bc
     ld de, 128
     add hl, de
-    jr .stub_loop
+    dec bc
+    ld a, b
+    or c
+    jr nz, .stub_loop
+    pop af
+    or a
+    jr z, .stub_done
+    ld b, a
+.stub_pad:
+    dec hl
+    ld (hl), 0                ; strip any attachment bytes in the last record
+    djnz .stub_pad
 .stub_done:
-    ; Reset DMA, then jump to loaded program.
-    ; Per CP/M convention, the transient program is entered with
-    ; C = currently selected drive so utilities like STAT can recover it.
-    ld de, 0x0080
-    ld c, 26
-    call 0x0005
-    ld c, 25                   ; F25: Return Current Disk
-    call 0x0005
-    ld c, a                    ; C = current drive (0=A:, 1=B:, ...)
-    jp CCP_RUN_PROG            ; common-memory helper: COM header handling
+    jp CCP_RUN_PROG
 .stub_src_end:
 
     ; The stub is copied to 0008h, so it must stop before the IM 1
@@ -2214,8 +2116,6 @@ msg_unknown:
 msg_crlf:
     db 0x0D, 0x0A, '$'
 
-msg_too_big:
-    db "Program too big", 0x0D, 0x0A, '$'
 
 dir_sep:
     db " : ", '$'
@@ -2576,9 +2476,7 @@ CMD_BUF_TEXT   equ cmd_buf + 2           ; 127 bytes of text
 type_fcb       equ CMD_BUF_TEXT + 127    ; FCB of the file a command names
 ren_fcb        equ type_fcb + 36         ; F23 FCB (old name 1..11, new 17..27)
 ren_chk        equ ren_fcb + 36          ; destination search and backup FCB
-ccp_prl_header equ ren_chk + 36          ; first 128 bytes of a PRL file's
-                                         ; header (spots the 0xC9 prefix)
-sub_fcb        equ ccp_prl_header + 128  ; working FCB for $$$.SUB
+sub_fcb        equ ren_chk + 36          ; working FCB for $$$.SUB
 sub_dma        equ sub_fcb + 36          ; $$$.SUB record buffer; it lives
                                          ; outside 0x0080 so the command-tail
                                          ; setup cannot race an in-flight read
@@ -2599,4 +2497,5 @@ dir_maxcols    equ dir_other + 1         ; columns for the DIR display
 dir_display_drive equ dir_maxcols + 1    ; drive letter shown by DIR (0 = A:)
 sub_user       equ dir_display_drive + 1 ; user in force when try_sub began
 ccp_stack_base equ sub_user + 1
-ccp_stack      equ ccp_stack_base + 64   ; local stack grows down from here
+ccp_stack      equ ccp_stack_base + 128  ; local stack grows down from here
+    assert ccp_stack <= RSX_WARM, "CCP workspace overlaps RSX helper"

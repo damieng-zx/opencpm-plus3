@@ -81,9 +81,9 @@ DI not yet asserted.
   records its RC byte claims, so a truncated `CCP.COM` or `CPM3C.SYS` is
   reported instead of booting on whatever its first block holds.
 - Stages `CPM3C.SYS` in bank 5 at `62C0` (max 7K, to the top of bank 5).
-  The file is the bank-5 screen code followed by the common stub: the
-  screen code runs right where it lands, above the bitmap, attributes and
-  the 24x80 buffer (`5B00-62BF`), and `init` copies the stub out to `F600`.
+  The file contains the screen code, the GENCOM helper and the common
+  stub. The screen code runs above the 24x80 buffer (`5B00-62BF`).
+  Warm boot copies the helper into the TPA. Init copies the stub to `F600`.
   This file is **required**: a missing `CPM3C.SYS` stops the boot.  The
   transfer is capped in bytes and truncated down to whole 512-byte sectors,
   so the last sector can never spill into bank 6 at `8000`.
@@ -120,7 +120,7 @@ real code into the right banks before jumping into bank 4.
 
 `SYS2_STAGE` (`62C0`, bank 5) is where the loader put `CPM3C.SYS`.  Its
 first part is the bank-5 screen code, assembled for that address, so it
-needs no copy; the common stub follows it.  Bank 5 and bank 3 never
+needs no copy. The common stub follows the GENCOM helper.  Bank 5 and bank 3 never
 overlap, so both copies are plain `LDIR`s with no direction or ordering
 constraints.  The system copy must still come first: it overwrites the
 loader in bank 4, so nothing may need the loader afterwards.
@@ -144,10 +144,12 @@ addresses before computing the file offsets.
 
 | Region                  | Used   | Window               | Slack |
 |-------------------------|--------|----------------------|-------|
-| `CPM3.SYS` head         | 16,284 | 16,384 (`C000-FFFF`) | 100   |
-| common stub             | 2,022  | 2,048 (`F600-FDFF`)  | 26    |
+| `CPM3.SYS` head         | 16,296 | 16,384 (`C000-FFFF`) | 88    |
+| common stub             | 2,032  | 2,048 (`F600-FDFF`)  | 16    |
 | bank-5 screen code      | 3,393  | 7,488 (`62C0-7FFF`)  | 4,095 |
-| `CPM3C.SYS` (both)      | 5,415  | 7,168 (staging)      | 1,753 |
+| GENCOM helper           | 867    | 2,048 (`1800-1FFF`)  | 1,181 |
+| `CPM3C.SYS` (combined)  | 6,292  | 7,168 (staging)      | 876   |
+| `CCP.COM` before history | 3,547 | 3,840 (`B000-BEFF`)  | 293   |
 | loader (180K)           | 1,605  | 8,704 (17 sectors)   | 7,099 |
 | loader (720K, `-DDS720`)| 1,616  | 8,704 (17 sectors)   | 7,088 |
 
@@ -207,12 +209,9 @@ Size is kept down by four rules, each enforced by a tool:
 
 Remaining strategies, in order:
 
-0. **Code in the free RST slots.** Bank 4's `0000-0037` ships as zeros;
-   interrupts are off in system mode and only the `0038` vector is used.
-   Putting the hottest call targets on `RST 08`-`RST 30` (1-byte calls,
-   or a stack-resetting BDOS exit) is worth roughly 600 bytes, but ZPA and
-   the linter must learn about RST first, and common-memory code that can
-   run in TPA mode must never use them.
+0. **Bank-4 low memory.** `stage_rsx` and `overlay_dma` occupy
+   `0004-0037`. They are ordinary call targets. The IM 1 vector at
+   `0038` and BIOS jump table at `0040` must remain clear of both.
 
 1. **Loader staging for pure data.** Anything that is only `db`/`dw` (fonts,
    the screen row table at `A890`, message strings, `xdpb_std_table`) can be
@@ -229,7 +228,7 @@ Remaining strategies, in order:
 3. **Use bank 5 for screen work.** Bank 5 is only mapped while the screen
    is paged in and has `5B00-7FFF` (9,472 bytes) free after the
    bitmap/attributes.  The 24×80 virtual buffer (1,920 bytes) lives there,
-   and so does the paged-in screen code (`62C0` up, about 4.9K still free).
+   and so does the paged-in screen code (from `62C0`). The GENCOM helper and common stub share the staging budget.
    New screen code that runs paged in belongs in `screen5.zpa`.
 
 The status line, the 24×80 virtual screen and the fast page flip cost about
@@ -248,7 +247,7 @@ call fdc_init           ; recalibrate FDC (motor off)
 call load_fid           ; optional: validate the loader-staged RAMDISK.FID
 print signon
 halt with a diagnostic if CCP.COM was not found
-patch SCB:              scb_common = scb_base; scb_tpa = bdos_stub
+patch SCB:              scb_common = scb_base; scb_tpa = TPA_TOP
 install ISR vector at 0x0038 (system bank's bank 4 page zero)
 fall through ──> warm_boot
 ```
@@ -261,6 +260,7 @@ ld sp, bdos_stack
 copy_block_to_tpa(CCP_STAGE -> 0x0100, LF_CCP_LEN)
                                 ; cross-bank copy: bank 6 → bank 0
                                 ; (staged by the loader; no disk access here)
+stage_rsx                       ; copy_xfer: bank 5 → bank 0 at 1800h
 ld (disk_dma), 0x0080
 clear xmove_active, dma_bank, multi_count
 jp start_tpa            ; in common memory — never returns
@@ -273,7 +273,7 @@ Runs in common memory because it switches *out* of bank 4.
 ```
 1FFD ←── motor_flag | BANK0_1FFD     ; mode 0 (TPA banks)
 0000: JP bios_visible+3              ; WBOOT vector (F703) — programs read 0001
-0005: JP bdos_stub                   ; BDOS vector — programs read 0006
+0005: JP bdos_vector                 ; BDOS vector — programs read 0006
 0038: JP isr_handler                ; common tick/motor ISR (Mallard may override)
 im 1; ei
 jp 0x0100                            ; CCP entry
@@ -291,21 +291,27 @@ bank 4 when the user calls BDOS or BIOS.
 
 | Range       | Contents                                                  |
 |-------------|-----------------------------------------------------------|
-| `0000-00FF` | Page zero. JP at 0000 → WBOOT, JP at 0005 → bdos_stub.    |
+| `0000-00FF` | Page zero. JP at 0000 → WBOOT, JP at 0005 → BDOS vector or RSX.    |
 | `0100-`     | CCP (copied from the bank-6 staging area on every boot).  |
 | up to TPA top | TPA proper — programs load and run here.                |
 | `F600-FDFF` | SCB, BIOS jump table, **bdos_stub**, BDOS stack, dirbuf, drive table, XDPHs/XDPBs. |
 | `FE00-FFFF` | Floppy data sector in bank 3. |
 
-`TPA_TOP = 0xF600` (`COMMON_BASE`) is the published top-of-TPA and the
-initial SP. The stack grows down from F600 into the TPA, so everything in
-common memory (F600 and above) is safe.
+The unextended TPA ends at `TPA_TOP = 0xF600` (`COMMON_BASE`). At
+CCP entry the helper at `1800` rebuilds the RSX chain before the first
+BDOS call. It uses the live count and page in common memory at `FCA7`,
+the pending pair at `FCA9` and the deferred removal count at `FCAB`.
+With extensions installed, `F500` holds the LOADER prefix and a bounded
+list of pages at `F520`. The lowest resident page sets the exclusive
+stack and allocation limit in `scb_tpa`. Page zero points six bytes
+into that page. With no chain both addresses revert to `F600`.
 
-Page zero 0005h jumps to `bdos_vector` at F600 and the word at 0006h is
-that same address. CP/M 3 programs use `(0006h)` as their memory ceiling
-(WordStar, MBASIC and Turbo Pascal all do), so it must be the TPA top and
-not `bdos_stub` (F737), which would let them overwrite the BIOS jump table
-and trampolines. `scb_tpa` is patched to `TPA_TOP` too.
+The helper reads headers and attachment records at `2000-21FF`. The
+lowest possible RSX base is `2300`, leaving a stack page above scratch.
+The final loop at `0008` uses the common FCB at `FB21` to load the
+program over the CCP and helper. Only a complete read reaches
+`ccp_run_prog` at `FCA4` and publishes the pending chain. See the
+[COM header contract](API.md#com-file-header-rsx-enabled-programs).
 
 ### Mode 3 (System — BDOS/BIOS bank)
 
@@ -326,13 +332,13 @@ and trampolines. `scb_tpa` is patched to `TPA_TOP` too.
 | `0000-3FFF` | Bank 4, as in mode 3.                                     |
 | `4000-5AFF` | Bank 5. Screen bitmap and attributes.                     |
 | `5B00-62BF` | Bank 5. 24x80 logical screen (`LG_BUF`).                  |
-| `62C0-`     | Bank 5. Screen code that runs paged in (`screen5.zpa`), staged in place by the loader as the head of `CPM3C.SYS`; the stale boot copy of the common stub follows it. |
+| `62C0-`     | Bank 5. Screen code that runs paged in (`screen5.zpa`), staged in place by the loader as the head of `CPM3C.SYS`; the immutable GENCOM helper and boot copy of the common stub follow it. |
 | `8000-BFFF` | Bank 6, as in mode 3.                                     |
 | `F600-FFFF` | Bank 3. Common stub at `F600-FDFF` and floppy data sector at `FE00-FFFF`. |
 
-Mode 2 is entered only through `_page_in` and left through `_page_out`
-(both keep the motor bit), so screen code never runs while bank 7, the RAM
-disk, is mapped at `4000`.
+Screen routines enter mode 2 through `_page_in` and return through
+`_page_out`, preserving the motor bit. Warm boot also selects mode 2 as
+the source mapping for `copy_xfer` while staging the GENCOM helper.
 
 ---
 
@@ -365,7 +371,7 @@ F700  bios_visible        ┐
       33 × 3 = 99 bytes   │  Visible BIOS jump table, page-aligned.
       (entry 1 = WBOOT)   │  Programs derive BIOS base from word at 0001.
       ────────────────────┘
-      bdos_stub  ◄═══════════ BDOS entry (JP from 0x0005 → F600 lands here).
+      bdos_stub  ◄═══════════ BDOS entry via the fixed F600 vector.
       ────────────────────    TPA_TOP = F600 is the SCB base; the TPA stack
                               grows DOWN from F600, so every label in this
                               diagram is outside the stack's path.
@@ -447,7 +453,7 @@ message — just silent garbage on disk I/O. The asserts are your tripwire.
 | Stack             | Lives in          | Used when                                         | Loaded with                       |
 |-------------------|-------------------|---------------------------------------------------|------------------------------------|
 | Boot loader stack | (transient) FE00, then C000 | While loader.asm executes (stage 2)     | `ld sp, 0xC000`                   |
-| TPA / user stack  | TPA (bank 0), grows down from `bdos_stub` | Whenever mode 0 is active   | Saved/restored as `saved_sp`     |
+| TPA / user stack  | TPA (bank 0), grows down from `scb_tpa` | Whenever mode 0 is active   | Saved/restored as `saved_sp`     |
 | BDOS stack        | Common memory (`bdos_stack`)              | Inside `bdos_stub`, `warm_boot_stub`, ISR, BIOS calls | `ld sp, bdos_stack` (top), 128 B |
 | Trampoline stack  | Common (`_bc4_stack`)                     | The 6 pushes inside `bios_call_bank4` while it's actually flipping 1FFD | Hard-coded, 12 bytes |
 
@@ -524,7 +530,7 @@ wrote in `start_tpa`.
 | stage 2 entry (`org 0`)| `src/boot/loader.asm`      | Loaded by stage 1 to 0000       |
 | `init`                 | `src/bios/bios.zpa`        | Runs at C000 once               |
 | `cold_boot` / `warm_boot` | `src/bios/bios.zpa`     | Bank 4, after init relocates    |
-| `bdos_stub`            | `src/bios/common.zpa`      | Top of TPA; published address   |
+| `bdos_stub`            | `src/bios/common.zpa`      | Dispatcher behind the BDOS vector |
 | `bios_visible`, `bv_tramp`, `bv_shim` | `src/bios/common.zpa` | BIOS dispatch in common      |
 | `bios_call_bank4`      | `src/bios/common.zpa`      | The mode-3 / mode-0 dance       |
 | `start_tpa`            | `src/bios/common.zpa`      | Final hop into the CCP          |

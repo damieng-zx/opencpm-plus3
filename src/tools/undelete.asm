@@ -80,7 +80,9 @@ DIRBUF_MAX      equ 0x2000     ; 256 entries is the most CP/M allows
 ; ==========================================================================
 ; Entry
 ; ==========================================================================
+WORK_END equ DIRBUF + DIRBUF_MAX
 start:
+    include "tpa.inc"
     ; USERF address, derived from the WBOOT vector in page zero.
     ld hl, (0x0001)
     dec hl
