@@ -10,6 +10,11 @@ dBASE II, Turbo Pascal, the Infocom adventures and plenty more) runs on it.
 The BIOS, BDOS, command processor and utilities are original Z80 assembly,
 written from the published CP/M 3 documentation and the +3's hardware manuals.
 
+<p align="center">
+  <img src="docs/images/boot.png" width="544"
+       alt="The sign-on message, the RAM disk loading as C: and a DIR of the distribution disc in 51 columns">
+</p>
+
 ## Getting started
 
 Use `cpm3.dsk`, the 180K distribution disc:
@@ -48,9 +53,24 @@ at **1.89×**.
 | 64 columns | 4 pixels | `SCREEN 64` |
 | 80 columns | current font | `SET24X80` |
 
+<p align="center">
+  <img src="docs/images/screen-32.png" width="32%" alt="DIR in 32 columns">
+  <img src="docs/images/boot.png" width="32%" alt="DIR in 51 columns">
+  <img src="docs/images/screen-64.png" width="32%" alt="DIR in 64 columns">
+  <br><sub>The same <code>DIR</code> in 32, 51 and 64 columns</sub>
+</p>
+
 The 80-column screen is a virtual one: the Spectrum shows part of it, and
 **EXTEND+Enter** flips to the other half. `<` and `>` on the status line show
 when text is hidden off either edge. `SET24X80 OFF` goes back to normal.
+
+<p align="center">
+  <img src="docs/images/24x80-left.png" width="49%"
+       alt="The left half of an 80-column DIR, with > on the status line">
+  <img src="docs/images/24x80-right.png" width="49%"
+       alt="The right half of the same DIR after EXTEND+Enter">
+  <br><sub>An 80-column <code>DIR</code>: the left half, then EXTEND+Enter for the right</sub>
+</p>
 
 The bottom line can show a status line with the time (`ESC 0` / `ESC 1` turn
 it off and on).
@@ -155,6 +175,11 @@ backwards and Caps+4 types a tab. Commands are EXTEND or BREAK followed by a
 letter — or press BREAK on its own, or hold EXTEND for a second, to see the
 menu:
 
+<p align="center">
+  <img src="docs/images/edit.png" width="544"
+       alt="EDIT with a text file open, its BREAK menu of commands and the status line">
+</p>
+
 | Key | Command | Key | Command |
 |---|---|---|---|
 | `O` | open a file | `S` | save |
@@ -223,6 +248,11 @@ Each track is formatted and then read back to check it, with a progress line
 as it goes. `FORMAT A: /Q` skips the read-back for about a third off the
 time. Making the result bootable is `SYSGEN B:` afterwards.
 
+<p align="center">
+  <img src="docs/images/format.png" width="544"
+       alt="FORMAT B: choosing the 720K layout, with every track formatted and verified">
+</p>
+
 ### DISKCOPY
 
 `DISKCOPY A: B:` copies a whole disc, track by track, and checks every track
@@ -286,6 +316,11 @@ Dozens of classic packages have been tested from their original files:
 - **Adventures** — Zork I-III, Hitchhiker's Guide, Planetfall, Starcross and
   Colossal Cave, including saving and restoring games.
 - **Games** — Pac-Man 95, Ladder, STAR, Hunt, Othello and MSCP chess.
+
+<p align="center">
+  <img src="docs/images/bbcbasic.png" width="544"
+       alt="BBC BASIC (Z80) running a short program that prints a table of squares and square roots">
+</p>
 
 Programs written for an 80-column terminal (WordStar, SuperCalc2, Multiplan,
 Turbo Pascal) want `SET24X80` first; Turbo Pascal also works in `SCREEN 64`
