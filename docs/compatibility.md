@@ -56,6 +56,7 @@ for the current image sizes.
 | **FTL Modula-2** | 1.30 | The bundled `USQ` unsqueezes the libraries, `M2 HITHERE.MOD` compiles, `ML HITHERE` links, `HITHERE` prints `Hi There` | 720K image. The source name needs its `.MOD` type |
 | **JRT Pascal** | 3.0 | `EXEC VERIFY` runs `VERIFY.INT` and prints the sector counts and checksums `READTHIS` lists | Runtime only: the compiler cannot be tested from `JRTPAS30.ZIP`, see [below](#-doesnt-work-yet) |
 | **Sargon** | 2.1 | Options, board, `E2-E4`, Sargon's reply and the redrawn board | Its redraws are runs of line feeds, so the BDOS page pause stops them; RETURN continues |
+| **CatChum** | 5.13 | Title screen with the high scores; `1` starts a game and the cats move through the maze | Pre-configured for a Microbee (ADM-3A cursor addressing) and run under `SET24X80`. It reads `CATCHUM.DAT` through F152. The console has no ADM-3A `^Z` clear, so the right-hand side of the title screen stays behind the maze |
 | **Nemesis** | 1.2 | `TERMDEF` installs its built-in VT-52 entry; `NEMESIS ARAGORN` shows the castle menu and the character sheet and enters the dungeon | 720K image (35 files, the manual left out). DELETE is Caps+0 |
 | **Creative Computing games** | — | `MBASIC AMAZING` draws a maze; `RUN "MENU"` chains to the menu, which runs Hamurabi for a year | BASIC sources run under MBASIC 5.21 |
 | **Adventure** (Manygame) | `ADVENTUR.COM` | The bundled USQ 1.5 unsqueezes `ADVENTUR.MQG`; seed, `in`, `take lamp`, `inventory` | Same Goetz port as `advent`. USQ is a BDS C program, whose `bdos()` reads the result from A and B (CP/M 3 returns `B = H`) |
@@ -67,12 +68,14 @@ for the current image sizes.
 | **WHATSIT?** | Model CP-1 | `WHATSNEW` creates a database; `WHATSIT` stores `BOB'S PHONE'S 555-1212` and answers `WHO'S BOB?` | CBASIC program run by `CRUN` 1.03 |
 | **CardFile** | 1.2 | Searches the shipped `CF.DAT` by recipe and lists the card | PL/I-80, run under `SET24X80` |
 | **DU** | 5.04 | `PMEXT` unpacks `DU54.PMA`; the main screen (“Resident on Sinclair Spectrum +3”) and the drive picker, then back to `A>` | DU enters 24x80 itself. `ESC p`/`ESC q` are ignored, so its header and menu bar are not inverted and the selected option does not show |
+| **FSWP** | 0.1 | `FSWPSEA` and `FS001SEA` self-extract; `FSWP` identifies A: through `FS_CPM.PRL` and lists the files on the disc | It follows `DRVTBL` to each DPH and reads the DPB pointer at DPH+12, the CP/M 3 layout these DPHs use. 720K image |
 | **P3CPM** | 22/08/95 | `M3` returns to `A>` with no Multiface press pending; `PLUS3DOS` drops to the +3 opening menu | |
 | **3SAVR** | SAVER 1.01 | Extractor; `SETSAVER` reports `SAVER.FID is not loaded` | The savers are Locomotive-ABI FIDs, as with 3CLCK |
 | **CRT+** | 1.00 | Extractor; `ISCRTP` runs | `CRTPLUS.3` is a Locomotive-ABI FID and is not loaded, so CRT+'s effects are unavailable |
 | **SuperWriter** | 1.02 | `INSW` installs DEC VT52; `SW` creates `TEST.TXT`, ESC S saves, `QUIT`, and `TYPE` shows the text | Shipped installed for a Microbee. 24x80. The installer takes Y/N as a single key |
 | **DataStar** | 1.101 | The ORDER form in ADD mode; `12315` fills the date as `12/31/85` | Shipped installed for the Osborne-1. 24x80 for the 80-column form. A few non-ASCII bytes in the form draw as stray glyphs |
 | **Perfect Writer** | 1.03 | `PWCONFIG` installs the VT-52 terminal and a 32-page swap file; `PW` opens `TEST.MSS` with its mode line | Editing is not checked: the archive lacks `FUNCTS.TXT`/`FUNCTS.DSC`, so no key bindings can be built and the first key typed jumps to `0000h`. `PWCONFIG` needs page mode off (`SETDEF [NOPAGE]`) or the page pause takes its single-key answers. 24x80 |
+| **WordStar** | 4.0 | `WINSTALL` installs DEC VT52 into `WS.COM`; under `SET24X80`, `WS` draws the opening menu, opens `TEST.DOC`, ^KD saves, `X` exits and `TYPE` shows the text | It reaches the BIOS with `LD HL,(0001h)` / `LD L,3*n` / `JP (HL)`, so it needs the BIOS jump table on a page boundary, where it is here (`F700h`). REVIEW, TW and MOVEPRN use the same idiom. WordStar sets bit 7 on some characters of a document, so `TYPE` shows `HELL. WORLD` |
 | **WordStar** | 3.3 (Kaypro) | `D TEST.TXT`, text typed, ^KD saves, `X` exits, `TYPE` shows the text | The display is scrambled: the Kaypro '84 video codes `ESC B 0/1` and `ESC C 0/1` (highlight on/off) are taken as VT52 cursor moves and the digit is printed, and `^Z` (clear screen) is ignored. This OEM build's `WINSTALL` refuses to change the terminal. SpellStar 3.30 runs from its menu (checked by hand: `SAMPLE.TXT`, 422 words, 28 misspelled) |
 | **PeachText 5000** | 2.11 (Epson QX-10) | `PT` draws the document menu; `ED` opens `EDIT.COM` | No installer in the archive. 24x80. `EDIT.COM` draws its status screen over the menu with stray characters: its screen codes are not ones this console implements |
 
@@ -85,14 +88,11 @@ for the current image sizes.
 | **3CLCK clock display** | `CLOCKCLR` says `CLOCK.FID is not loaded`; the clock never appears on the status line. | The FID is not loaded, and is not a gap to close: `CLOCK.FID` and `SERIAL.FID` are built for Locomotive's private common-memory ABI (they `CALL` fixed addresses such as `FF04`/`FF05`/`FF08`/`FF09`, which land inside this system's own common stub) and carry a different header format, so loading them would mean reserving those addresses and reimplementing an undocumented interface. The status line shows `HH:MM` natively instead (see `docs/API.md`, *Status line*), from the `scb_date`/`scb_minute`/`scb_sec` the ISR maintains. |
 | **ZSID / SID / DDT breakpoints** | `G` with a stop address (and `T`/`U` tracing) stops at a random address inside the program instead of at the breakpoint, and a long ZSID command such as a large `F` fill is cut short the same way. Loading, short dumps and `G0` work. | Not fixable without breaking +3 compatibility; see [Debuggers and RST 7](#debuggers-and-rst-7). Automated as `zsid_break` (known issue). |
 | **PLAN80 (PASCAL/M)** | `PLAN80` prints `! Non-existent Proc/Seg called; At PC= D736h SP= CC94h` and returns to the prompt; no title screen. | Not a Turbo Pascal program: it is **Sorcim PASCAL/M** P-code. `PLAN80.COM` is the loader, `PLAN80.OV1` the compiled program (`&PLAN80 VERSION 2.4 (C) 1982`) and `PLAN80.OV2` the runtime library (`Sorcim PASCAL/M Library`, dated 04/22/80). The overlays are found and read correctly - a test probe read all 37,888 bytes of OV1 and 9,728 of OV2 and both matched the archive byte for byte, and removing either makes the loader say `File PLAN80.OVx not found` instead. Fragmentation, the 180K/720K layout and floppy vs RAM disk all make no difference, and the only BDOS calls it makes (F1, F2, F11, F15, F16, F20, F22, F26) are all implemented. The Proc/Seg error is the runtime failing to find a segment the program asks for, and the two files are two years apart: most likely a PASCAL/M library/program version mismatch in the archive itself. See [PLAN80 and PASCAL/M](#plan80-and-pascalm). |
-| **FSWP** | `Cannot identify this disc / image file.` for every drive, floppy and RAM disc. | `FS_CPM.PRL` follows `DRVTBL` to each DPH and reads the DPB pointer at DPH+12, where CP/M 3 keeps it. This BIOS's DPHs use the CP/M 2.2 layout (DPB at +10, CSV at +12), so FSWP reads the CSV address as the DPB. Automated as `fswp` (known issue). |
-| **CatChum** 5.13 | Returns to `A>` without printing anything. | It parses `CATCHUM.DAT` with F152, opens it and reads its settings, then calls the BIOS with `LD HL,(0001h)`, `LD L,0Ch`, `JP (HL)`, the page-aligned jump table assumption described for WordStar 4.0 below, and lands in WBOOT. Automated as `catchum513` (known issue). |
 | **ZCHESS** (Manygame) | Unreadable: every character appears as one of the font's upper glyphs. | It sends all output with bit 7 set, and the console draws codes 80h-FFh from the 256-glyph font. With bit 7 masked the screen holds a working game (board, `E2-E4`, a reply). Automated as `zchess` (known issue). |
 | **Money Maestro** 1.1 | Only `W` appears after the date prompt, then a warm boot. | Its p-code interpreter writes `33h 36h` at `F6C6h`, above the TPA top in `0006h` and inside the common stub's BIOS trampoline, so the next console call jumps into page zero. Automated as `moneymaestro` (known issue). |
 | **P3GIF / P3BMP** 1.5 | The screen clears and nothing is drawn; a key gives the sign-off and `A>`. | Both are GENCOM files with the P3GRAF RSX attached. The CCP does the header move but does not install RSXs, so the private BDOS functions 51, 52 and 61 they call do nothing. Automated as `p3gif`/`p3bmp` (known issue). |
 | **NEWDRV2** | Not runnable on its own. | A FID: it calls Locomotive's `SVC_D_HOOK` at `FF05h` and the BIOS drive table at `FA42h`, the same private ABI as the 3CLCK FIDs. |
 | **JRT Pascal 3.0 compiler** | `JRTPAS3` crashes while loading `PASCAL0.INT`. | The archive is damaged: `PASCAL0/1/2/4.INT` and `PASCAL.LIB` fail the checksums `READTHIS` gives (the sum of signed 16-bit words), and `PASCAL0.INT` ends in text from another program. Its relocation table has no `FFFF` terminator, so the loader writes over the common stub. The runtime is good (see the works table). |
-| **WordStar 4.0** | `WS` and `WINSTALL` print nothing and hang. | They call the BIOS with `LD HL,(0001h)`, `LD L,n`, `JP (HL)`, which assumes the BIOS jump table starts on a page boundary (WBOOT at `xx03h`).  Here the table is at `F664h`, so `LD L,0Ch` jumps to `F60Ch` instead of CONOUT. REVIEW, TW and MOVEPRN do the same. Automated as `wordstar40` (known issue). |
 
 ## Screenshots
 
@@ -121,7 +121,7 @@ writes them; see [realworld-suite.md](realworld-suite.md#running-it).
 | <img src="images/compat/dbase2.png" width="272" alt="dBASE II 2.43"><br>dBASE II 2.43 | <img src="images/compat/dbase24.png" width="272" alt="dBASE II 2.4"><br>dBASE II 2.4 | <img src="images/compat/friday.png" width="272" alt="Friday! 1.0"><br>Friday! 1.0 |
 | <img src="images/compat/cardfile.png" width="272" alt="CardFile 1.2"><br>CardFile 1.2 | <img src="images/compat/whatsit.png" width="272" alt="WHATSIT?"><br>WHATSIT? | <img src="images/compat/superwriter.png" width="272" alt="SuperWriter 1.02 (24x80)"><br>SuperWriter 1.02 (24x80) |
 | <img src="images/compat/datastar.png" width="272" alt="DataStar 1.101 (24x80)"><br>DataStar 1.101 (24x80) | <img src="images/compat/perfectwriter.png" width="272" alt="Perfect Writer 1.03 (24x80)"><br>Perfect Writer 1.03 (24x80) | <img src="images/compat/peachtext.png" width="272" alt="PeachText 5000 2.11 (24x80)"><br>PeachText 5000 2.11 (24x80) |
-| <img src="images/compat/wordstar33.png" width="272" alt="WordStar 3.3 Kaypro (24x80)"><br>WordStar 3.3 Kaypro (24x80) | <img src="images/compat/condorjr.png" width="272" alt="Condor Jr 2.09"><br>Condor Jr 2.09 |  |
+| <img src="images/compat/wordstar33.png" width="272" alt="WordStar 3.3 Kaypro (24x80)"><br>WordStar 3.3 Kaypro (24x80) | <img src="images/compat/wordstar40.png" width="272" alt="WordStar 4.0 VT52 (24x80)"><br>WordStar 4.0 VT52 (24x80) | <img src="images/compat/condorjr.png" width="272" alt="Condor Jr 2.09"><br>Condor Jr 2.09 |
 
 ### Games
 
@@ -132,7 +132,7 @@ writes them; see [realworld-suite.md](realworld-suite.md#running-it).
 | <img src="images/compat/advent.png" width="272" alt="Colossal Cave Adventure"><br>Colossal Cave Adventure | <img src="images/compat/adventur80.png" width="272" alt="Adventure (Manygame)"><br>Adventure (Manygame) | <img src="images/compat/nemesis12.png" width="272" alt="Nemesis 1.2"><br>Nemesis 1.2 |
 | <img src="images/compat/mscp.png" width="272" alt="MSCP 1.4"><br>MSCP 1.4 | <img src="images/compat/sargon21.png" width="272" alt="Sargon 2.1"><br>Sargon 2.1 | <img src="images/compat/othello.png" width="272" alt="Othello"><br>Othello |
 | <img src="images/compat/star.png" width="272" alt="STAR"><br>STAR | <img src="images/compat/hunt.png" width="272" alt="Hunt"><br>Hunt | <img src="images/compat/ccgames_mb.png" width="272" alt="Creative Computing (Hamurabi)"><br>Creative Computing (Hamurabi) |
-| <img src="images/compat/pacman95.png" width="272" alt="Pac-Man 95"><br>Pac-Man 95 | <img src="images/compat/ladder.png" width="272" alt="Ladder"><br>Ladder |  |
+| <img src="images/compat/pacman95.png" width="272" alt="Pac-Man 95"><br>Pac-Man 95 | <img src="images/compat/ladder.png" width="272" alt="Ladder"><br>Ladder | <img src="images/compat/catchum513.png" width="272" alt="CatChum 5.13 (24x80)"><br>CatChum 5.13 (24x80) |
 
 ### +3 and system utilities
 
@@ -140,7 +140,7 @@ writes them; see [realworld-suite.md](realworld-suite.md#running-it).
 |---|---|---|
 | <img src="images/compat/du54.png" width="272" alt="DU 5.04"><br>DU 5.04 | <img src="images/compat/salvage.png" width="272" alt="SALVAGE 1.00"><br>SALVAGE 1.00 | <img src="images/compat/dskwrite.png" width="272" alt="DSKWRITE"><br>DSKWRITE |
 | <img src="images/compat/tapedisc.png" width="272" alt="TAPEDISC"><br>TAPEDISC | <img src="images/compat/p3cpm.png" width="272" alt="P3CPM (PLUS3DOS)"><br>P3CPM (PLUS3DOS) | <img src="images/compat/clck3.png" width="272" alt="3CLCK extractor"><br>3CLCK extractor |
-| <img src="images/compat/savr3.png" width="272" alt="3SAVR extractor"><br>3SAVR extractor | <img src="images/compat/crtplus.png" width="272" alt="CRT+ extractor"><br>CRT+ extractor |  |
+| <img src="images/compat/savr3.png" width="272" alt="3SAVR extractor"><br>3SAVR extractor | <img src="images/compat/crtplus.png" width="272" alt="CRT+ extractor"><br>CRT+ extractor | <img src="images/compat/fswp.png" width="272" alt="FSWP 0.1"><br>FSWP 0.1 |
 
 ## DRI ED, SET and SETKEYS
 
@@ -328,8 +328,8 @@ the editor for 64 columns.
 
 - [x] WordStar 3.3 - edit and save work (`wordstar33`); the Kaypro display
   codes scramble the screen
-- [ ] WordStar 4.0 - assumes a page-aligned BIOS jump table (`wordstar40`,
-  known issue)
+- [x] WordStar 4.0 - `WINSTALL` installs VT52, then edit and save work
+  under 24x80 (`wordstar40`)
 - [x] WordMaster - works, saves with BREAK/ESC (automated)
 - [x] Perfect Writer 1.03 - install and open a file (`perfectwriter`); the
   archive lacks the key-binding files, so editing is untested
@@ -402,7 +402,7 @@ the editor for 64 columns.
 - [x] MSCP chess - automated as `mscp`
 - [x] Creative Computing games - automated as `ccgames_mb` (under MBASIC 5.21)
 - [x] Nemesis 1.2 - automated as `nemesis12` (720K)
-- [ ] CatChum 5.13 - calls the BIOS through a page-aligned jump table offset (`catchum513`, known issue)
+- [x] CatChum 5.13 - automated as `catchum513` (24x80)
 - [x] Manygame collection - `ADVENTUR.COM` automated as `adventur80`; `ZCHESS`
   sends bit-7 text (`zchess`, known issue)
 - [x] Sargon 2.1 (chess) - automated as `sargon21`
@@ -426,7 +426,8 @@ the editor for 64 columns.
   the tool's usage text
 - [x] +3 CRT+ screen driver - extractor and `ISCRTP` work (`crtplus`); the
   driver is a Locomotive-ABI FID
-- [ ] +3 FSWP file sweep - reads the DPB at DPH+12 (`fswp`, known issue)
+- [x] +3 FSWP file sweep - identifies the disc through `DRVTBL` and the DPH
+  (`fswp`)
 - [ ] +3 NEWDRV2 - a Locomotive-ABI FID, not runnable on its own
 - [ ] +3 SETFONT - `setfont.arc` is crunched (ARC method 8), which no host
   unpacker here reads

@@ -40,7 +40,18 @@ python3 tools/zx84_realworld.py --screenshots docs/images/compat
 
 # Run packages from another manifest (same format)
 python3 tools/zx84_realworld.py --manifest my-packages.json --package example
+
+# Run every step's whole frame budget (the old fixed waits)
+python3 tools/zx84_realworld.py --fixed-waits --package example
 ```
+
+The emulator already runs as fast as the host allows (about 500-600 frames a
+second), so a package's run time is the frames it runs.  A `frames` value is
+a budget, not a fixed wait: the runner runs 50 frames at a time and moves on
+once the step's `expect` text (and `expect_attrs`, and `prompt`) are on
+screen, the screen has stopped changing for 50 frames and the disc motor is
+off.  The whole suite takes about five and a half minutes.  Each `PASS` line gives the
+package's time.
 
 After the boot the runner types `SCREEN 64` (or the package's `columns`),
 which sets the width and clears the sign-on, so every package starts on an
@@ -116,9 +127,9 @@ separate, explicitly triggered workflow.
 | `p3gif` | P3GIF 1.5 | GIF view through the attached P3GRAF RSX | Known issue (RSXs are not installed) |
 | `p3bmp` | P3BMP 1.5 | BMP view through the attached P3GRAF RSX | Known issue (RSXs are not installed) |
 | `crtplus` | CRT+ 1.00 | Self-extract, `ISCRTP` | Pass (FID not loaded) |
-| `fswp` | FSWP 0.1 | Disc identification through `DRVTBL` and the DPH | Known issue (DPB at DPH+12) |
+| `fswp` | FSWP 0.1 | Disc identification through `DRVTBL` and the DPH | Pass |
 | `du54` | DU 5.04 | `PMEXT`, main screen, drive picker (720K image) | Pass |
-| `catchum513` | CatChum 5.13 | Data file opened through F152 | Known issue (BIOS call assumes a page-aligned jump table) |
+| `catchum513` | CatChum 5.13 | Data file opened through F152, BIOS calls through the page-aligned jump table, a game started in 24x80 | Pass |
 | `sargon21` | Sargon 2.1 | Board, a move and the reply | Pass |
 | `adventur80` | Adventure (Manygame `ADVENTUR.COM`) | On-target `USQ`, then play (720K image) | Pass |
 | `zchess` | ZCHESS (Manygame) | Board and a move | Known issue (bit-7 output) |
@@ -133,7 +144,7 @@ separate, explicitly triggered workflow.
 | `microstat` | MicroStat 3.0 | Program chaining, a calculation (720K image) | Pass |
 | `moneymaestro` | Money Maestro 1.1 | Date prompt, main menu | Known issue (writes common memory) |
 | `wordstar33` | WordStar 3.3 (Kaypro, 24x80) | Edit, ^KD save, `TYPE` | Pass (Kaypro display codes scramble the screen) |
-| `wordstar40` | WordStar 4.0 | Start | Known issue (assumes a page-aligned BIOS jump table) |
+| `wordstar40` | WordStar 4.0 (24x80) | `WINSTALL` DEC VT52 install, edit, ^KD save, `TYPE` | Pass |
 | `perfectwriter` | Perfect Writer 1.03 (24x80) | `PWCONFIG` VT-52 install, open a file | Pass |
 | `datastar` | DataStar 1.101 (24x80) | ORDER form, date field | Pass |
 | `superwriter` | SuperWriter 1.02 (24x80) | `INSW` VT52 install, edit, save, `TYPE` | Pass |
@@ -358,8 +369,8 @@ column (`tests/test_realworld_manifest.py` enforces the pairing).
 of a 51-column screen.
 
 `setup` is optional: each entry is typed at the `A>` prompt before
-`command` (a string is a command, or an object with `command`, `frames` and
-`expect`).
+`command` (a string is a command, or an object with `command`, `frames`,
+`expect` and `prompt`).
 
 Steps run in order. A step with `text` types a command, `key` presses a key,
 and `wait: true` just runs the emulator for `frames` without typing — use it
@@ -368,6 +379,18 @@ large `.COM`) before the next command is sent.  `key: "shift+sym+enter"` is
 the EXTEND+Enter chord that flips the 24x80 halves, and `shell` types a CCP
 command after a program has exited, which is how a package inspects a file
 the program just wrote (`DIR [SIZE] STARCROS.SAV`).
+
+Because a step ends as soon as its `expect` text appears, that text has to
+mark the end of what the step waits for, or the next key is typed while the
+program is still busy and is lost.  A tool's banner is not enough:
+
+- `"prompt": "A>"` waits for the screen to end at a bare `A>` prompt, for a
+  step that runs a tool back to the CCP.  `"A>"` as an `expect` needle cannot
+  say that, because the previous prompt is still on screen.
+- When the text is already on screen before the key is sent, nothing can
+  show that the program has answered, so the step runs its whole budget.
+- `"fixed": true` runs the whole budget anyway, for a program that draws its
+  screen and only then starts reading keys (`sargon21`'s title screen).
 
 ### Reading the screen
 
@@ -478,7 +501,7 @@ need conversion first.
 | T/Maker 4.03 | [D1](http://www.retroarchive.org/cpm/text/T-MAKER403_D1.ZIP), [D2](http://www.retroarchive.org/cpm/text/T-MAKER403_D2.ZIP) |
 | Magic Wand | [Magicwnd.zip](http://www.retroarchive.org/cpm/text/Magicwnd.zip) - automated as `magicwand` |
 | DataStar | [Datastar.zip](http://www.retroarchive.org/cpm/text/Datastar.zip) |
-| WordStar 4.0 | [WS400.zip](http://www.retroarchive.org/cpm/text/WS400.zip) - automated as `wordstar40` (known issue) |
+| WordStar 4.0 | [WS400.zip](http://www.retroarchive.org/cpm/text/WS400.zip) - automated as `wordstar40` |
 
 ### Spreadsheets, business and databases
 
