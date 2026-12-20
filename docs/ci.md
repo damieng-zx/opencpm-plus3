@@ -29,6 +29,7 @@ needs the checkout, `npm ci`, and a writable ROM cache.
 2. **emulator-test** — checks out zx84 into `zx84/`, runs `npm ci`, caches
    `zx84/mcp/.cache`, builds the DSK, then runs:
    - `python3 tools/zx84_smoke.py --zx84 zx84`
+   - `python3 tools/zx84_pip_test.py --zx84 zx84`
    - `python3 tools/zx84_ansi.py --zx84 zx84`
    - `python3 tools/zx84_negative.py --zx84 zx84`
 
@@ -43,9 +44,10 @@ smoke runner always exercises `SMOKE.TXT` (from `src/test/smoke.txt`),
 `SMOKE.SUB` (from `src/test/smoke.sub`), `PARAM.SUB` (from
 `src/test/param.sub`), the source-built `SUBMIT.COM`, `DATE.COM`,
 `DISKTEST` (including the 16-bit block test), and the built-in
-`ERA`/`REN` commands; only the external
-`RENAME.COM` (added to a scratch copy of the image) and `PIP` checks depend
-on the reference programs.  The build also produces `build/cpm3-dist720.dsk`
+`ERA`/`REN` commands. PIP runs on source-only images, including the
+list-device redirection and RAM disc checks. The external `RENAME.COM`
+check uses a scratch copy when the reference binary is present.
+The build also produces `build/cpm3-dist720.dsk`
 (the 720K distribution) and `build/cpm3_720.dsk`
 with `mkdsk.py --format 720k` for the 16-bit block test.
 

@@ -150,6 +150,7 @@ EDIT's 48 KiB text area), the utility prints `Not enough TPA` and exits.
 | Program | What it is for |
 |---|---|
 | `EDIT` | full-screen text editor |
+| `PIP` | copy, join, verify and back up files |
 | `DIR` | directory listings with sizes, attributes and sorting |
 | `ERASE` | delete files, asking about each one |
 | `STAT` | free space, file sizes, and read-only / system attributes |
@@ -182,10 +183,58 @@ EDIT's 48 KiB text area), the utility prints `Not enough TPA` and exits.
 
 Builds made with the third-party programs present (see
 [Building from source](#building-from-source)) also carry Digital Research's
-`PIP` (file copying), `ED`, `SET` and `SHOW`, and R.T. Russell's
+`ED`, `SET` and `SHOW`, and R.T. Russell's
 **BBC BASIC**.
 
 ## Program guide
+
+### PIP
+
+Put the destination first. Run `PIP` alone to enter several commands at the
+`*` prompt, omitting the word `PIP`. A blank line returns to the CCP.
+
+| Command | Result |
+|---|---|
+| `PIP C:=A:EDIT.COM` | Copy the editor to the RAM disc |
+| `PIP B:EDIT.COM=A:` | Keep the name and copy from A: to B: |
+| `PIP BACKUP.TXT=NOTES.TXT` | Make a second copy on the same drive |
+| `PIP B:=A:*.COM[CV]` | Ask about each matching file and verify each copy |
+| `PIP A:[G3]=A:NOTE?.TXT[G1]` | Copy matching files from user 1 to user 3 |
+| `PIP BOOK.TXT=ONE.TXT,TWO.TXT` | Join two text files |
+| `PIP BOTH.BIN=ONE.BIN[O],TWO.BIN[O]` | Join whole binary records |
+| `PIP NOTE.TXT=CON:` | Type a file, ending with Ctrl-Z (Extend+Z) |
+| `PIP CON:=NOTE.TXT` | Display a text file |
+| `PIP LST:=NOTE.TXT` | Send text to the list device selected with `DEVICE` |
+
+A plain file copy preserves every 128-byte record, including embedded Ctrl-Z
+bytes, and carries the read-only and system attributes. Text joins, device
+transfers and echo stop at Ctrl-Z in each input. PIP pads a partial final
+record with Ctrl-Z. Use a drive alone as the destination for wildcards.
+
+Combine options in brackets after a source. Only `[Gn]` also goes on a
+destination. User numbers run from 0 to 15.
+
+| Option | Effect |
+|---|---|
+| `V` | Flush, read back and compare each batch before installing the file |
+| `C` | Ask before each output file |
+| `R` | Include system files |
+| `W` | Replace a read-only destination without asking |
+| `Gn` | Select user area n for this operand |
+| `O` | Keep all records of this file even after Ctrl-Z |
+| `E` | Echo this input to the console |
+| `A` | With a wildcard, copy only unarchived files and mark each source archived after success |
+
+For an incremental backup, run `PIP B:=A:*.*[AV]` each time. Writing to any
+extent or shortening a file makes it eligible again. The archive flag belongs
+to the source, so changing backup discs does not reset it.
+
+Allow space for the complete new file and its directory entries alongside
+any existing destination. PIP stages the copy as `PIPTMP0?.TMP` and holds
+the old file as `PIPBAK0?.TMP` during replacement. A failed transfer leaves
+the old file in place. After a directory I/O error during rename, check
+the backup name before trying again. PIP rejects self-copies and reports
+a read error if a hole stops a sequential copy early.
 
 ### EDIT
 
@@ -367,11 +416,11 @@ That makes:
 
 | Image | What it is |
 |---|---|
-| `build/cpm3.dsk` | the 180K distribution disc for real hardware, including the optional `SERIF32.CH8` font |
+| `build/cpm3.dsk` | the 180K distribution disc for real hardware, including our `PIP.COM` and the optional `SERIF32.CH8` font |
 | `build/cpm3-dist720.dsk` | the same files on a 720K PCW disc, with more free space |
 | `build/cpm3-test.dsk` | the 720K disc plus the test programs |
 
-To include the optional extras, put `PIP.COM`, `ED.COM`, `SET.COM`,
+To include the optional extras, put `ED.COM`, `SET.COM`,
 `SHOW.COM`, `TYPE.COM` and `BBCBASIC.COM` in `references/binaries/` before
 building. They are copyrighted by their authors and are not part of this
 repository.
@@ -394,7 +443,7 @@ documentation:
 
 OpenCP/M +3 is released under the [MIT License](LICENSE).
 
-The optional Digital Research programs (`PIP`, `ED`, `SET`, `SHOW`, `TYPE`)
+The optional Digital Research programs (`ED`, `SET`, `SHOW`, `TYPE`)
 are © 1982 Digital Research and may be redistributed under the
 [CP/M licence](http://www.cpm.z80.de/license.html).
 

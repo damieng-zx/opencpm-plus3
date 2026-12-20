@@ -111,6 +111,8 @@ if errorlevel 1 goto :fail
 if errorlevel 1 goto :fail
 
 echo   Assembling utilities...
+%SJASMPLUS% --raw=build\pip.com src\tools\pip.asm
+if errorlevel 1 goto :fail
 %SJASMPLUS% --raw=build\date.com build\zpa\date.asm
 if errorlevel 1 goto :fail
 %SJASMPLUS% --raw=build\showxdpb.com src\tools\showxdpb.asm
@@ -163,7 +165,7 @@ set REF_BINS=
 :: "Developed by Locomotive Software Ltd." - this project is a clean-room CP/M
 :: and must not ship it.  The DRI harness fetches both into its own scratch
 :: image from references/binaries/, so nothing is lost by leaving them off.
-for %%F in (references\binaries\*.COM references\binaries\*.SUB) do if /I not "%%~nxF"=="SUBMIT.COM" if /I not "%%~nxF"=="RENAME.COM" if /I not "%%~nxF"=="NULU11.COM" if /I not "%%~nxF"=="PROFILE.SUB" if /I not "%%~nxF"=="PMAUTOAE.COM" if /I not "%%~nxF"=="SETKEYS.COM" if /I not "%%~nxF"=="RESET.KEY" set REF_BINS=!REF_BINS! %%F
+for %%F in (references\binaries\*.COM references\binaries\*.SUB) do if /I not "%%~nxF"=="PIP.COM" if /I not "%%~nxF"=="SUBMIT.COM" if /I not "%%~nxF"=="RENAME.COM" if /I not "%%~nxF"=="NULU11.COM" if /I not "%%~nxF"=="PROFILE.SUB" if /I not "%%~nxF"=="PMAUTOAE.COM" if /I not "%%~nxF"=="SETKEYS.COM" if /I not "%%~nxF"=="RESET.KEY" set REF_BINS=!REF_BINS! %%F
 
 set EXTRA_FILES=
 if /I "%~1"=="--add" shift
@@ -184,15 +186,15 @@ if defined PMAUTOAE_FILE echo   PMAUTOAE.COM: %PMAUTOAE_FILE% (local copy)
 
 :: Two images share the system and the utilities we build:
 ::   build\cpm3.dsk       distribution - system, built-in utilities and the
-::                        local reference binaries (BBC BASIC, ED, PIP, ...)
+::                        local reference binaries (BBC BASIC, ED, SET, ...)
 ::   build\cpm3-test.dsk  the same plus the *TEST.COM programs and fixtures
 :: The test image is a 720K PCW DS/DD disk (boot sector and loader built
 :: with -DDS720), so there is room for third-party toolkits such as
 :: PMAUTOAE.COM on the same disk as the system.
-python3 tools\mkdsk.py create build\cpm3.dsk --boot build\bootsect.bin --system build\loader.bin --add build\CPM3.SYS build\CPM3C.SYS build\CCP.COM src\bios\font51.bin src\bios\font32.bin src\bios\font64.bin src\bios\serif32.ch8 build\RAMDISK.FID build\date.com build\showxdpb.com build\dump.com build\setdef.com build\submit.com build\screen.com build\set24x80.com build\setkeys.com build\format.com build\diskcopy.com build\stat.com build\sysgen.com build\erase.com build\dir.com build\device.com build\edit.com build\undelete.com build\crc.com !REF_BINS! !EXTRA_FILES!
+python3 tools\mkdsk.py create build\cpm3.dsk --boot build\bootsect.bin --system build\loader.bin --add build\CPM3.SYS build\CPM3C.SYS build\CCP.COM src\bios\font51.bin src\bios\font32.bin src\bios\font64.bin src\bios\serif32.ch8 build\RAMDISK.FID build\date.com build\showxdpb.com build\dump.com build\setdef.com build\submit.com build\screen.com build\set24x80.com build\setkeys.com build\format.com build\diskcopy.com build\stat.com build\sysgen.com build\erase.com build\dir.com build\device.com build\edit.com build\undelete.com build\crc.com build\pip.com !REF_BINS! !EXTRA_FILES!
 if errorlevel 1 goto :fail
 
-python3 tools\mkdsk.py create build\cpm3-test.dsk --format 720k --boot build\bootsect720.bin --system build\loader720.bin --add build\CPM3.SYS build\CPM3C.SYS build\CCP.COM src\bios\font51.bin src\bios\font32.bin src\bios\font64.bin src\bios\serif32.ch8 build\RAMDISK.FID build\date.com build\showxdpb.com build\dump.com build\setdef.com build\submit.com build\screen.com build\set24x80.com build\setkeys.com build\format.com build\diskcopy.com build\stat.com build\sysgen.com build\erase.com build\dir.com build\device.com build\edit.com build\undelete.com build\crc.com build\bdostest.com build\xtetest.com build\disktest.com build\fixtest.com build\rsxtest.com build\rsxnext.com build\rsxbad.com build\termtest.com build\systest.com build\regtest.com build\inptest.com build\biostest.com build\chaintst.com build\fonttest.com build\screenbm.com src\test\smoke.txt src\test\page.txt src\test\smoke.sub src\test\param.sub !PMAUTOAE_FILE! !REF_BINS! !EXTRA_FILES!
+python3 tools\mkdsk.py create build\cpm3-test.dsk --format 720k --boot build\bootsect720.bin --system build\loader720.bin --add build\CPM3.SYS build\CPM3C.SYS build\CCP.COM src\bios\font51.bin src\bios\font32.bin src\bios\font64.bin src\bios\serif32.ch8 build\RAMDISK.FID build\date.com build\showxdpb.com build\dump.com build\setdef.com build\submit.com build\screen.com build\set24x80.com build\setkeys.com build\format.com build\diskcopy.com build\stat.com build\sysgen.com build\erase.com build\dir.com build\device.com build\edit.com build\undelete.com build\crc.com build\pip.com build\bdostest.com build\xtetest.com build\disktest.com build\fixtest.com build\rsxtest.com build\rsxnext.com build\rsxbad.com build\termtest.com build\systest.com build\regtest.com build\inptest.com build\biostest.com build\chaintst.com build\fonttest.com build\screenbm.com src\test\smoke.txt src\test\page.txt src\test\smoke.sub src\test\param.sub !PMAUTOAE_FILE! !REF_BINS! !EXTRA_FILES!
 if errorlevel 1 goto :fail
 
 python3 tools\mkdsk.py create build\cpm3_720.dsk --format 720k --add src\test\hello16.txt
@@ -202,7 +204,7 @@ if errorlevel 1 goto :fail
 :: PCW DS/DD disc with the -DDS720 boot pair.  It carries nothing extra yet;
 :: the point is the room (about 570K free vs 57K on the 180K disc) for a
 :: later larger tool set.  Still no *TEST.COM programs and no PMAUTOAE.COM.
-python3 tools\mkdsk.py create build\cpm3-dist720.dsk --format 720k --boot build\bootsect720.bin --system build\loader720.bin --add build\CPM3.SYS build\CPM3C.SYS build\CCP.COM src\bios\font51.bin src\bios\font32.bin src\bios\font64.bin src\bios\serif32.ch8 build\RAMDISK.FID build\date.com build\showxdpb.com build\dump.com build\setdef.com build\submit.com build\screen.com build\set24x80.com build\setkeys.com build\format.com build\diskcopy.com build\stat.com build\sysgen.com build\erase.com build\dir.com build\device.com build\edit.com build\undelete.com build\crc.com !REF_BINS! !EXTRA_FILES!
+python3 tools\mkdsk.py create build\cpm3-dist720.dsk --format 720k --boot build\bootsect720.bin --system build\loader720.bin --add build\CPM3.SYS build\CPM3C.SYS build\CCP.COM src\bios\font51.bin src\bios\font32.bin src\bios\font64.bin src\bios\serif32.ch8 build\RAMDISK.FID build\date.com build\showxdpb.com build\dump.com build\setdef.com build\submit.com build\screen.com build\set24x80.com build\setkeys.com build\format.com build\diskcopy.com build\stat.com build\sysgen.com build\erase.com build\dir.com build\device.com build\edit.com build\undelete.com build\crc.com build\pip.com !REF_BINS! !EXTRA_FILES!
 if errorlevel 1 goto :fail
 
 for %%A in (build\loader.bin) do echo   Loader: %%~zA bytes

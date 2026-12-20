@@ -37,7 +37,7 @@ for the current image sizes.
 | **Turbo Pascal** | 3.0A | Banner, `Include error messages (Y/N)?`, loads `TURBO.MSG`, IDE menu and Work file prompt | 80-column IDE wraps on the 51-column screen; TINST+`SCREEN 64` or `turbo3_80` (24x80) fit it, though Kaypro escapes leave stray `1` characters |
 | **WordStar** | 3.0 | Banner and no-file menu appear; `INSTALL` patches terminals and writes `WS.COM` | 80-column layout wraps on the 51-column screen by default; `wordstar30_80` runs it under `SET24X80`, where the menu and right half are readable (Visual 200 escape artifacts remain) |
 | **BBC BASIC** | — | Exercised from the disk image | Visual/interactive test; see the smoke-test notes |
-| **PIP** | reference binary | `PIP C:=A:DATE.COM`, then `DIR C:`; local harness copies `SMOKE.TXT` interactively | Covered by the automated smoke test; `tools/zx84_pip.py` runs a local copy end to end (F44 caller) |
+| **PIP** | DRI reference binary | Copies `SMOKE.TXT` interactively with F44 and returns on a blank line | `tools/zx84_pip.py` substitutes the local binary for our PIP on its own scratch disc |
 | **Microsoft M80 + L80** | MACRO-80 / Link-80 3.44 | `M80 =HELLO` assembles and links to `HELLO.COM`, which prints `HELLO, WORLD` | Exercises REL output, the linker's random I/O and the FCB command line |
 | **Microsoft FORTRAN-80** | 3.44 | `F80 CHELLO=CHELLO` compiles, `L80 CHELLO,FORLIB,CHELLO/N/E` links, `CHELLO` prints `HELLO, WORLD` | Library search, larger REL files |
 | **Microsoft BASIC Compiler** | 5.3 | `BASCOM =CHELLO/O` compiles, `L80 CHELLO,OBSLIB,CHELLO/N/E` links, `CHELLO` prints `HELLO, WORLD` | Stand-alone `/O` output links the 48 KB OBSLIB runtime. Use `BASCOM.ZIP`; `BASCOM53.ZIP` is an OEM build that probes banked memory and exits |
@@ -176,7 +176,7 @@ system now provides:
 F20 and F21 apply the F44 multi-sector count (1-128) to both sequential
 directions and report the records moved in H.  A caller such as SLR Z80ASM
 1.32, which sets a count of 8 and issues one F20 for its whole source block,
-therefore gets the full buffer.  PIP's 128-record (full 16K buffer) request is
+therefore gets the full buffer.  DRI PIP's 128-record (full 16K buffer) request is
 accepted outright, and its `[V]` verify works: a short final read reports EOF
 in L as well as A, which is what PIP reads as `dcnt`.
 

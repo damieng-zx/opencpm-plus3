@@ -216,11 +216,11 @@ BDOS function 124 (private, used by the CCP only):
 
 #### F4 — Auxiliary Output
 - **In**: E=character
-- **Note**: Stub — discarded.
+- **Note**: Routed through the BIOS auxiliary output vector.
 
 #### F5 — List Output
 - **In**: E=character
-- **Note**: Stub — discarded (no printer).
+- **Note**: Routed through the BIOS list vector. `DEVICE LST:=CRT` sends output to the screen and `DEVICE LST:=NULL` discards it.
 
 #### F6 - Direct Console I/O
 - **In**: C=6, E=command
@@ -327,8 +327,10 @@ BDOS function 124 (private, used by the CCP only):
   specified drives and makes the next login probe their format again.
 
 #### F48 — Flush Buffers
-- **Out**: A=0
-- **Note**: Writes any dirty deblock buffer to disk.
+- **Out**: A=0 on success, 0xFF on a write error.
+- **Note**: Flushes dirty floppy data. On success the BIOS drops both
+  cached sectors and the directory cache so a verification read reaches
+  the disc.
 
 ### File Operations
 
@@ -417,6 +419,7 @@ BDOS restores the requested unit even when its drive parameters are cached.
 - **Note**: At the end of an extent the next one is used if the file
   already has it (rewriting a file in place), otherwise a new directory
   entry is made.  Extents past 31 carry into S2 (files over 512K).
+- Each written extent has its archive bit cleared, even for an in-place rewrite.
 - On floppies, F21 updates the record count and allocation map once per
   changed extent per call, including partial sectors. A data write failure
   or full disk commits the records already written. Only records whose
@@ -447,7 +450,10 @@ BDOS restores the requested unit even when its drive parameters are cached.
 
 #### F30 — Set File Attributes
 - **In**: DE=FCB address
-- **Note**: Copies attribute bits (bit 7 of name/type bytes) to directory.
+- **Out**: A=0 on success, 0xFF if the file is missing, the drive refuses
+  the operation or a directory write fails.
+- **Note**: Sets the high bits of T1–T3 (read-only, system and archive)
+  on every matching extent of this user. F1–F8 are preserved.
 
 #### F33 — Read Random
 - **In**: DE=FCB address (R0/R1/R2 = record number)
@@ -462,7 +468,8 @@ BDOS restores the requested unit even when its drive parameters are cached.
 - **Out**: A=0 (OK), 2 (disk full or write-protected), 5 (no directory
   space), 6 (random record overflow), 0xFF (I/O error)
 - **Note**: Writes 128 bytes from DMA to arbitrary record position.  As
-  with F33, CR is left on that record. F34 and F40 check the drive and
+  with F33, CR is left on that record. F34 and F40 clear the archive bit on
+  the extent they write. Both check the drive and
   the open FCB's R/O attribute before creating a missing extent. A
   read-only refusal leaves the directory unchanged. F45 selects whether
   the call returns 2 or reports the error and warm boots.
@@ -500,12 +507,12 @@ BDOS restores the requested unit even when its drive parameters are cached.
   field, so it is 0 on success; only when the call stops early does it hold
   the number of records moved (as in CP/M 3).  A count of 1 keeps the CP/M
   2.2 fixed-buffer behaviour.  A read stops early at EOF with A=1, `H` =
-  the records moved and `L` = 1, since callers such as PIP read `L` as the status (`dcnt`) and
+  the records moved and `L` = 1, since callers such as DRI PIP read `L` as the status (`dcnt`) and
   treat 1 as end of file.  The count applies only to sequential I/O; the
   random functions always move one record.  The valid range is 1..128, 128
-  being a full 16K buffer and the count PIP asks for.  An invalid count
-  resets it to 1 rather than leaving a stale larger value; Z80ASM asks for 8
-  and gets its whole source block in one read.
+  being the full 16K buffer DRI PIP requests. Our PIP uses 32 records.
+  An invalid count resets it to 1. Z80ASM asks for 8 and gets its whole
+  source block in one read.
 
 #### F45 — Set BDOS Error Mode
 - **In**: E=mode: 0FFh returns the error code to the program without a
@@ -581,7 +588,8 @@ BDOS restores the requested unit even when its drive parameters are cached.
   the current size (it would extend the file), the drive is invalid, the
   file is read-only, or R2 is non-zero (this filesystem never exceeds
   65535 records).
-- **Effect**: Extents past the new length are removed from the directory
+- **Effect**: Shortening the file clears the archive bit on extent zero.
+  Extents past the new length are removed from the directory
   and their blocks returned to the allocation vector. The extent holding
   the cut keeps only the blocks that hold the records up to R and
   gets `RC = (R + 1) - extent_base`. A file cannot be truncated to

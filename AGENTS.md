@@ -18,10 +18,10 @@ Three +3 images are produced from the same system files, plus a data image:
 - `build/cpm3.dsk` — **distribution** (180K single-sided): system, the
   alternative 32-column font `SERIF32.CH8`, the
   utilities we build
-  (`SUBMIT`, `SCREEN`, `SET24X80`, `SETDEF`, `DATE`, `SHOWXDPB`, `DUMP`,
+  (`PIP`, `SUBMIT`, `SCREEN`, `SET24X80`, `SETDEF`, `DATE`, `SHOWXDPB`, `DUMP`,
   `FORMAT`, `DISKCOPY`, `DIR`, `ERASE`, `DEVICE`, `EDIT`, `STAT`, `SYSGEN`,
   `CRC`, `UNDELETE`, `SETKEYS`) and the local `references/binaries/`
-  utilities (BBC BASIC, ED, PIP, SET, SHOW, TYPE, ...).  No test programs.
+  utilities (BBC BASIC, ED, SET, SHOW, TYPE, ...).  No test programs.
 - `build/cpm3-dist720.dsk` — the same CP/M files on a **720K** PCW DS/DD
   disc, booted by the `-DDS720` boot sector and loader.  Nothing extra yet;
   it exists for the ~570K free it leaves a larger tool set.  No test
@@ -50,7 +50,7 @@ plan*.
 
 `references/binaries/` is optional third-party software added to all three +3
 images (that is how BBC BASIC gets onto the distribution disks).  Excluded:
-`SUBMIT.COM` and `RENAME.COM` (we build SUBMIT and the CCP has a built-in
+`PIP.COM`, `SUBMIT.COM` and `RENAME.COM` (we build PIP and SUBMIT and the CCP has a built-in
 REN), `NULU11.COM` (an LBR library manager), `PROFILE.SUB` (Amstrad's
 start-up script: it works, but auto-running it copies ~10K into the 16K C:
 RAM disk at every cold boot), and `SETKEYS.COM`/`RESET.KEY` (Locomotive code,
@@ -330,6 +330,12 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   For a confirmed replacement, REN checks both files for read-only
   extents and keeps the destination under a free `RENBAK0?.TMP` name
   until F23 succeeds. On failure it attempts to restore the original name.
+- `src/tools/pip.asm` — `PIP.COM`, file copies, joins, CON: and LST: transfers
+  and interactive input. F152 parses operands, F17/F18 collect wildcard names
+  before file I/O, and F44 batches 32 records. F48 drops cached sectors before
+  verification. Replacements use fresh PIPTMP0?.TMP and PIPBAK0?.TMP names.
+  `python3 tools/zx84_pip_test.py` checks live sectors on scratch images.
+  `tools/zx84_pip.py` separately tests a local DRI binary on a scratch image.
 - `src/tools/dir.asm` — `DIR.COM`, the option form of DIR that the CCP's
   built-in hands over (`FULL`, `SIZE`, `ATT`, `DIR`/`SYS`/`RO`/`RW`,
   `DRIVE=`, `USER=`, `EXCLUDE`, `NOSORT`, `LENGTH=`, `MESSAGE`, `NOPAGE`/`FF`,

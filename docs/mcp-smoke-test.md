@@ -204,9 +204,17 @@ invalid length or extra argument must leave the fonts and width unchanged.
 The runner also runs `SUBMIT SMOKE.SUB`, the
 implicit `SMOKE` -> `SUBMIT SMOKE.SUB` chain, the missing-file path,
 `$1`/`$2` substitution via `SUBMIT PARAM SMOKE.TXT *.TXT`, and the
-missing-parameter error. When the untracked reference binaries are on the
-image, it checks a third-party `RENAME` (added to a scratch copy of the DSK)
-with wildcard `DIR`, and the C: PIP/DATE flow.
+missing-parameter error. The C: PIP/DATE flow runs on every build. A local
+third-party `RENAME` is checked on a scratch copy with wildcard `DIR`.
+
+Run `python3 tools/zx84_pip_test.py` for PIP-specific checks. The runner
+reads live 180K and 720K sectors to compare file contents, extent counts,
+user areas and attributes, including a 4,097-record copy across the S2
+boundary. It checks RAM disc round trips, text and binary joins, scripted
+and keyboard input, archive changes, and failed copies. The FDC log must
+show a physical read after a verified write. Watchpoints inject a readback
+mismatch and a name collision during installation. Both must preserve the
+old file.
 
 `ERASE.COM`, `DIR.COM` and `DEVICE.COM` have their own checks (`run_erase_confirm`,
 `run_dir_options`, `run_device`).  `ERA EC?.TXT [CONFIRM]` must ask about each
@@ -216,7 +224,7 @@ options is checked for `[FULL]` (heading, row, totals, `Used/Max Dir Entries`),
 `[SIZE]`, abbreviations, several filespecs, the ambiguous/unknown/second-list
 rejections, `[DATE]`, `[NOSORT]` against the default sort, `[LENGTH=n]`
 repeating the heading, `[NOPAGE]` leaving no pause behind for the next command,
-`[DRIVE=]`/`[USER=]` lists with `[MESSAGE]`, and - with PIP on the disk - the
+`[DRIVE=]`/`[USER=]` lists with `[MESSAGE]`, and the
 `[RO]`/`[RW]`/`[SYS]`/`[DIR]` filters and their combinations (a scratch file
 made R/O then SYS with `STAT`) and `[EXCLUDE]`.  `DEVICE` is checked for the
 `NAMES`/`VALUES` displays, `LST:=CRT` (a `PIP LST:=SMOKE.TXT` must then reach

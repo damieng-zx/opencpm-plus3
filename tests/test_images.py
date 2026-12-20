@@ -37,9 +37,25 @@ class DistributionImage(unittest.TestCase):
                        b"SUBMIT  COM", b"SCREEN  COM", b"SET24X80COM",
                        b"SETDEF  COM", b"DATE    COM", b"DUMP    COM",
                        b"FORMAT  COM", b"DISKCOPYCOM", b"STAT    COM",
-                       b"SYSGEN  COM",
+                       b"SYSGEN  COM", b"PIP     COM",
                        b"SHOWXDPBCOM"):
             self.assertIn(wanted, names11)
+
+    def test_only_our_pip_is_on_each_boot_image(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "tools"))
+        import mkdsk
+
+        binary = (ROOT / "build" / "pip.com").read_bytes()
+        self.assertTrue(binary)
+        expected = binary + b"\x1a" * (-len(binary) % 128)
+        for path in (DIST, DIST720, TEST):
+            with self.subTest(path=path):
+                image = mkdsk.DSKImage().load(path)
+                self.assertEqual(image.read_cpm_file("PIP.COM"), expected)
+                self.assertEqual([item for item in image.list_files()
+                                  if item[0] == "PIP.COM"],
+                                 [("PIP.COM", len(expected), 0)])
 
     def test_has_no_test_programs_or_fixtures(self):
         names11 = names(DIST)
@@ -97,7 +113,7 @@ class Distribution720Image(unittest.TestCase):
         # 180K one (250+ free 2K blocks).
         self.assertGreaterEqual(free_blocks(DIST720), 250)
         # The 180K disc is nearly full - at most 58 free 1K blocks - but only
-        # with the git-ignored third-party toolkit (BBC BASIC, ED, PIP...) on
+        # with the git-ignored third-party toolkit (BBC BASIC, ED, SET...) on
         # it.  A checkout without references/binaries, such as CI, has ~120.
         # (SETKEYS.COM and RESET.KEY are deliberately not put on the image, so
         # this baseline is one block more than before they were excluded.)
