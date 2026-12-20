@@ -873,7 +873,7 @@ class Bank6Scratch(unittest.TestCase):
     def test_smoke_sentinels_free_bank6_gaps(self):
         smoke = source("tools/zx84_smoke.py")
         for token in ("BANK6_GAPS", "(0xA6FC, 4)", "(0xA83D, 3)",
-                      "(0xA870, 0x10)", "(0xA882, 0x0E)", "(0xA8E9, 0x17)",
+                      "(0xA870, 0x10)", "(0xA882, 0x0E)", "(0xA8E7, 0x19)",
                       "(0xADA4, 0x25C)",
                       "self.run_bank6_sentinels()",
                       "self.check_bank6_sentinels()"):
@@ -923,8 +923,8 @@ class CdInfo(unittest.TestCase):
         body = handler_body(".cd_info:", ".te_stl_ask:")
         self.assertIn("ld c, 1", body)
         self.assertIn("call .dd_drive_status", body)
-        self.assertIn("bit 3, b", body)             # the two-sided line
-        self.assertIn("dec a", body)                # 0 -> 0FFh
+        self.assertIn("and 0x78", body)
+        self.assertIn("cp 0x18", body)
         # The status call selects the unit: the BDOS's drive is put back.
         self.assertIn("ld a, (disk_drive)", body)
         self.assertIn("ld (disk_drive), a", body)
@@ -938,7 +938,7 @@ class CdInfo(unittest.TestCase):
         self.assertIn("ld bc, 0x0800", body)
         self.assertIn("ld de, 0x0015", body)
         self.assertIn("ld hl, cd_buf_tab", body)
-        self.assertIn("xor a", body)
+        self.assertIn("sbc a, a", body)
         common = source("src/bios/common.zpa")
         self.assertIn("cd_buf_tab: db 0xFF", common)
         # The table must be in common memory, not bank 4.

@@ -470,7 +470,6 @@ class Smoke:
         """
         self.log("status-line clock")
         minute_addr = label_address("scb_minute")
-        clk_col = label_address("clk_col")
 
         def showed(value: int) -> bytes:
             self.mcp.call("write_memory", {
@@ -560,8 +559,6 @@ class Smoke:
         row = showed(725)
         if b"12:05" in row:
             raise SmokeError(f"clock still drawn with the status line off: {row!r}")
-        if self.memory(6, clk_col, 1)[0] == 0:
-            raise SmokeError("clk_col was not recorded")
 
     def boot(self) -> None:
         self.log(f"booting {self.dsk}")
@@ -624,11 +621,9 @@ class Smoke:
     # around it.
     # A880-A881 is f111_addr, A890-A8BF is the loader-staged row table and
     # A8C0 is the status-line flag, so the old A870-A8FF gap is split.
-    # A8E0-A8E8 is the status-line clock's state (clk_shown, clk_text,
-    # clk_col, clk_i), which the clock rewrites twice a minute, so the
-    # sentinel starts after it.
+    # A8E0-A8E6 holds the clock state (clk_shown and clk_text).
     BANK6_GAPS = ((0xA6FC, 4), (0xA83D, 3), (0xA870, 0x10),
-                  (0xA882, 0x0E), (0xA8E9, 0x17), (0xADA4, 0x25C))
+                  (0xA882, 0x0E), (0xA8E7, 0x19), (0xADA4, 0x25C))
 
     def run_bank6_sentinels(self) -> None:
         self.sentinels: list[tuple[int, bytes]] = []
@@ -2711,8 +2706,7 @@ class Smoke:
         else:
             self.log("SUBMIT.COM/SMOKE.SUB not on the disk; skipping SUBMIT checks")
 
-        # RENAME.COM and PIP.COM come from the untracked references/binaries
-        # directory; skip them on a source-only image.
+        # RENAME.COM comes from the untracked references/binaries directory.
         if "RENAME   COM" in listing:
             # CP/M RENAME takes NEW then OLD.
             self.command("RENAME TEST.TXT SMOKE.TXT", 600)
@@ -2735,20 +2729,16 @@ class Smoke:
         self.command("A:", 300)
         self.expect("A: prompt", "A>")
 
-        if "PIP      COM" in listing:
-            self.command("PIP C:=A:DATE.COM", 1200)
-            self.command("DIR C:", 500)
-            self.expect("C: after PIP", "DATE     COM")
-
-            self.command("C:", 300)
-            self.expect("C: prompt", "C>")
-            self.command("DATE", 700)
-            if not re.search(r"\d\d/\d\d/\d\d\d\d", self.text()):
-                raise SmokeError("DATE did not print a date:\n" + self.text())
-            self.command("A:", 300)
-            self.expect("A: prompt", "A>")
-        else:
-            self.log("PIP.COM not on the disk; skipping the C: copy check")
+        self.command("PIP C:=A:DATE.COM", 1200)
+        self.command("DIR C:", 500)
+        self.expect("C: after PIP", "DATE     COM")
+        self.command("C:", 300)
+        self.expect("C: prompt", "C>")
+        self.command("DATE", 700)
+        if not re.search(r"\d\d/\d\d/\d\d\d\d", self.text()):
+            raise SmokeError("DATE did not print a date:\n" + self.text())
+        self.command("A:", 300)
+        self.expect("A: prompt", "A>")
 
     def run_ccp_dma(self) -> None:
         """The CCP must restore the default DMA before each command.
@@ -2804,10 +2794,6 @@ class Smoke:
         self.command("USER 0", 400)
         self.expect("! chain ran USE 2 last", "A>")
 
-        self.command("DIR PIP.COM", 500)
-        if "PIP      COM" not in self.text():
-            self.log("PIP.COM not on the disk; skipping the DIRSYS checks")
-            return
         self.command("PIP SYS1.TXT=SMOKE.TXT", 800)
         self.command("STAT SYS1.TXT $SYS", 700)
         self.command("DIR SYS1.TXT", 500)
@@ -2853,11 +2839,7 @@ class Smoke:
         self.command("DIR CPM3.SYS", 500)
         self.expect("ERA *.* deleted nothing", "CPM3     SYS")
 
-        # Real deletion, using PIP to make a copy when it is on the disk.
-        self.command("DIR PIP.COM", 500)
-        if "PIP      COM" not in self.text():
-            self.log("PIP.COM not on the disk; skipping the ERA delete check")
-            return
+        # Work on a copy so the fixtures survive.
         self.command("PIP ERA1.TXT=SMOKE.TXT", 800)
         self.command("DIR ERA1.TXT", 500)
         self.expect("ERA copy exists", "ERA1     TXT")
@@ -2942,11 +2924,6 @@ class Smoke:
         self.command("REN NEW.TXT=NOSUCH.TXT", 600)
         self.expect("REN missing", "No File")
 
-        # PIP is optional; without it there is nothing safe to rename.
-        self.command("DIR PIP.COM", 500)
-        if "PIP      COM" not in self.text():
-            self.log("PIP.COM not on the disk; skipping the REN rename check")
-            return
         self.command("PIP REN1.TXT=SMOKE.TXT", 800)
         self.command("REN REN2.TXT=REN1.TXT", 600)
         self.command("DIR REN2.TXT", 500)
@@ -3006,10 +2983,6 @@ class Smoke:
 
     def run_erase_confirm(self) -> None:
         """ERASE.COM: the [CONFIRM] option the built-in ERA hands over."""
-        self.command("DIR PIP.COM", 500)
-        if "PIP      COM" not in self.text():
-            self.log("PIP.COM not on the disk; skipping the ERASE [CONFIRM] checks")
-            return
         for name in ("EC1.TXT", "EC2.TXT", "EC3.DAT"):
             self.command(f"PIP {name}=SMOKE.TXT", 800)
 
@@ -3111,10 +3084,6 @@ class Smoke:
         self.expect("DIR unterminated drive list", "Invalid option")
 
         # Attribute filters, with a scratch file set R/O then SYS.
-        self.command("DIR PIP.COM", 500)
-        if "PIP      COM" not in self.text():
-            self.log("PIP.COM not on the disk; skipping the DIR attribute filters")
-            return
         self.command("PIP AT1.TXT=SMOKE.TXT", 800)
         self.command("PIP AT2.TXT=SMOKE.TXT", 800)
         self.command("STAT AT1.TXT $R/O", 700)
@@ -3174,19 +3143,15 @@ class Smoke:
         self.command("DEVICE LST:=CRT", 500)
         self.command("DEVICE LST", 500)
         self.expect("DEVICE LST: = CRT", "LST:     = CRT")
-        self.command("DIR PIP.COM", 500)
-        have_pip = "PIP      COM" in self.text()
-        if have_pip:
-            self.command("PIP LST:=SMOKE.TXT", 800)
-            self.expect("LST: reaches the screen when assigned to CON",
-                        "SMOKE OK", screen=self.since("PIP LST:=SMOKE.TXT"))
+        self.command("PIP LST:=SMOKE.TXT", 800)
+        self.expect("LST: reaches the screen when assigned to CON",
+                    "SMOKE OK", screen=self.since("PIP LST:=SMOKE.TXT"))
         self.command("DEVICE LST:=NULL", 500)
         self.command("DEVICE VALUES", 600)
         self.expect("DEVICE LST:=NULL", "LST:     = Null Device")
-        if have_pip:
-            self.command("PIP LST:=SMOKE.TXT", 800)
-            if "SMOKE OK" in self.since("PIP LST:=SMOKE.TXT"):
-                raise SmokeError("LST: still printed after NULL: " + self.text())
+        self.command("PIP LST:=SMOKE.TXT", 800)
+        if "SMOKE OK" in self.since("PIP LST:=SMOKE.TXT"):
+            raise SmokeError("LST: still printed after NULL: " + self.text())
         self.command("DEVICE LST:=LPT", 500)
         self.command("DEVICE LST", 500)
         self.expect("DEVICE LST:=LPT restores", "LST:     = LPT")

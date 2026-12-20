@@ -402,8 +402,7 @@ fdc_login_body:
     ; ---- Step 1: READ ID on track 0 to learn the first sector's number ----
     ld a, FDC_READ_ID
     call fdc_send_byte
-    ld a, (disk_drive)
-    and 0x03                        ; HD=0, US=drive
+    call fdc_unit
     call fdc_send_byte
 
     ; Result: 7 bytes — ST0 ST1 ST2 C H R N.  We want R.
@@ -1189,7 +1188,19 @@ fdc_seek:
 seek_target: db 0
 
 ; ------------------------------------------------------------------
-; current_track_slot — Point HL at fdc_current_track[disk_drive]
+; fdc_unit — Map the logical drive only at the hardware boundary.
+;   In: disk_drive and the mask set by cold boot / XBIOS dispatch
+; @proc fdc_unit
+; @out a
+; @clobbers af
+; @end
+fdc_unit:
+    ld a, (disk_drive)
+fdc_unit_mask:
+    and 3
+    ret
+
+; current_track_slot — Point HL at fdc_current_track[physical unit]
 ;   Out: HL = address, A = current cached value
 ;   Clobbers: AF, HL
 ; ------------------------------------------------------------------
@@ -1200,7 +1211,7 @@ seek_target: db 0
 ; @end
 current_track_slot:
     ld hl, fdc_current_track
-    ld a, (disk_drive)
+    call fdc_unit
     or a
     jr z, .got
     inc hl
@@ -1221,8 +1232,7 @@ current_track_slot:
 fdc_recalibrate:
     ld a, FDC_RECAL
     call fdc_send_byte
-    ld a, (disk_drive)
-    and 0x03                   ; US = drive (0 or 1)
+    call fdc_unit
     call fdc_send_byte
 
     call fdc_wait_seek
@@ -1544,8 +1554,7 @@ fdc_send_cmd_hdus:
     rlca                       ; HD bit (bit 2 of drive-select byte)
     and 0x04
     ld b, a
-    ld a, (disk_drive)
-    and 0x03
+    call fdc_unit
     or b                       ; HD | US
     jr fdc_send_byte
 

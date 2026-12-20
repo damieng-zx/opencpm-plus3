@@ -149,8 +149,6 @@ LG_BUF       equ 0x5B00         ; 80*24 bytes in bank 5, after the attributes
 ; a 16-bit compare and the row is only re-rendered when it changes.
 clk_shown:   equ 0xA8E0
 clk_text:    equ 0xA8E2         ; 5 bytes: "HH:MM"
-clk_col:     equ 0xA8E7         ; first column of the clock on row 23
-clk_i:       equ 0xA8E8         ; loop index while rendering it
 
 ; --- XBIOS colour state ---
 scr_ink:      db 7             ; Ink colour 0-7 (Spectrum GRB)
@@ -3021,52 +3019,8 @@ _clk_tick:
 ; @clobbers af,bc,de,hl,ix
 ; @end
 _clk_draw:
-    ld hl, (scb_minute)
-    ld (clk_shown), hl
-    call div_hl_60              ; A = hour 0-23, L = minute 0-59
-    ld c, l                     ; C = minute
-    ld de, clk_text
-    call _clk_two               ; hour digits, DE += 2
-    ld a, ':'
-    ld (de), a
-    inc de
-    ld a, c
-    call _clk_two               ; minute digits, DE += 2
-
-    ; Right-align on the row, leaving the last cell for the '>' marker.
-    ld a, (scr_cols)
-    sub 6
-    ld (clk_col), a
     call _page_in
     jp _clk_draw_b5
-
-
-; @proc _clk_two
-;   Write A (0-99) as two decimal digits at DE, advancing DE.
-; @param %val:u8  a
-; @param %dst:u16 de
-; @out   de
-; @clobbers af,b,de
-; @end
-_clk_two:
-    ld b, 0
-.tens:
-    cp 10
-    jr c, .units
-    sub 10
-    inc b
-    jr .tens
-.units:
-    push af
-    ld a, b
-    add a, '0'
-    ld (de), a
-    inc de
-    pop af
-    add a, '0'
-    ld (de), a
-    inc de
-    ret
 
 
 ; ==========================================================================

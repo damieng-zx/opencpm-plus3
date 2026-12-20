@@ -136,10 +136,14 @@ The **high bits** of each filename and type byte are used as attribute flags:
 |------|---------------|
 | T1 (byte 9) | **Read-Only**: file cannot be written or deleted |
 | T2 (byte 10) | **System**: file is hidden from normal DIR listings |
-| T3 (byte 11) | **Archive**: set when file is modified (CP/M 3) |
+| T3 (byte 11) | **Archive**: set on every source extent after a successful PIP [A] backup |
 | F1-F8 (bytes 1-8) | User-defined attributes (CP/M 3 uses F1 bits for interface attributes) |
 
 When comparing filenames, the high bits must be masked off.
+
+F21, F34 and F40 clear the archive bit of each written extent. F99 clears
+it on extent zero when shortening a file. PIP checks all extents and copies
+the entire file if any archive bit is clear.
 
 ### Extents
 

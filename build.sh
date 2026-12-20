@@ -92,6 +92,7 @@ echo "  Assembling utilities..."
 "$SJASMPLUS" --raw=build/edit.com src/tools/edit.asm
 "$SJASMPLUS" --raw=build/undelete.com src/tools/undelete.asm
 "$SJASMPLUS" --raw=build/crc.com src/tools/crc.asm
+"$SJASMPLUS" --raw=build/pip.com src/tools/pip.asm
 
 echo "  Assembling FID modules..."
 "$SJASMPLUS" --raw=build/RAMDISK.FID src/fid/ramdisk.asm
@@ -105,8 +106,8 @@ if [ "$1" = "--add" ]; then
 fi
 
 # The reference binaries are third-party files and are not tracked, so a
-# fresh clone (including CI) builds without them.  SUBMIT and RENAME are
-# excluded because we build SUBMIT and the CCP has a built-in REN; NULU11
+# fresh clone (including CI) builds without them.  PIP, SUBMIT and RENAME are
+# excluded because we build PIP and SUBMIT and the CCP has a built-in REN; NULU11
 # (an LBR library manager) is not needed on the distribution disk.
 # PROFILE.SUB is Amstrad's start-up script; it runs here, but auto-running
 # it would copy ~10K into the 16K C: RAM disk at every cold boot.
@@ -116,6 +117,7 @@ fi
 REF_FILES=()
 for ref in references/binaries/*.COM references/binaries/*.SUB; do
     case "$ref" in
+        */[Pp][Ii][Pp].[Cc][Oo][Mm]|\
         */SUBMIT.COM|*/submit.com|*/RENAME.COM|*/rename.com|\
         */NULU11.COM|*/nulu11.com|\
         */PROFILE.SUB|*/profile.sub|\
@@ -142,6 +144,7 @@ python3 tools/mkdsk.py create build/cpm3.dsk \
     build/sysgen.com build/erase.com build/dir.com build/device.com build/edit.com \
     build/undelete.com \
     build/crc.com \
+    build/pip.com \
     "${REF_FILES[@]}" \
     $EXTRAFILES
 
@@ -176,6 +179,7 @@ python3 tools/mkdsk.py create build/cpm3-test.dsk \
     build/sysgen.com build/erase.com build/dir.com build/device.com build/edit.com \
     build/undelete.com \
     build/crc.com \
+    build/pip.com \
     build/bdostest.com build/xtetest.com \
     build/disktest.com build/fixtest.com build/rsxtest.com build/rsxnext.com build/rsxbad.com build/termtest.com build/systest.com build/regtest.com \
     build/inptest.com build/biostest.com build/chaintst.com \
@@ -210,6 +214,7 @@ python3 tools/mkdsk.py create build/cpm3-dist720.dsk \
     build/sysgen.com build/erase.com build/dir.com build/device.com build/edit.com \
     build/undelete.com \
     build/crc.com \
+    build/pip.com \
     "${REF_FILES[@]}" \
     $EXTRAFILES
 
