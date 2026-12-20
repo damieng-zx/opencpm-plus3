@@ -151,17 +151,22 @@ swap prompt and completion screen. At each swap it checks the right-aligned
 percentage against the number of sectors read, written and verified plus
 one format per logical track. It samples all four actions in 51 columns,
 checks that the action disappears during a swap and that the prompt clears
-afterwards. The occupied C: test uses 32 columns. The missing driver test
-uses 64 physical columns in virtual 80-column mode.
+afterwards. The occupied C: test uses bright colours in 32 columns. The
+error test runs in 64 columns with the status clock on. The missing
+driver test uses 64 physical columns in virtual 80-column mode.
 
-- `DISKCOPY A: A:` with C: empty takes 16, 16 and 8 tracks. Bank 7 must
+- `DISKCOPY A: A:` with C: empty takes 17, 17 and 6 tracks. Bank 7 must
   contain exactly the expected overflow data with all other bytes intact.
-- A file in user 7 on C: or a missing RAMDISK.FID gives 13, 13, 13 and 1
-  tracks. The last two sectors of each full pass occupy startup space
-  and bank 7 stays unchanged.
+- A file in user 7 on C: gives 14, 14 and 12 tracks with bank 7 intact.
 - `DISKCOPY B: B:` copies a 720K double-sided image with a resident RSX.
-  Ten passes of 15 logical tracks and one of 10 put successive swaps
+  Nine passes of 17 logical tracks and one of 7 put successive swaps
   on alternate heads. RSXNEXT checks that the extension still runs.
+- The harness compares all 4096 hidden bytes and all 512 attributes
+  at swaps and checks that the bitmap is clear after writing. Ejecting
+  the target with the clock enabled tests cleanup and clock restoration
+  on error.
+- In virtual 80-column mode the bitmap stays clear. Empty C: gives 16,
+  16 and 8 tracks. A missing RAMDISK.FID gives 13, 13, 13 and 1.
 
 ```text
 python3 tools/zx84_smoke.py

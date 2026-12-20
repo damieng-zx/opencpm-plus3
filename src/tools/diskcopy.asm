@@ -7,10 +7,9 @@
 ; boot sector's AMSDOS spec, or the sector-ID group for CPC discs), and the
 ; copy uses the source's XDPB for both drives.
 ;
-; Each pass reads whole logical tracks into the available TPA, with up
-; to 29 extra sectors in an empty RAM disc. When both roles are on one
-; drive the user is asked to swap the discs between the two halves of the
-; pass; with two drives each track is read and written straight away.
+; With one drive, batch whole tracks in the TPA, the lower two thirds
+; of the bitmap (outside 24x80 only) and the data area of an empty C:.
+; With two drives each track is read and written straight away.
 ;
 ; The target does not have to be formatted: before a track's data is
 ; written, the target track is formatted with the source track's own ID
@@ -50,21 +49,29 @@ DD_CHECK_SECTOR equ 0x008C
 DD_FORMAT       equ 0x008F
 DD_LOGIN        equ 0x0092
 DD_READ_ID      equ 0x009B
+TE_STL_ASK      equ 0x00C5
+TE_STL_ON_OFF   equ 0x00C8
+SCR_RUN_ROUTINE equ 0x00E9
 
 SECTOR_SIZE    equ 512
 
-; Reserve the last page below BDOS/RSXs for the common XDPB and stack.
-; Each captured CHRN takes four bytes, including sectors held in bank 7.
-; The first 1K of startup code can hold two extra sectors without C:.
-; With C: the first 512 bytes stage bank moves instead.
-sector         equ 0x0100
-LOCAL_SECTORS  equ 2
-BUF            equ 0x0F00
+; The resident loop ends below BUF. Initialisation runs above it and is
+; overwritten only after login and pass planning. Keep the sector IDs in
+; the spent command tail and entry code. The driver only accepts 512-byte
+; sectors, so C, H and N can be supplied at format time.
+BUF            equ 0x0900
+sector         equ BUF             ; temporary RAM7 probe during startup
+LAYOUT         equ TAIL
 TPA_MAX        equ (0xF500 - BUF) / SECTOR_SIZE
 RAM_SECTORS    equ (RAM_END - RAM_START) / SECTOR_SIZE
-LAYOUT         equ BUF - (TPA_MAX + RAM_SECTORS) * 4
-    assert BUF + TPA_MAX * SECTOR_SIZE == 0xF500
-    assert (TPA_MAX + RAM_SECTORS) * SECTOR_SIZE == 72 * 1024
+BITMAP         equ 0x4800
+ATTRS          equ 0x5900
+SCREEN_BYTES   equ 0x1000
+SCREEN_SECTORS equ SCREEN_BYTES / SECTOR_SIZE
+MAX_IDS        equ TPA_MAX + SCREEN_SECTORS + RAM_SECTORS - 1
+; Final common page: 32 bytes for XDPB, 128 for CHRN or the screen
+; callback (never simultaneous), at least 96 bytes for the user stack.
+WORK_OFFSET    equ 32
 
 ; XDPB field offsets
 XDPB_PSH       equ 15
@@ -76,444 +83,15 @@ XDPB_SSIZE     equ 21
 ; ==========================================================================
 ; Entry
 ; ==========================================================================
-WORK_END equ 0xC000             ; XDPB must be in bank 3 (C000 or above)
-start:
-    include "tpa.inc"
-    ; USERF address, from the WBOOT vector in page zero.
-    ld hl, (0x0001)
-    dec hl
-    dec hl
-    dec hl
-    ld de, USERF_OFFSET
-    add hl, de
-    ld (userf_call + 1), hl
-
-    ; ---- Command tail: two unit letters, "A:" and "B:" ----
-    ld hl, TAIL
-    ld a, (hl)
-    or a
-    jp z, usage
-    inc hl
-    call skip_spaces
-    call parse_unit
-    jp c, usage
-    ld (src_unit), a
-    call skip_spaces
-    call parse_unit
-    jp c, usage
-    ld (dst_unit), a
-    call tail_end_ok
-    jp nz, usage                  ; lint: ignore - Z flag is the result
-
-    ; Label the source after its unit and the target after the other
-    ; letter. Only src_unit and dst_unit ever go to the disc driver.
-    ld a, (src_unit)
-    xor 1
-    ld (target_label), a
-    ld b, a
-    ld a, (dst_unit)
-    xor b
-    ld (same_drive), a
-
-    ; Select compact fields on a 32-column console. ESC Y takes column+32.
-    ld de, width_pb
-    ld c, 49                    ; SCB console width minus one
-    call BDOS
-    inc a
-    cp 80
-    jr nz, .physical
-    ; Keep the percentage on the visible page in virtual 80-column mode.
-    ld hl, columns
-    ld de, LG_SAVECOLS
-    ld bc, 1
-    xor a
-    call bank_move
-    ld a, (columns)
-.physical:
-    ld (columns), a
-    add a, 32 - 4
-    ld (pct_col), a
-
-    ; No media access before the user has put the source in the drive.
-    call prompt_for_source
-    call disk_changed
-
-    ld a, (7)                    ; high byte of BDOS entry or first RSX
-    cp 0xF6                      ; cap at the size of the CHRN table
-    jr c, .ceiling
-    ld a, 0xF6
-.ceiling:
-    dec a
-    ld h, a
-    ld l, 0
-    ld (xdpb_ptr), hl
-    sub BUF >> 8
-    srl a                        ; whole sectors, rounded down
-    ld (tpa_sectors), a
-    add a, a
-    add a, BUF >> 8
-    ld (buf_limit), a            ; high byte of first byte past TPA data
-
-    ld hl, DD_LOGIN
-    ld (userf_dw), hl
-    ld a, (src_unit)
-    ld c, a
-    ld ix, (xdpb_ptr)
-    call userf_call
-    jp nc, bad_geometry
-
-    ; ---- Geometry checks ----
-    ld ix, (xdpb_ptr)
-    ld a, (ix + XDPB_SSIZE)
-    or a
-    jp nz, bad_sector_size
-    ld a, (ix + XDPB_SSIZE + 1)
-    cp 2
-    jp nz, bad_sector_size       ; 512 = 0x0200
-
-    ld a, (ix + XDPB_TRACKS)
-    or a
-    jp z, bad_geometry
-    ld (tracks), a
-    ld a, (ix + XDPB_SIDES)
-    cp 2
-    jp nc, bad_geometry
-    ld (sides), a
-
-    ; Wide DS adds "  Side n" (eight columns). Compact DS replaces
-    ; "  Sector " with " Side n S", keeping the number at column 15.
-    ld a, (columns)
-    cp 32
-    ld a, 32 + 15
-    jr z, .cols
-    ld a, (sides)
-    rlca
-    rlca
-    rlca
-    add a, 32 + 26
-.cols:
-    ld (sector_col), a
-    add a, 3
-    ld (action_col), a
-
-    ld a, (ix + XDPB_SECTS)
-    or a
-    jp z, bad_geometry
-    cp 33
-    jp nc, bad_geometry
-    ld (sectors), a
-    ld b, a
-    ld a, (ix + XDPB_PSH)
-    cp 4
-    jp nc, bad_geometry
-    ld (psh), a
-    ; The XBIOS takes a 128-byte record number in E, so
-    ; sectors << psh has to stay inside a byte.
-    ld c, a
-    ld a, b
-.psh_scale:
-    dec c
-    jp m, .psh_done
-    sla a
-    jp c, bad_geometry
-    jr .psh_scale
-.psh_done:
-    or a
-    jp z, bad_geometry
-
-    ; total logical tracks = tracks per side << sides
-    ld a, (tracks)
-    ld b, a
-    ld a, (sides)
-    or a
-    jr z, .total_ready
-    ld a, b
-    add a, a
-    jp c, bad_geometry
-    ld b, a
-.total_ready:
-    ld a, b
-    or a
-    jp z, bad_geometry
-    ld (total_tracks), a
-
-    ; One operation per read, write and check, plus one format per track.
-    ; At most 255 * (3 * 32 + 1) = 24735. Count in sectors, not bytes.
-    ld a, (sectors)
-    ld e, a
-    ld d, 0
-    ld hl, 0
-    ld a, (total_tracks)
-    ld b, a
-.size:
-    add hl, de
-    djnz .size
-    push hl
-    ld d, h
-    ld e, l
-    add hl, hl
-    add hl, de
-    ld e, a
-    ld d, 0
-    add hl, de
-    ld (work_total), hl
-    pop hl
-    srl h                       ; two 512-byte sectors per KiB
-    rr l
-    push hl
-    call title
-    ld de, msg_geometry
-    call pstr
-    pop hl
-    call print_number
-    ld a, (sides)
-    or a
-    ld de, msg_ss
-    jr z, .side
-    ld de, msg_ds
-.side:
-    call pstr
-    ld a, (tracks)
-    call print_dec
-    ld de, msg_tracks_line
-    call pstr
-    ld a, (sectors)
-    call print_dec
-    ld a, (columns)
-    cp 32
-    ld de, msg_sectors_line
-    jr nz, .size_label
-    ld de, msg_short_size
-.size_label:
-    call pstr
-    call destination
-    call draw_percent
-
-    jp plan_pass
-
-; ==========================================================================
-; Command tail
-; ==========================================================================
-; parse_unit - read "A:" / "B:" and return the unit number
-;   In:       HL = pointer into the tail
-;   Out:      A = 0 or 1, HL advanced; carry set on a bad or missing unit
-;   Clobbers: AF, B, HL
-parse_unit:
-    ld a, (hl)
-    or a
-    jr z, .bad
-    cp 0x0D
-    jr z, .bad
-    and 0xDF
-    cp 'A'
-    jr c, .bad
-    cp 'B' + 1
-    jr nc, .bad
-    sub 'A'
-    ld b, a
-    inc hl
-    ld a, (hl)
-    cp ':'
-    jr nz, .done
-    inc hl
-.done:
-    ld a, b
-    and a                        ; clear carry
-    ret
-.bad:
-    scf
-    ret
-
-; skip_spaces - advance HL past spaces and tabs
-;   Clobbers: AF, HL
-skip_spaces:
-    ld a, (hl)
-    cp ' '
-    jr z, .next
-    cp 9
-    ret nz
-.next:
-    inc hl
-    jr skip_spaces
-
-; tail_end_ok - Z set when only spaces remain
-;   In:       HL = tail pointer
-;   Clobbers: AF, HL
-tail_end_ok:
-    ld a, (hl)
-    or a
-    ret z
-    cp 0x0D
-    ret z
-    cp ' '
-    jr nz, .junk
-    inc hl
-    jr tail_end_ok
-.junk:
-    or a
-    ret
-
-; title - clear the screen and start the copy heading.
-;   In: src_unit, columns
-;   Out: source disk printed
-;   Clobbers: AF, BC, DE, HL
-title:
-    ld de, msg_clear
-    call pstr
-    ld a, (columns)
-    cp 32
-    jr z, .unit
-    ld de, msg_title
-    call pstr
-.unit:
-    ld a, (src_unit)
-    jp print_unit
-
-; destination - finish the heading with the target disk.
-;   In: target_label
-;   Out: target printed
-;   Clobbers: AF, BC, DE, HL
-destination:
-    ld de, msg_to
-    call pstr
-    ld a, (target_label)
-    jp print_unit
-
-; prompt_for_source - distinguish media labels from physical drives.
-;   In: src_unit, target_label, same_drive
-;   Out: user confirmed the reformat warning
-;   Clobbers: AF, BC, DE, HL
-prompt_for_source:
-    call title
-    call destination
-    ld a, (same_drive)
-    or a
-    jr z, .warn
-    ld de, msg_one_drive
-    call pstr
-    ld a, (src_unit)
-    call print_unit
-.warn:
-    ld de, msg_row3
-    call pstr
-    ld a, (target_label)
-    call print_unit
-    ld de, msg_target_wiped
-    call pstr
-    ld a, (same_drive)
-    or a
-    jr z, .separate
-    ld a, (columns)
-    cp 32
-    ld de, msg_inline
-    jr nz, .insert
-.separate:
-    ld de, msg_separate
-.insert:
-    call pstr
-    ld a, (src_unit)
-    call print_unit
-    ld a, (same_drive)
-    or a
-    jr nz, .wait
-    ld de, msg_and
-    call pstr
-    ld a, (target_label)
-    call print_unit
-.wait:
-    ld de, msg_start_key
-    call pstr
-    jp wait_key
-
-; ==========================================================================
-; Failures
-; ==========================================================================
-bad_geometry:
-    ld de, msg_bad_geometry
-    call pstr
-    ld c, F_RESET
-    call BDOS
-    rst 0
-
-bad_sector_size:
-    ld de, msg_bad_sector_size
-    call pstr
-    rst 0
-
-usage:
-    ld de, msg_usage
-    call pstr
-    rst 0
-
-width_pb:         db 0x1A, 0, 0, 0
-msg_clear:        db ESC, '*', '$'
-msg_title:        db "Copying ", '$'
-msg_to:           db " to ", '$'
-msg_one_drive:    db "  Use only drive ", '$'
-msg_target_wiped: db " will be reformatted.", '$'
-msg_inline:       db " Insert ", '$'
-msg_separate:     db 13, 10, 13, 10, "Insert ", '$'
-msg_and:          db " & ", '$'
-msg_geometry:     db " (", '$'
-msg_ss:           db "K SS ", '$'
-msg_ds:           db "K DS ", '$'
-msg_tracks_line:  db "T ", '$'
-msg_sectors_line: db " * 512 bytes)", '$'
-msg_short_size:   db "*512)", '$'
-
-msg_bad_geometry:
-    db 13, 10, "Unreadable or unsupported source disk.", 13, 10, '$'
-msg_bad_sector_size:
-    db 13, 10, "Requires 512-byte sectors.", 13, 10, '$'
-
-; The copy loop never returns to the startup routines and messages.
-msg_usage:
-    db "DISKCOPY source: target:", 13, 10
-    db "  Two drives: A: B:", 13, 10
-    db "  One drive:  A: A: or B: B:", 13, 10
-    db "Target formatted and verified.", 13, 10, '$'
-
-    assert $ >= sector + SECTOR_SIZE, "startup scratch overlaps live code"
-
+    jp start
     include "ram7.inc"
-    ; A TPA-only copy can also overwrite the RAM disc checks.
-    assert $ >= sector + LOCAL_SECTORS * SECTOR_SIZE, "local sectors overlap copy loop"
+    assert LAYOUT + MAX_IDS <= bank_move, "sector IDs overwrite live code"
 
-; plan_pass - compute capacity in sectors without a 16-bit byte overflow.
-;   In: validated geometry and available TPA
-;   Out: per_pass in whole tracks, falls through to the copy loop
-;   Clobbers: AF, BC, DE, HL, IX, IY ; lint: ignore
-plan_pass:
-    ld a, (same_drive)
-    or a
-    jr z, .per_pass_one
-    call ram7_empty
-    ld hl, BUF                   ; bank 7 drains into the start of BUF
-    ld b, RAM_SECTORS
-    jr z, .capacity
-    ld hl, sector                ; local overflow lives in startup itself
-    ld b, LOCAL_SECTORS
-.capacity:
-    ld (wrap_to), hl
-    ld a, (tpa_sectors)
-    add a, b
-    ld l, a
-    ld h, 0
-    ld a, (sectors)
-    ld c, a
-    call div_hl_c
-    ld a, l
-    jr .per_pass_ready
-.per_pass_one:
-    ld a, 1
-.per_pass_ready:
-    ld b, a
-    ld a, (total_tracks)
-    cp b
-    jr nc, .per_pass_ok
-    ld b, a
-.per_pass_ok:
-    ld a, b
+; copy_start - no more calls into the startup area from here on.
+;   In: A = tracks per pass
+;   Out: warm boot
+;   Clobbers: everything ; lint: ignore
+copy_start:
     ld (per_pass), a
 
     ; ---- Copy ----
@@ -611,7 +189,6 @@ do_chunk:
     ld (buf_ptr), hl
     ld hl, LAYOUT
     ld (layout_ptr), hl
-    ld (layout_fill), hl
     ld a, (cur_track)
     ld (t_track), a
     ld a, (chunk)
@@ -631,6 +208,7 @@ do_chunk:
     ld (fail_msg), de
     call collect_ids
     jr nc, .failed
+    ld a, DD_READ_SECTOR
     call transfer_sectors
     jr nc, .failed
     jr .next_track
@@ -650,6 +228,7 @@ do_chunk:
     call show_action
     ld de, msg_write_fail
     ld (fail_msg), de
+    ld a, DD_WRITE
     call transfer_sectors
     jr nc, .failed
 
@@ -658,7 +237,10 @@ do_chunk:
     call show_action
     ld de, msg_verify_fail
     ld (fail_msg), de
-    call verify_track
+    ld hl, (track_buf)
+    ld (buf_ptr), hl
+    ld a, DD_CHECK_SECTOR
+    call transfer_sectors
     jr nc, .failed
 
 .next_track:
@@ -673,21 +255,16 @@ do_chunk:
 
 .failed:
     ld (last_error), a
+    call release_screen
     call crlf
     ld de, (fail_msg)
     call pstr
     jp report_track
 
-; collect_ids - copy the source track's sector IDs in physical order
-;   In:       t_track, sectors, src_unit, cur_cyl, cur_side
-;   Out:      *layout_fill = sectors * 4 bytes (C, H, R, N);
-;             carry set OK, or carry clear + A = error
+; collect_ids - capture the physical sector order, including skew.
+;   In: t_track, sectors, src_unit, layout_ptr
+;   Out: carry set on success, otherwise A = error
 ;   Clobbers: everything ; lint: ignore
-;
-; Repeated READ ID returns the IDs in the order they come round the track
-; (which is how the ROM discovers a layout).  C and H are replaced with the
-; target's cylinder and head; R and N are kept, so the target is laid out
-; exactly as the source was, interleave and skew included.
 collect_ids:
     ld a, (sectors)
     ld (t_ids), a
@@ -701,28 +278,19 @@ collect_ids:
     ld ix, (xdpb_ptr)
     call userf_call
     jr nc, .fail
-    ; HL = dd_results: count, ST0, ST1, ST2, C, H, R, N
-    ld de, (layout_fill)
-    ld a, (cur_cyl)
+    ; dd_results + 6 is the sector ID, +7 the size code.
+    ld de, 6
+    add hl, de
+    ld de, (layout_ptr)
+    ld a, (hl)
     ld (de), a
     inc de
-    ld a, (cur_side)
-    ld (de), a
-    inc de
-    ld a, 6
-    add a, l
-    ld l, a
-    jr nc, .no_carry
-    inc h
-.no_carry:
-    ld a, (hl)                    ; R
-    ld (de), a
-    inc de
+    ld (layout_ptr), de
     inc hl
-    ld a, (hl)                    ; N
-    ld (de), a
-    inc de
-    ld (layout_fill), de
+    ld a, (hl)
+    cp 2
+    ld a, 6                      ; bad format if an ID is not 512 bytes
+    jr nz, .fail
     ld a, (t_ids)
     dec a
     ld (t_ids), a
@@ -739,98 +307,101 @@ collect_ids:
 ;             layout_ptr advanced past this track's table
 ;   Clobbers: everything ; lint: ignore
 format_track:
+    ; Expand the ID list into the common scratch area for DD_FORMAT.
+    ld hl, (xdpb_ptr)
+    ld l, WORK_OFFSET
+    push hl
+    ld de, (layout_ptr)
+    ld a, (sectors)
+    ld b, a
+.id:
+    ld a, (cur_cyl)
+    ld (hl), a
+    inc hl
+    ld a, (cur_side)
+    ld (hl), a
+    inc hl
+    ld a, (de)
+    inc de
+    ld (hl), a
+    inc hl
+    ld (hl), 2
+    inc hl
+    djnz .id
+    ld (layout_ptr), de
     ld hl, DD_FORMAT
     ld (userf_dw), hl
     ld a, (t_track)
     ld d, a
-    ld e, 0xE5                    ; filler
-    ld b, 1                       ; CP/M bank 1 (TPA)
+    ld e, 0xE5
+    ld b, 1
     ld a, (dst_unit)
     ld c, a
-    ld hl, (layout_ptr)
+    pop hl
     ld ix, (xdpb_ptr)
-    call userf_call
-    ret nc
-    ; Advance to the next track's table: sectors * 4 bytes.
-    ld a, (sectors)
-    add a, a
-    add a, a
-    ld e, a
-    ld d, 0
-    ld hl, (layout_ptr)
-    add hl, de
-    ld (layout_ptr), hl
-    scf
-    ret
+    jp userf_call
 
-; transfer_sectors - move this track's data sectors
-;   In:       t_track, xfer_op (0 read / 1 write), buf_ptr
-;   Out:      carry set OK, or carry clear + A = error
+; transfer_sectors - walk the same sector addresses for write and verify.
+;   In: A = DD_READ_SECTOR / DD_WRITE / DD_CHECK_SECTOR, buf_ptr
+;   Out: carry set on success, otherwise A = error
 ;   Clobbers: everything ; lint: ignore
 transfer_sectors:
+    ld (sector_op), a
     xor a
     ld (s_idx), a
 .loop:
     call show_sector
-    ; At the limit, switch to the two local sectors, or stage each
-    ; read for bank 7 and unpack that tail at BUF once on the way out.
-    ld hl, (buf_ptr)
-    ld a, (buf_limit)
-    cp h
-    jr nz, .ready
-    ld hl, (wrap_to)
-    ld a, h
-    cp sector >> 8
-    jr nz, .banked
-    ld (buf_ptr), hl
-    jr .ready
-.banked:
     ld a, (xfer_op)
     or a
-    ld hl, sector
-    call nz, restore_tail
-.ready:
-    push hl
+    jr nz, .output
+    call read_address
+    jr .address
+.output:
+    call write_address
+.address:
     ; E = sector index << PSH
-    ld a, (s_idx)
-    ld b, a
     ld a, (psh)
     or a
+    ld b, a
+    ld a, (s_idx)
     jr z, .have_e
-    ld c, a
-    ld a, b
 .shift:
-    sla a
-    dec c
-    jr nz, .shift
+    add a, a
+    djnz .shift
 .have_e:
     ld e, a
-
-    ; Entry and unit for this direction.
-    ld a, (xfer_op)
-    or a
-    ld hl, DD_READ_SECTOR
-    ld a, (src_unit)
-    jr z, .op_ready
-    ld hl, DD_WRITE
-    ld a, (dst_unit)
-.op_ready:
+    ld a, (sector_op)
+    ld l, a
+    ld h, 0
     ld (userf_dw), hl
+    cp DD_READ_SECTOR
+    ld a, (src_unit)
+    jr z, .unit
+    ld a, (dst_unit)
+.unit:
     ld c, a
     ld a, (t_track)
     ld d, a
-    ld b, 1                       ; CP/M bank 1 (TPA)
-    pop hl
+    ld b, 1
+    ld hl, (buf_ptr)
     ld ix, (xdpb_ptr)
     call userf_call
     ret nc
+    jr z, .ok
+    ld a, (sector_op)
+    cp DD_CHECK_SECTOR
+    jr nz, .ok
+    ld a, 0xFF                   ; check returned carry + NZ: mismatch
+    or a
+    ret
+.ok:
     ld hl, (buf_ptr)
     ld a, (buf_limit)
     cp h
     jr nz, .advance
-    ; Keep buf_ptr at the limit while staging source sectors in bank 7.
+    ; Only bank-7 reads use the staging sector at the limit.
+    ex de, hl
     ld hl, (ram_ptr)
-    ld de, sector
     ld bc, SECTOR_SIZE
     ld a, 1
     call bank_move
@@ -855,92 +426,178 @@ transfer_sectors:
     scf
     ret
 
-; restore_tail - copy the bank-7 sectors over the start of the drained TPA.
-;   In: ram_ptr past at least one saved sector
-;   Out: HL and buf_ptr reset to BUF
-;   Clobbers: AF, BC, DE
-restore_tail:
+; read_address - when full, park the top 4K in the bitmap and refill it.
+;   In: buf_ptr, buf_limit, screen_slot (zero disables screen storage)
+;   Out: buf_ptr ready for the next read
+;   Clobbers: everything ; lint: ignore
+read_address:
+    ld hl, (buf_ptr)
+    ld a, (buf_limit)
+    cp h
+    ret nz
+    ld a, (screen_slot)
+    or a
+    ret z
+    ld hl, screen_live
+    bit 0, (hl)
+    ret nz
+    inc (hl)
+    ; The status clock owns the last row. Suspend it before masking.
+    ld hl, TE_STL_ASK
+    ld (userf_dw), hl
+    call userf_call
+    ld (saved_status), a
+    or a
+    jr z, .save
+    xor a
+    call set_status
+.save:
+    ld a, (screen_slot)
+    ld h, a
+    ld l, 0
+    ld (buf_ptr), hl
+    ld de, BITMAP
+    jp screen_move
+
+; write_address - the start of BUF has already been written and checked
+; before reaching screen_slot. Keep the new top 4K there, restore the
+; original 4K, then wrap to BUF for the tail. Verify repeats only the wrap.
+;   In: buf_ptr
+;   Out: buf_ptr ready for write or comparison
+;   Clobbers: everything ; lint: ignore
+write_address:
+    ld hl, (buf_ptr)
+    ld a, (screen_slot)
+    cp h
+    jr nz, .limit
+    ld a, (screen_live)
+    or a
+    ret z
+    ld de, BUF
+    ld bc, SCREEN_BYTES
+    ldir
+    jp release_screen
+.limit:
+    ld a, (buf_limit)
+    cp h
+    ret nz
+    ld hl, BUF
+    ld (buf_ptr), hl
     ld hl, (ram_ptr)
     ld de, RAM_START
     or a
     sbc hl, de
+    ret z
+    ld (ram_ptr), de
     ld b, h
     ld c, l
-    ld hl, BUF
+    ld hl, (ram_dest)
     xor a
-    call bank_move
-    ld hl, BUF
-    ld (buf_ptr), hl
-    ret
+    jp bank_move
 
-; verify_track - read the target track back and compare it with the buffer
-;   In:       t_track, dst_unit, track_buf, sectors, psh
-;   Out:      carry set OK, or carry clear + A = error (0xFF = different)
+; release_screen - undo a spill on normal draining or any transfer error.
+;   In: screen_live, saved_status
+;   Out: bitmap cleared before attributes and the clock are restored
 ;   Clobbers: everything ; lint: ignore
-verify_track:
-    ld hl, (track_buf)
-    ld (cmp_ptr), hl
+release_screen:
+    ld a, (screen_live)
+    or a
+    ret z
     xor a
-    ld (s_idx), a
-.loop:
-    call show_sector
-    ; E = sector index << PSH
-    ld a, (s_idx)
-    ld b, a
-    ld a, (psh)
-    or a
-    jr z, .have_e
-    ld c, a
-    ld a, b
-.shift:
-    sla a
-    dec c
-    jr nz, .shift
-.have_e:
-    ld e, a
-
-    ld hl, DD_CHECK_SECTOR
-    ld (userf_dw), hl
-    ld a, (dst_unit)
-    ld c, a
-    ld a, (t_track)
+    ld (screen_live), a
+    ld hl, BITMAP
+    ld a, (screen_slot)
     ld d, a
-    ld b, 1                       ; CP/M bank 1 (TPA)
-    ; A track can straddle the two buffers. Follow the same wrap as the
-    ; write, keeping the unverified end of the TPA intact.
-    ld hl, (cmp_ptr)
-    ld a, (buf_limit)
-    cp h
-    jr nz, .compare
-    ld hl, (wrap_to)
-    ld (cmp_ptr), hl
-.compare:
-    ld ix, (xdpb_ptr)
-    call userf_call
-    jr nc, .error
-    jr nz, .different
+    ld e, 0
+    call screen_move
+    ld a, (saved_status)
+    or a
+    ret z
+; set_status - switch the status row through TE_STL_ON_OFF.
+;   In: A = 0 off, FF on
+;   Out: status row set
+;   Clobbers: everything ; lint: ignore
+set_status:
+    ld hl, TE_STL_ON_OFF
+    ld (userf_dw), hl
+    jp userf_call
 
-    ld hl, (cmp_ptr)
-    ld de, SECTOR_SIZE
-    add hl, de
-    ld (cmp_ptr), hl
-    call advance_progress
-    ld a, (s_idx)
-    inc a
-    ld (s_idx), a
+; screen_move - install a position-independent callback above the XDPB.
+;   In: HL source, DE destination, one in common RAM and one in bank 5
+;   Out: 4K transferred
+;   Clobbers: everything ; lint: ignore
+screen_move:
+    push hl
+    push de
+    ld de, (xdpb_ptr)
+    ld e, WORK_OFFSET
+    push de
+    ld hl, screen_code
+    ld bc, screen_end - screen_code
+    ldir
+    ld hl, SCR_RUN_ROUTINE
+    ld (userf_dw), hl
+    pop bc
+    pop de
+    pop hl
+    jp userf_call
+
+; screen_code - runs in common RAM in screen mode. ESC * made all the
+; attributes uniform, so row 7 retains the original paper/ink attribute.
+;   In: HL source, DE destination
+;   Out: data hidden on save, pixels cleared and colours restored on drain
+;   Clobbers: AF, BC, DE, HL
+screen_code:
+    ld a, d
+    cp BITMAP >> 8
+    jr nz, .drain
+    push hl
+    push de
+    ld a, (ATTRS - 1)
+    and 0x78                     ; paper and brightness, no FLASH
     ld b, a
-    ld a, (sectors)
-    cp b
-    jr nz, .loop
-    scf
+    and 0x38
+    rrca
+    rrca
+    rrca
+    or b                         ; ink = paper
+    ld hl, ATTRS
+    ld bc, 2                     ; B = 0 for 256 bytes per page, C = pages
+.hide:
+    ld (hl), a
+    inc hl
+    djnz .hide
+    dec c
+    jr nz, .hide
+    pop de
+    pop hl
+    ld bc, SCREEN_BYTES
+    ldir
     ret
-.error:
-    or a
+.drain:
+    ld bc, SCREEN_BYTES
+    ldir
+    ld hl, BITMAP
+    xor a
+    ld bc, SCREEN_BYTES >> 8
+.clear:
+    ld (hl), a
+    inc hl
+    djnz .clear
+    dec c
+    jr nz, .clear
+    ld a, (ATTRS - 1)
+    ld hl, ATTRS
+    ld c, 2
+.restore:
+    ld (hl), a
+    inc hl
+    djnz .restore
+    dec c
+    jr nz, .restore
     ret
-.different:
-    ld a, 0xFF
-    or a
-    ret
+screen_end:
+    assert screen_end - screen_code <= 128, "screen callback overlaps stack"
 
 ; report_track - error line, after the "Read/Format/Write/Verify error: track "
 ;   In:       cur_cyl, cur_side, last_error
@@ -1291,26 +948,6 @@ print_hex:
 .digit:
     jp cout
 
-; div_hl_c - HL = HL / C
-;   In:       HL = dividend, C = divisor
-;   Out:      HL = quotient
-;   Clobbers: AF, B, HL
-div_hl_c:
-    xor a
-    ld b, 16
-.loop:
-    add hl, hl
-    rla
-    jr c, .subtract
-    cp c
-    jr c, .next
-.subtract:
-    sub c
-    inc l
-.next:
-    djnz .loop
-    ret
-
 ; ==========================================================================
 ; USERF trampoline (patched at start)
 ; ==========================================================================
@@ -1332,9 +969,12 @@ sectors:       db 0
 psh:           db 0
 total_tracks:  db 0
 xdpb_ptr:      dw 0
-tpa_sectors:   db 0
 buf_limit:     db 0
-wrap_to:       dw 0
+screen_slot:   db 0
+screen_live:   db 0
+saved_status:  db 0
+sector_op:     db 0
+ram_dest:      dw BUF
 ram_ptr:       dw 0
 per_pass:      db 0
 chunk:         db 0
@@ -1352,11 +992,9 @@ percent:       db 0
 xfer_op:       db 0
 t_ids:         db 0
 layout_ptr:    dw 0
-layout_fill:   dw 0
 fail_msg:      dw 0
 buf_ptr:       dw 0
 track_buf:     dw 0
-cmp_ptr:       dw 0
 last_error:    db 0
 
 msg_crlf:      db 13, 10, '$'
@@ -1403,4 +1041,474 @@ msg_side_line:    db " side ", '$'
 msg_write_protect: db " - the TARGET disc is write-protected.", 0x0D, 0x0A, '$'
 msg_verify_mismatch: db " - the data read back does not match.", 0x0D, 0x0A, '$'
 msg_check_target: db " - the TARGET disc may be damaged.", 0x0D, 0x0A, '$'
-    assert $ <= LAYOUT, "DISKCOPY overlaps CHRN tables"
+    assert $ <= BUF, "DISKCOPY overlaps data buffer"
+
+; ==========================================================================
+; Startup only. This part of the program becomes sector storage.
+; ==========================================================================
+WORK_END equ 0xC000             ; XDPB must be in bank 3 (C000 or above)
+start:
+    include "tpa.inc"
+    ; USERF address, from the WBOOT vector in page zero.
+    ld hl, (0x0001)
+    dec hl
+    dec hl
+    dec hl
+    ld de, USERF_OFFSET
+    add hl, de
+    ld (userf_call + 1), hl
+
+    ; ---- Command tail: two unit letters, "A:" and "B:" ----
+    ld hl, TAIL
+    ld a, (hl)
+    or a
+    jp z, usage
+    inc hl
+    call skip_spaces
+    call parse_unit
+    jp c, usage
+    ld (src_unit), a
+    call skip_spaces
+    call parse_unit
+    jp c, usage
+    ld (dst_unit), a
+    call tail_end_ok
+    jp nz, usage                  ; lint: ignore - Z flag is the result
+
+    ; Label the source after its unit and the target after the other
+    ; letter. Only src_unit and dst_unit ever go to the disc driver.
+    ld a, (src_unit)
+    xor 1
+    ld (target_label), a
+    ld b, a
+    ld a, (dst_unit)
+    xor b
+    ld (same_drive), a
+
+    ; Select compact fields on a 32-column console. ESC Y takes column+32.
+    ld de, width_pb
+    ld c, 49                    ; SCB console width minus one
+    call BDOS
+    inc a
+    cp 80
+    jr nz, .physical
+    xor a
+    ld (screen_allowed), a
+    ; Keep the percentage on the visible page in virtual 80-column mode.
+    ld hl, columns
+    ld de, LG_SAVECOLS
+    ld bc, 1
+    xor a
+    call bank_move
+    ld a, (columns)
+.physical:
+    ld (columns), a
+    add a, 32 - 4
+    ld (pct_col), a
+
+    ; No media access before the user has put the source in the drive.
+    call prompt_for_source
+    call disk_changed
+
+    ld a, (7)                    ; high byte of BDOS entry or first RSX
+    cp 0xF6                      ; keep the last workspace page below the BIOS
+    jr c, .ceiling
+    ld a, 0xF6
+.ceiling:
+    dec a
+    ld h, a
+    ld l, 0
+    ld (xdpb_ptr), hl
+    ; Round down to a whole number of 512-byte sectors from BUF.
+    sub BUF >> 8
+    and 0xFE
+    add a, BUF >> 8
+    ld (buf_limit), a
+
+    ld hl, DD_LOGIN
+    ld (userf_dw), hl
+    ld a, (src_unit)
+    ld c, a
+    ld ix, (xdpb_ptr)
+    call userf_call
+    jp nc, bad_geometry
+
+    ; ---- Geometry checks ----
+    ld ix, (xdpb_ptr)
+    ld a, (ix + XDPB_SSIZE)
+    or a
+    jp nz, bad_sector_size
+    ld a, (ix + XDPB_SSIZE + 1)
+    cp 2
+    jp nz, bad_sector_size       ; 512 = 0x0200
+
+    ld a, (ix + XDPB_TRACKS)
+    or a
+    jp z, bad_geometry
+    ld (tracks), a
+    ld a, (ix + XDPB_SIDES)
+    cp 2
+    jp nc, bad_geometry
+    ld (sides), a
+
+    ; Wide DS adds "  Side n" (eight columns). Compact DS replaces
+    ; "  Sector " with " Side n S", keeping the number at column 15.
+    ld a, (columns)
+    cp 32
+    ld a, 32 + 15
+    jr z, .cols
+    ld a, (sides)
+    rlca
+    rlca
+    rlca
+    add a, 32 + 26
+.cols:
+    ld (sector_col), a
+    add a, 3
+    ld (action_col), a
+
+    ld a, (ix + XDPB_SECTS)
+    or a
+    jp z, bad_geometry
+    cp 33
+    jp nc, bad_geometry
+    ld (sectors), a
+    ld b, a
+    ld a, (ix + XDPB_PSH)
+    cp 4
+    jp nc, bad_geometry
+    ld (psh), a
+    ; The XBIOS takes a 128-byte record number in E, so
+    ; sectors << psh has to stay inside a byte.
+    ld c, a
+    ld a, b
+.psh_scale:
+    dec c
+    jp m, .psh_done
+    sla a
+    jp c, bad_geometry
+    jr .psh_scale
+.psh_done:
+    or a
+    jp z, bad_geometry
+
+    ; total logical tracks = tracks per side << sides
+    ld a, (tracks)
+    ld b, a
+    ld a, (sides)
+    or a
+    jr z, .total_ready
+    ld a, b
+    add a, a
+    jp c, bad_geometry
+    ld b, a
+.total_ready:
+    ld a, b
+    or a
+    jp z, bad_geometry
+    ld (total_tracks), a
+
+    ; One operation per read, write and check, plus one format per track.
+    ; At most 255 * (3 * 32 + 1) = 24735. Count in sectors, not bytes.
+    ld a, (sectors)
+    ld e, a
+    ld d, 0
+    ld hl, 0
+    ld a, (total_tracks)
+    ld b, a
+.size:
+    add hl, de
+    djnz .size
+    push hl
+    ld d, h
+    ld e, l
+    add hl, hl
+    add hl, de
+    ld e, a
+    ld d, 0
+    add hl, de
+    ld (work_total), hl
+    pop hl
+    srl h                       ; two 512-byte sectors per KiB
+    rr l
+    push hl
+    call title
+    ld de, msg_geometry
+    call pstr
+    pop hl
+    call print_number
+    ld a, (sides)
+    or a
+    ld de, msg_ss
+    jr z, .side
+    ld de, msg_ds
+.side:
+    call pstr
+    ld a, (tracks)
+    call print_dec
+    ld de, msg_tracks_line
+    call pstr
+    ld a, (sectors)
+    call print_dec
+    ld a, (columns)
+    cp 32
+    ld de, msg_sectors_line
+    jr nz, .size_label
+    ld de, msg_short_size
+.size_label:
+    call pstr
+    call destination
+    call draw_percent
+
+    jp plan_pass
+
+; ==========================================================================
+; Command tail
+; ==========================================================================
+; parse_unit - read "A:" / "B:" and return the unit number
+;   In:       HL = pointer into the tail
+;   Out:      A = 0 or 1, HL advanced; carry set on a bad or missing unit
+;   Clobbers: AF, B, HL
+parse_unit:
+    ld a, (hl)
+    or a
+    jr z, .bad
+    cp 0x0D
+    jr z, .bad
+    and 0xDF
+    cp 'A'
+    jr c, .bad
+    cp 'B' + 1
+    jr nc, .bad
+    sub 'A'
+    ld b, a
+    inc hl
+    ld a, (hl)
+    cp ':'
+    jr nz, .done
+    inc hl
+.done:
+    ld a, b
+    and a                        ; clear carry
+    ret
+.bad:
+    scf
+    ret
+
+; skip_spaces - advance HL past spaces and tabs
+;   Clobbers: AF, HL
+skip_spaces:
+    ld a, (hl)
+    cp ' '
+    jr z, .next
+    cp 9
+    ret nz
+.next:
+    inc hl
+    jr skip_spaces
+
+; tail_end_ok - Z set when only spaces remain
+;   In:       HL = tail pointer
+;   Clobbers: AF, HL
+tail_end_ok:
+    ld a, (hl)
+    or a
+    ret z
+    cp 0x0D
+    ret z
+    cp ' '
+    jr nz, .junk
+    inc hl
+    jr tail_end_ok
+.junk:
+    or a
+    ret
+
+; title - clear the screen and start the copy heading.
+;   In: src_unit, columns
+;   Out: source disk printed
+;   Clobbers: AF, BC, DE, HL
+title:
+    ld de, msg_clear
+    call pstr
+    ld a, (columns)
+    cp 32
+    jr z, .unit
+    ld de, msg_title
+    call pstr
+.unit:
+    ld a, (src_unit)
+    jp print_unit
+
+; destination - finish the heading with the target disk.
+;   In: target_label
+;   Out: target printed
+;   Clobbers: AF, BC, DE, HL
+destination:
+    ld de, msg_to
+    call pstr
+    ld a, (target_label)
+    jp print_unit
+
+; prompt_for_source - distinguish media labels from physical drives.
+;   In: src_unit, target_label, same_drive
+;   Out: user confirmed the reformat warning
+;   Clobbers: AF, BC, DE, HL
+prompt_for_source:
+    call title
+    call destination
+    ld a, (same_drive)
+    or a
+    jr z, .warn
+    ld de, msg_one_drive
+    call pstr
+    ld a, (src_unit)
+    call print_unit
+.warn:
+    ld de, msg_row3
+    call pstr
+    ld a, (target_label)
+    call print_unit
+    ld de, msg_target_wiped
+    call pstr
+    ld a, (same_drive)
+    or a
+    jr z, .separate
+    ld a, (columns)
+    cp 32
+    ld de, msg_inline
+    jr nz, .insert
+.separate:
+    ld de, msg_separate
+.insert:
+    call pstr
+    ld a, (src_unit)
+    call print_unit
+    ld a, (same_drive)
+    or a
+    jr nz, .wait
+    ld de, msg_and
+    call pstr
+    ld a, (target_label)
+    call print_unit
+.wait:
+    ld de, msg_start_key
+    call pstr
+    jp wait_key
+
+; ==========================================================================
+; Failures
+; ==========================================================================
+bad_geometry:
+    ld de, msg_bad_geometry
+    call pstr
+    ld c, F_RESET
+    call BDOS
+    rst 0
+
+bad_sector_size:
+    ld de, msg_bad_sector_size
+    call pstr
+    rst 0
+
+usage:
+    ld de, msg_usage
+    call pstr
+    rst 0
+
+width_pb:         db 0x1A, 0, 0, 0
+msg_clear:        db ESC, '*', '$'
+msg_title:        db "Copying ", '$'
+msg_to:           db " to ", '$'
+msg_one_drive:    db "  Use only drive ", '$'
+msg_target_wiped: db " will be reformatted.", '$'
+msg_inline:       db " Insert ", '$'
+msg_separate:     db 13, 10, 13, 10, "Insert ", '$'
+msg_and:          db " & ", '$'
+msg_geometry:     db " (", '$'
+msg_ss:           db "K SS ", '$'
+msg_ds:           db "K DS ", '$'
+msg_tracks_line:  db "T ", '$'
+msg_sectors_line: db " * 512 bytes)", '$'
+msg_short_size:   db "*512)", '$'
+
+msg_bad_geometry:
+    db 13, 10, "Unreadable or unsupported source disk.", 13, 10, '$'
+msg_bad_sector_size:
+    db 13, 10, "Requires 512-byte sectors.", 13, 10, '$'
+
+; The copy loop never returns to the startup routines and messages.
+msg_usage:
+    db "DISKCOPY source: target:", 13, 10
+    db "  Two drives: A: B:", 13, 10
+    db "  One drive:  A: A: or B: B:", 13, 10
+    db "Target formatted and verified.", 13, 10, '$'
+
+    assert $ >= sector + SECTOR_SIZE, "RAM7 probe overlaps pass planning"
+
+; div_hl_c - HL = HL / C
+;   In:       HL = dividend, C = divisor
+;   Out:      HL = quotient
+;   Clobbers: AF, B, HL
+div_hl_c:
+    xor a
+    ld b, 16
+.loop:
+    add hl, hl
+    rla
+    jr c, .subtract
+    cp c
+    jr c, .next
+.subtract:
+    sub c
+    inc l
+.next:
+    djnz .loop
+    ret
+
+; plan_pass - fit whole tracks below the first reserved page.
+;   In: validated geometry, buf_limit, screen_allowed
+;   Out: A = tracks per pass
+;   Clobbers: AF, BC, DE, HL, IX, IY ; lint: ignore
+plan_pass:
+    ld a, (same_drive)
+    or a
+    ld a, 1
+    jp z, copy_start
+    call ram7_empty
+    ld b, 0
+    jr nz, .bitmap
+    ; Reserve the last TPA sector as staging for bank 7.
+    ld hl, buf_limit
+    dec (hl)
+    dec (hl)
+    ld b, RAM_SECTORS
+.bitmap:
+    ld a, (screen_allowed)
+    or a
+    jr z, .capacity
+    ; The top 4K must remain mapped when SCR_RUN_ROUTINE pages in bank 5.
+    ld a, (buf_limit)
+    sub SCREEN_BYTES >> 8
+    cp 0xC0
+    jr c, .capacity
+    ld (screen_slot), a
+    ld a, b
+    add a, SCREEN_SECTORS
+    ld b, a
+    ld hl, BUF + SCREEN_BYTES
+    ld (ram_dest), hl
+.capacity:
+    ld a, (buf_limit)
+    sub BUF >> 8
+    srl a
+    add a, b
+    ld l, a
+    ld h, 0
+    ld a, (sectors)
+    ld c, a
+    call div_hl_c
+    ld a, l
+    jp copy_start
+
+screen_allowed: db 1

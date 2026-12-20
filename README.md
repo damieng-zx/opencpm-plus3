@@ -367,18 +367,26 @@ Formatting applies to a whole track, so the sector field shows a dash.
 ```text
 Copying A: (180K SS 40T 9 * 512 bytes) to B:
 
-Disk B:  Track 15  Sector 9                     40%
+Disk B:  Track 16  Sector 9                     42%
 
 Insert disk A: and press any key.
 ```
 
-On a standard 180 KiB +3 disc, with no resident extensions, the number
-of passes depends on the C: RAM disc.
+On one drive, DISKCOPY can use the bottom 16 screen rows as a hidden
+4 KiB buffer. It temporarily sets ink to match paper and pauses the
+status clock while those rows hold data. It clears the pixels before
+restoring the colours and clock, including on a disc error. In 24x80
+mode the screen stays available for the virtual display.
 
-| C: | Buffer | Tracks per pass | Disc changes after inserting the source |
-|---|---:|---|---:|
-| Empty | 72 KiB | 16, 16, 8 | 5 |
-| In use or unavailable | 58.5 KiB | 13, 13, 13, 1 | 7 |
+For a standard 180 KiB +3 disc with no resident extensions, the first
+source insertion is followed by these disc changes.
+
+| Display | C: | Data per full pass | Tracks per pass | Disc changes |
+|---|---|---:|---|---:|
+| 32, 51 or 64 columns | Empty | 76.5 KiB | 17, 17, 6 | 5 |
+| 32, 51 or 64 columns | In use or unavailable | 63 KiB | 14, 14, 12 | 5 |
+| 24x80 | Empty | 72 KiB | 16, 16, 8 | 5 |
+| 24x80 | In use or unavailable | 58.5 KiB | 13, 13, 13, 1 | 7 |
 
 Even an empty file in another user area keeps C: off limits. DISKCOPY
 uses whole tracks, so other disc formats and resident extensions can

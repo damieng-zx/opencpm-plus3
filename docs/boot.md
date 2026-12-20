@@ -447,15 +447,24 @@ DISKCOPY reads the console width with F49. In virtual 80-column mode it
 reads `lg_savecols` at `A8C5h` in bank 6 via XMOVE/MOVE so the percentage
 fits on the first physical page without changing the screen mode.
 
-DISKCOPY keeps the sector IDs (CHRN) at `0CC0h–0EFFh` and reserves
-the page below BDOS or the first RSX for the XDPB and stack. The XDPB
-must be visible in both banks, so that page must be at or above `C000h`.
-Normally `0F00h–F4FFh` holds 115 sectors. With an empty C: the next 29
-sectors pass through `0100h–02FFh` into bank 7, giving 144 sectors
-(72 KiB). After writing the first 115 sectors, DISKCOPY brings the rest
-back to `0F00h`. Verification follows the same wrap even within a track.
-Without C: scratch, the spent startup code at `0100h–04FFh` holds two
-extra sectors directly. Both paths round down to whole logical tracks.
+DISKCOPY stores up to 154 sector numbers in physical order at
+`0080h–0119h`, reusing the command tail and entry code. The page below
+BDOS or the first RSX must be at or above `C000h`. It holds the XDPB,
+128 shared bytes for the expanded CHRN table or screen callback, and
+the stack. Normally `0900h–F4FFh` holds 118 sectors. With C: empty the
+last sector stages transfers to bank 7, leaving 117 sectors plus 29
+in bank 7. Each pass rounds down to whole logical tracks.
+
+Outside 24x80, if the upper 4 KiB of the data buffer lies in bank 3,
+DISKCOPY can store eight extra sectors in bank 5. On overflow it
+suspends the status clock and calls `SCR_RUN_ROUTINE` to match ink to
+paper at `5900h–5AFFh` and copy those 4 KiB to `4800h–57FFh`. It
+refills the vacated space before spilling to bank 7. On output it moves
+the refill to the already verified start of the buffer and retrieves
+the original 4 KiB. It clears the bitmap before restoring attributes
+and clock, including on errors. The remaining bank 7 data follows
+the refill in the TPA. Write and verify wrap at the same sector,
+even within a track.
 
 The floppy data sector stays visible in both TPA and system mode.
 `deliver_fdc_data` pages the TPA in once for a 128-byte record or an aligned
