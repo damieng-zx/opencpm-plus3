@@ -144,7 +144,7 @@ addresses before computing the file offsets.
 
 | Region                  | Used   | Window               | Slack |
 |-------------------------|--------|----------------------|-------|
-| `CPM3.SYS` head         | 16,149 | 16,384 (`C000-FFFF`) | 235   |
+| `CPM3.SYS` head         | 16,139 | 16,384 (`C000-FFFF`) | 245   |
 | common stub             | 2,022  | 2,048 (`F600-FDFF`)  | 26    |
 | bank-5 screen code      | 3,393  | 7,488 (`62C0-7FFF`)  | 4,095 |
 | `CPM3C.SYS` (both)      | 5,415  | 7,168 (staging)      | 1,753 |
@@ -272,7 +272,7 @@ Runs in common memory because it switches *out* of bank 4.
 
 ```
 1FFD ←── motor_flag | BANK0_1FFD     ; mode 0 (TPA banks)
-0000: JP bios_visible+3              ; WBOOT vector — programs read 0001
+0000: JP bios_visible+3              ; WBOOT vector (F703) — programs read 0001
 0005: JP bdos_stub                   ; BDOS vector — programs read 0006
 0038: JP isr_handler                ; common tick/motor ISR (Mallard may override)
 im 1; ei
@@ -355,39 +355,39 @@ F63C  scb_dma  (=0x0080)  │
 F644  scb_user            │
 F662  scb_tpa  ←patch     │
 F664  ───────────────────┘
-      bios_visible        ┐
-      33 × 3 = 99 bytes   │  Visible BIOS jump table.
-      (entry 1 = WBOOT)   │  Programs derive BIOS base from word at 0001.
-      ────────────────────┘
-      bv_tramp (84 B)        Trampoline — 28 × `call bv_shim`.
+      bv_tramp (93 B)        Trampoline — 31 × `call bv_shim`.
       bv_shim                Recovers fn# from return addr → bios_call_bank4.
-      ────────────────────
-      bdos_stub  ◄═══════════ BDOS entry (JP from 0x0005 lands here).
-      ────────────────────    TPA_TOP = F600 is above the SCB; the TPA stack
-                              grows DOWN from F600, so every label in this
-                              diagram is outside the stack's path.
+      setup_fcb / writeback_fcb
       saved_sp, motor_flag, motor_countdown, fdc_busy, last_1ffd,
       isr_tick, isr_frac, isr_installed
+      (pad to F700)
+F700  bios_visible        ┐
+      33 × 3 = 99 bytes   │  Visible BIOS jump table, page-aligned.
+      (entry 1 = WBOOT)   │  Programs derive BIOS base from word at 0001.
+      ────────────────────┘
+      bdos_stub  ◄═══════════ BDOS entry (JP from 0x0005 → F600 lands here).
+      ────────────────────    TPA_TOP = F600 is the SCB base; the TPA stack
+                              grows DOWN from F600, so every label in this
+                              diagram is outside the stack's path.
       bios_call_bank4 + trampoline stack (_bc4_stack)
       userf_stub             XBIOS fn 30 dispatcher
       write_1ffd             1FFD writer + last_1ffd shadow
       warm_boot_stub         Entry from JP 0x0000
       isr_handler            IM 1 ISR (motor-off, tick, BCD time)
-      start_tpa              Mode 0 + page zero setup + jp CCP
       bank_sel               BIOS fn 27
-      setup_fcb / writeback_fcb
       read_user_byte / write_user_byte
       copy_from_user / copy_to_user                 (chunked staging)
       copy_record_to_tpa / copy_record_from_tpa     ◄ pinned addresses
       copy_block_to_tpa
       interbank_move         BIOS fn 25/29 path
       drive_table            16 × DPH ptr (A:, B:, C:, ...)
-      XDPH prefixes + xdph_a, xdph_b, xdph_c
+      XDPH prefixes + xdph_a, xdph_b, xdph_c   (25-byte CP/M 3 DPHs)
       xdpb_a, xdpb_b, xdpb_c (27 bytes each)
       dirbuf       (128 B)   FDC deblock destination, BDOS dir buffer
       fcb_user_addr (2 B)    (fcb_buf itself is in bank 6 at AD80h)
-      padding      ( 32 B)   keeps ccp_fcb at FB21
+      padding      (  5 B)   keeps ccp_fcb at FB21
       ccp_fcb      ( 36 B)   CCP COM-loader FCB (pinned in miniccp.zpa)
+      start_tpa              Mode 0 + page zero setup + jp CCP
       bdos_stack_base
       bdos_stack equ bdos_stack_base + 128   ◄ SP loads point HERE (top)
       f40_zero equ bdos_stack                ◄ 128-byte scratch record
@@ -428,6 +428,7 @@ transfer over its own zero record.
 
 | Address  | What                          | Why pinned                                                       |
 |----------|-------------------------------|------------------------------------------------------------------|
+| `0xF700` | `bios_visible`                | BIOS jump table on a page boundary: programs build an entry address with `LD L,3*n` on the page of (0001h) (WordStar 4.0). Assert at common.zpa. |
 | `0xF97A` | `copy_record_to_tpa`          | RAMDISK.FID hardcodes it; assert at common.zpa.              |
 | `0xF980` | `copy_record_from_tpa`        | Same - assert at common.zpa.                                 |
 | `0xFB21` | `ccp_fcb`                     | miniccp.zpa `CCP_FCB_ADDR`; assert at common.zpa.            |

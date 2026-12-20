@@ -122,6 +122,29 @@ class Headroom(unittest.TestCase):
         # removed; miniccp.zpa's CCP_RUN_PROG is kept in step by an assert.
         self.assertEqual(table["ccp_run_prog"].addr, 0xFCA4)
 
+    def test_bios_jump_table_is_page_aligned(self):
+        # WordStar 4.0 reaches BIOS entry n with LD HL,(0001h) / LD L,3*n /
+        # JP (HL), so WBOOT must sit at xx03h.
+        table = labels()
+        if not table:
+            self.skipTest("build/bios.lst not present; run build.cmd first")
+        self.assertEqual(table["bios_visible"].addr & 0xFF, 0)
+        self.assertEqual(table["bios_visible"].addr, 0xF700)
+
+    def test_dphs_use_the_cpm3_layout(self):
+        # A CP/M 3 DPH is 25 bytes (DPB at +12) behind the 10-byte XDPH
+        # prefix; FSWP follows DRVTBL and reads the DPB pointer at DPH+12.
+        table = labels()
+        if not table:
+            self.skipTest("build/bios.lst not present; run build.cmd first")
+        self.assertEqual(table["xdph_b"].addr - table["xdph_a"].addr, 35)
+        self.assertEqual(table["xdph_c"].addr - table["xdph_b"].addr, 35)
+        self.assertEqual(table["xdpb_a"].addr - table["xdph_c"].addr, 25)
+        text = source("src/bios/common.zpa")
+        for drive in "abc":
+            body = text.split(f"\nxdph_{drive}:", 1)[1].split("\n\n", 1)[0]
+            self.assertIn(f"dw xdpb_{drive}                  ; +12", body)
+
     def test_floppy_copy_runs_from_common_memory(self):
         table = labels()
         if not table:

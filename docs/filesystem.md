@@ -359,16 +359,22 @@ Different disk controllers and formats use different physical sector numbering. 
 
 CP/M handles this through the **Sector Translation Table (XLT)**, a pointer to which is stored in the Disk Parameter Header (DPH). The BIOS function SECTRAN takes a logical sector number and returns a physical sector number using this table. If XLT is null (zero), no translation is performed (logical = physical).
 
-The DPH is a per-drive structure that links together the XLT, directory buffer, DPB, checksum vector, and allocation vector:
+The DPH is a per-drive structure that links together the XLT, DPB, checksum vector, allocation vector and the buffer control blocks.  This system uses the 25-byte CP/M 3 layout (CP/M 2.2's 16-byte DPH has DIRBUF at +8 and the DPB at +10 instead):
 
 | Offset | Size | Name | Description |
 |--------|------|------|-------------|
 | 0 | 2 | XLT | Pointer to sector translation table (or 0) |
-| 2 | 6 | — | Scratch area (used by BDOS) |
-| 8 | 2 | DIRBUF | Pointer to 128-byte directory buffer |
-| 10 | 2 | DPB | Pointer to Disk Parameter Block |
-| 12 | 2 | CSV | Pointer to checksum vector |
-| 14 | 2 | ALV | Pointer to allocation vector |
+| 2 | 9 | — | Scratch area |
+| 11 | 1 | MF | Media flag |
+| 12 | 2 | DPB | Pointer to Disk Parameter Block |
+| 14 | 2 | CSV | Pointer to checksum vector |
+| 16 | 2 | ALV | Pointer to allocation vector |
+| 18 | 2 | DIRBCB | Directory buffer control block(s) |
+| 20 | 2 | DTABCB | Data buffer control block(s) |
+| 22 | 2 | HASH | Directory hash table |
+| 24 | 1 | HBANK | Bank of the hash table |
+
+Here DIRBCB, DTABCB and HASH are `FFFFh` (none): the BDOS reads the directory through a single shared buffer and the BIOS deblocks the 512-byte sectors itself.  See [API § The DPH](API.md#the-dph).
 
 ---
 

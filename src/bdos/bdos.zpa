@@ -1862,30 +1862,23 @@ select_drive:
     or l
     jr z, .sb_err
 
-    ; DPH layout: XLT(2), scratch(6), DIRBUF(2), DPB(2), CSV(2), ALV(2)
-    push hl
-    ld de, 10                  ; Offset to DPB pointer
+    ; CP/M 3 DPH: XLT(2), scratch(9), MF(1), DPB(2) at +12, CSV(2) at +14,
+    ; ALV(2) at +16, then DIRBCB, DTABCB, HASH and HBANK (unused here)
+    ld de, 12                  ; Offset to DPB pointer
     add hl, de
     ld e, (hl)
     inc hl
     ld d, (hl)                 ; DE = DPB address
+    inc hl
     ld (cached_dpb), de
-
-    pop hl
-    push hl
-    ld de, 12                  ; Offset to CSV pointer
-    add hl, de
     ld e, (hl)
     inc hl
-    ld d, (hl)
+    ld d, (hl)                 ; DE = CSV address
+    inc hl
     ld (cached_csv), de
-
-    pop hl
-    ld de, 14                  ; Offset to ALV pointer
-    add hl, de
     ld e, (hl)
     inc hl
-    ld d, (hl)
+    ld d, (hl)                 ; DE = ALV address
     ld (cached_alv), de
 
     ; Cache DPB fields

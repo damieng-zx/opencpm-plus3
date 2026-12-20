@@ -688,11 +688,14 @@ bios_pb:
 ```
 
 Alternatively, get the BIOS base address from 0001h and call through the
-jump table directly:
+jump table directly.  The table starts on a page boundary (`F700h`, so
+0001h holds `F703h`), as in every CP/M BIOS, so the `LD HL,(0001h)` /
+`LD L,3*N` / `JP (HL)` idiom WordStar 4.0 uses works:
 
 ```asm
-        ld  a, (1)        ; low byte of bios base (normally 0x??00)
-        ; BIOS function N is at bios_base + N*3
+        ld  hl, (1)       ; HL = bios_base + 3 (WBOOT)
+        ld  l, 3*N        ; BIOS function N is at bios_base + N*3
+        jp  (hl)
 ```
 
 ### Function Table
@@ -708,7 +711,7 @@ jump table directly:
 | 6 | AUXOUT | C=char | — | Aux output (stub). |
 | 7 | AUXIN | — | A=0x1A | Aux input (stub, returns EOF). |
 | 8 | HOME | — | — | Home disk to track 0. |
-| 9 | SELDSK | C=drive, E=login | HL=DPH or 0 | Select disk drive (0=A, 1=B). |
+| 9 | SELDSK | C=drive, E=login | HL=DPH or 0 | Select disk drive (0=A, 1=B, 2=C). The DPH has the CP/M 3 layout, see [The DPH](#the-dph). |
 | 10 | SETTRK | BC=track | — | Set track for next I/O. |
 | 11 | SETSEC | BC=sector | — | Set sector for next I/O. |
 | 12 | SETDMA | BC=address | — | Set DMA address for next I/O. |
@@ -721,7 +724,7 @@ jump table directly:
 | 19 | AUXOST | — | A=0 | Aux output status (stub). |
 | 20 | DEVTBL | — | HL=table | Character device table. |
 | 21 | DEVINIT | — | — | Device init (stub). |
-| 22 | DRVTBL | — | HL=table | Drive table (16 pointers). |
+| 22 | DRVTBL | — | HL=table | Drive table (16 DPH pointers, 0 for no drive). |
 | 23 | MULTIO | A=count | — | Set multi-sector count. |
 | 24 | FLUSH | — | A=0 | Flush disk buffers (stub). |
 | 25 | MOVE | HL=dst,DE=src,BC=len | — | Block move (LDIR). |
@@ -732,6 +735,31 @@ jump table directly:
 | 30 | USERF | inline DW | varies | XBIOS dispatch (Amstrad extensions).  Implements the TE calls plus the disc calls (`DD_INIT`, `DD_SETUP`, `DD_LOGIN`, `DD_SEL_FORMAT`, `DD_READ_ID`, `DD_READ_SECTOR`, `DD_WRITE`, `DD_CHECK_SECTOR`, `DD_FORMAT`, `DD_L_DPB`, `DD_L_XDPB`, `DD_L_READ`, `DD_L_WRITE`, motor on/off/timeout, `DD_L_SEEK`, `KM_SET_SPEED`, `KM_SET_KEY`, `KM_SET_EXPAND`, `KM_KT_PUT` and `KM_KT_GET`).  See [XBIOS/TE Interface](cpm-plus-xbios.md). |
 | 31 | — | — | — | Reserved (JP 0). |
 | 32 | SCRMODE | A=32, 51 or 64 | — | Set screen column count (clears screen). |
+
+### The DPH
+
+`SELDSK` and the `DRVTBL` entries point at a 25-byte CP/M 3 Disk
+Parameter Header in common memory, readable from the TPA:
+
+| Offset | Size | Field | Value here |
+|--------|------|-------|------------|
+| 0 | 2 | XLT | 0 (no sector translation) |
+| 2 | 9 | scratch | 0 (the BDOS keeps its own state) |
+| 11 | 1 | MF | 0 |
+| 12 | 2 | DPB | the drive's 27-byte XDPB (CP/M 3 DPB + Amstrad extension) |
+| 14 | 2 | CSV | checksum vector (bank 6) |
+| 16 | 2 | ALV | allocation vector (bank 6) |
+| 18 | 2 | DIRBCB | `FFFFh`: no buffer control blocks |
+| 20 | 2 | DTABCB | `FFFFh` |
+| 22 | 2 | HASH | `FFFFh`: no directory hashing |
+| 24 | 1 | HBANK | 0 |
+
+The BDOS reads the directory through one shared 128-byte buffer
+(`dirbuf`, in common memory) and the BIOS deblocks data sectors itself, so
+there are no BCBs to describe; `FFFFh` is CP/M 3's value for "none".
+The 10 bytes before each DPH are the Amstrad XDPH prefix (write, read,
+login and init routines, then the relative drive).  The CSV and ALV are
+only reachable in system mode.
 
 ---
 

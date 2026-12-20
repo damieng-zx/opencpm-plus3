@@ -124,15 +124,132 @@ scb_tpa:
     assert scb_coldboot == 0xF60A, "miniccp.zpa CCP_COLD_ADDR must match scb_coldboot"
     assert scb_subdrv == 0xF60B, "miniccp.zpa CCP_SUB_ADDR must match scb_subdrv"
 
+; Between the SCB and the BIOS jump table at F700h: the BIOS trampoline,
+; the FCB shadow helpers and the common variables.  They fill the 156 bytes
+; that page-align the table (see bios_visible below).  The TPA stack grows
+; down from TPA_TOP = F600h, so nothing here is in its path.
+
+
+; Trampoline block: one `call bv_shim` per BIOS fn 2..32, so the call-site
+; address maps linearly to the bank-4 target.  The fn 27 and fn 30/31 slots
+; are unused (fn 27 and fn 30 jump direct, fn 31 is reserved), but keeping
+; them makes the arithmetic a simple 3*fn.
+;
+; When bv_shim is entered, the return address on the stack is the address
+; of the instruction *after* the CALL, i.e. bv_tramp + 3*(fn-2) + 3. The
+; shim converts that back into the bank-4 target (BIOS4_BASE + 3*fn).
+bv_tramp:
+    dup 31
+        call bv_shim               ; 31 × 3 bytes = 93 bytes total
+    edup
+    assert $ - bv_tramp == 31 * 3, "bv_tramp must be exactly 93 bytes"
+
+bv_shim:
+    ; lint-exempt: stack  ; pops the trampoline return; caller return stays
+    ; Incoming: HL = caller HL, stack = [trampoline return][caller return].
+    ; Recover the bank-4 target from the trampoline return address while
+    ; preserving HL (BIOS MOVE needs HL=dst) and DE (MOVE needs DE=src).
+    ld (_bc4_callhl), hl           ; save caller HL
+    pop hl                         ; HL = trampoline return address
+    push de                        ; save caller DE
+    ld de, BIOS4_BASE + 3 - bv_tramp   ; assembler wraps mod 65536
+    add hl, de                     ; HL = BIOS4_BASE + 3*fn — bank-4 target
+    ld (_bc4_target), hl
+    pop de                         ; restore caller DE
+    ld hl, (_bc4_callhl)           ; restore caller HL
+    jp bios_call_bank4
+
 
 ; ==========================================================================
-; BIOS Visible Jump Table (33 entries × 3 bytes = 99 bytes)
+; FCB shadowing — copy user FCB to/from common-memory buffer
+; ==========================================================================
+;
+; File functions call setup_fcb on entry to copy the 36-byte FCB from
+; TPA to fcb_buf (common memory). BDOS works with fcb_buf. On exit,
+; writeback_fcb copies the documented FCB back to the user's TPA address.
+;
+; Only bytes 0-32 (drive/name/type/EX/S1/S2/RC/allocation/CR) are part
+; of the sequential FCB and only those are written back.  The random
+; record at bytes 33-35 is caller storage unless the BDOS fills it in
+; (F35/F36 use writeback_fcb_rrr for that).  Programs are allowed to put
+; their own data straight after a 33-byte FCB: DRI's ED keeps its
+; record-buffer base at FCB+0x21, and a 36-byte write-back zeroed it, so
+; ED then built records at address 0 and destroyed page zero.
+
+; ------------------------------------------------------------------
+; setup_fcb — Copy 36-byte FCB from TPA to fcb_buf
+;
+; @proc setup_fcb
+; @param %fcb:u16  de           ; user FCB address in TPA
+; @out   ix                     ; IX = fcb_buf (common memory copy)
+; @out   de                     ; DE preserved (= %fcb on return)
+; @clobbers af,bc,hl
+; @end
+setup_fcb:
+    ld (fcb_user_addr), %fcb       ; save user FCB address
+    ld hl, fcb_buf
+    push %fcb                      ; save user FCB address for restore
+    push hl                        ; save fcb_buf ptr for IX
+    ex de, hl                      ; DE = fcb_buf, HL = user FCB addr (TPA source)
+    ld bc, 36
+    call copy_from_user(hl, de, bc)
+    pop ix                         ; IX = fcb_buf
+    pop %fcb                       ; restore original DE
+    ret
+
+
+; ------------------------------------------------------------------
+; writeback_fcb — Copy the 33-byte sequential FCB back to the TPA
+;
+; @proc writeback_fcb
+; @clobbers af,bc,de,hl
+; @end
+writeback_fcb:
+    ld hl, fcb_buf                 ; source: common memory
+    ld de, (fcb_user_addr)         ; dest: TPA
+    ld bc, 33                      ; stop before R0/R1/R2 (caller-owned)
+    jp copy_to_user                ; tail call
+
+
+; ==========================================================================
+; Variables (common memory — accessible from all bank modes)
+; ==========================================================================
+
+saved_sp:       dw 0               ; User stack pointer during BDOS call
+motor_flag:     db 0               ; 0x00 or MOTOR_BIT (0x08) — OR'd into every
+                                   ; 1FFD write.
+motor_countdown: db 0              ; Frames remaining until ISR drops the motor
+                                   ; (motor_on arms it to MOTOR_OFF_DELAY; ISR
+                                   ; ticks it down; on expiry the ISR clears
+                                   ; motor_flag and writes last_1ffd with the
+                                   ; motor bit cleared to physically stop it).
+fdc_busy:       db 0               ; Non-zero while FDC code owns the motor/FDC.
+                                   ; The ISR never drops the motor while busy.
+last_1ffd:      db BANK1_1FFD      ; Shadow of 1FFD — maintained by write_1ffd
+                                   ; so the ISR can physically drop the motor
+                                   ; without having to know the current bank.
+                                   ; Initial value matches cold_boot: system
+                                   ; mode, motor off.
+isr_tick:       dw 0               ; 16-bit frame counter (~50Hz)
+isr_frac:       db 0               ; Frames within current second (0-49)
+isr_installed:  db 0               ; 1 = ISR trampoline at 0038h is set up
+
+    ds 0xF700 - $, 0               ; pad to the page-aligned BIOS jump table
+
+
+; ==========================================================================
+; BIOS Visible Jump Table (33 entries × 3 bytes = 99 bytes) at F700h
 ; ==========================================================================
 ;
 ; Programs compute BIOS base from the warm boot vector at 0001-0002.
 ; Page zero 0001 = &bios_visible[1] (WBOOT entry). So BIOS base =
 ; that address - 3. Each entry here dispatches to the real BIOS in
 ; bank 4 via bios_call_bank4.
+;
+; The table starts on a page boundary, as it does in every CP/M BIOS:
+; WordStar 4.0 (WS, WINSTALL), REVIEW, TW and MOVEPRN reach an entry with
+; LD HL,(0001h) / LD L,3*n / JP (HL), which only works when WBOOT is at
+; xx03h.
 ;
 ; The dispatched entries (fn 2..32) share a trampoline block: each slot is a
 ; single `call bv_shim` (3 bytes). bv_shim recovers the bank-4 target address
@@ -173,41 +290,13 @@ bios_visible:
     jp userf_stub                  ; 30: USERF (XBIOS dispatch)
     jp 0                           ; 31: reserved
     jp bv_tramp + 3*(32 - 2)       ; 32: SCRMODE
+    assert bios_visible == 0xF700, "the BIOS jump table must start on a page boundary"
 
-; Trampoline block: one `call bv_shim` per BIOS fn 2..32, so the call-site
-; address maps linearly to the bank-4 target.  The fn 27 and fn 30/31 slots
-; are unused (fn 27 and fn 30 jump direct, fn 31 is reserved), but keeping
-; them makes the arithmetic a simple 3*fn.
-;
-; When bv_shim is entered, the return address on the stack is the address
-; of the instruction *after* the CALL, i.e. bv_tramp + 3*(fn-2) + 3. The
-; shim converts that back into the bank-4 target (BIOS4_BASE + 3*fn).
-bv_tramp:
-    dup 31
-        call bv_shim               ; 31 × 3 bytes = 93 bytes total
-    edup
-    assert $ - bv_tramp == 31 * 3, "bv_tramp must be exactly 93 bytes"
-
-bv_shim:
-    ; lint-exempt: stack  ; pops the trampoline return; caller return stays
-    ; Incoming: HL = caller HL, stack = [trampoline return][caller return].
-    ; Recover the bank-4 target from the trampoline return address while
-    ; preserving HL (BIOS MOVE needs HL=dst) and DE (MOVE needs DE=src).
-    ld (_bc4_callhl), hl           ; save caller HL
-    pop hl                         ; HL = trampoline return address
-    push de                        ; save caller DE
-    ld de, BIOS4_BASE + 3 - bv_tramp   ; assembler wraps mod 65536
-    add hl, de                     ; HL = BIOS4_BASE + 3*fn — bank-4 target
-    ld (_bc4_target), hl
-    pop de                         ; restore caller DE
-    ld hl, (_bc4_callhl)           ; restore caller HL
-    jp bios_call_bank4
 
 
 ; ==========================================================================
 ; bdos_stub — BDOS entry dispatcher (reached via `jp bdos_vector` from 0005h)
 ;
-; This MUST be the first executable code after the bios_visible wrappers.
 ; bdos_vector (the common base = TPA_TOP) is what page zero 0005h jumps to
 ; and what (0006h) points at, so the memory ceiling programs compute from
 ; (0006h) is the true top of the TPA.
@@ -220,8 +309,6 @@ bv_shim:
 ; @clobbers
 ; @end
 bdos_stub:
-    ; Guard: writable variables must be AFTER bdos_stub, never before.
-    assert saved_sp > bdos_stub, "saved_sp must be after bdos_stub"
     ; lint-exempt: stack  ; SP hops between stacks: user stack -> bdos_stack
     ; -> user saved block.  The four user-register pushes pair with the
     ; four pops after ld sp, (saved_sp); bdos_ret rebases SP in between.
@@ -281,38 +368,11 @@ bdos_stub:
     ret
 
 
-; ==========================================================================
-; Variables (common memory — accessible from all bank modes)
-; Placed AFTER bdos_stub so the TPA stack (which grows down from
-; bdos_stub address) doesn't overwrite them.
-; ==========================================================================
-
-saved_sp:       dw 0               ; User stack pointer during BDOS call
-motor_flag:     db 0               ; 0x00 or MOTOR_BIT (0x08) — OR'd into every
-                                   ; 1FFD write.
-motor_countdown: db 0              ; Frames remaining until ISR drops the motor
-                                   ; (motor_on arms it to MOTOR_OFF_DELAY; ISR
-                                   ; ticks it down; on expiry the ISR clears
-                                   ; motor_flag and writes last_1ffd with the
-                                   ; motor bit cleared to physically stop it).
-fdc_busy:       db 0               ; Non-zero while FDC code owns the motor/FDC.
-                                   ; The ISR never drops the motor while busy.
-last_1ffd:      db BANK1_1FFD      ; Shadow of 1FFD — maintained by write_1ffd
-                                   ; so the ISR can physically drop the motor
-                                   ; without having to know the current bank.
-                                   ; Initial value matches cold_boot: system
-                                   ; mode, motor off.
-isr_tick:       dw 0               ; 16-bit frame counter (~50Hz)
-isr_frac:       db 0               ; Frames within current second (0-49)
-isr_installed:  db 0               ; 1 = ISR trampoline at 0038h is set up
-
 
 ; ==========================================================================
 ; bios_call_bank4 — Generic BIOS dispatch: switch to bank 4, call, return
 ;
 ; Called from bios_visible wrappers (JP bios_call_bank4).
-; MUST be in the safe zone AFTER bdos_stub — the TPA stack grows down
-; from bdos_stub and would corrupt code/data placed before it.
 ;
 ; @proc bios_call_bank4
 ; @out   af                     ; BIOS return values (function-dependent)
@@ -396,9 +456,6 @@ _bc4_stack:
 ; error marker for anything else — so TPA programs that probe XBIOS
 ; don't crash on the unknown IDs (as Mallard BASIC 1.44 did with 0x00BF
 ; before we hardened this stub).
-;
-; MUST be placed AFTER bdos_stub — the TPA stack grows down from
-; bdos_stub and would overwrite code placed before it.
 ;
 ; @proc userf_stub
 ; @out   af                     ; function-dependent
@@ -597,57 +654,6 @@ bank_sel:
 .out:
     jp write_1ffd                  ; Tail-call: writes A to 1FFD, updates shadow, returns
 
-
-; ==========================================================================
-; FCB shadowing — copy user FCB to/from common-memory buffer
-; ==========================================================================
-;
-; File functions call setup_fcb on entry to copy the 36-byte FCB from
-; TPA to fcb_buf (common memory). BDOS works with fcb_buf. On exit,
-; writeback_fcb copies the documented FCB back to the user's TPA address.
-;
-; Only bytes 0-32 (drive/name/type/EX/S1/S2/RC/allocation/CR) are part
-; of the sequential FCB and only those are written back.  The random
-; record at bytes 33-35 is caller storage unless the BDOS fills it in
-; (F35/F36 use writeback_fcb_rrr for that).  Programs are allowed to put
-; their own data straight after a 33-byte FCB: DRI's ED keeps its
-; record-buffer base at FCB+0x21, and a 36-byte write-back zeroed it, so
-; ED then built records at address 0 and destroyed page zero.
-
-; ------------------------------------------------------------------
-; setup_fcb — Copy 36-byte FCB from TPA to fcb_buf
-;
-; @proc setup_fcb
-; @param %fcb:u16  de           ; user FCB address in TPA
-; @out   ix                     ; IX = fcb_buf (common memory copy)
-; @out   de                     ; DE preserved (= %fcb on return)
-; @clobbers af,bc,hl
-; @end
-setup_fcb:
-    ld (fcb_user_addr), %fcb       ; save user FCB address
-    ld hl, fcb_buf
-    push %fcb                      ; save user FCB address for restore
-    push hl                        ; save fcb_buf ptr for IX
-    ex de, hl                      ; DE = fcb_buf, HL = user FCB addr (TPA source)
-    ld bc, 36
-    call copy_from_user(hl, de, bc)
-    pop ix                         ; IX = fcb_buf
-    pop %fcb                       ; restore original DE
-    ret
-
-
-; ------------------------------------------------------------------
-; writeback_fcb — Copy the 33-byte sequential FCB back to the TPA
-;
-; @proc writeback_fcb
-; @clobbers af,bc,de,hl
-; @end
-writeback_fcb:
-    ld hl, fcb_buf                 ; source: common memory
-    ld de, (fcb_user_addr)         ; dest: TPA
-    ld bc, 33                      ; stop before R0/R1/R2 (caller-owned)
-    call copy_to_user(hl, de, bc)
-    ret                            ; keep call: shrinking would move the pinned common addresses
 
 
 ; ==========================================================================
@@ -950,9 +956,21 @@ _ibm_dst_bank: db 0
 
 ; ==========================================================================
 ; Disk parameter structures — in common memory so TPA programs (e.g.
-; DISCKIT.COM) can dereference them after calling DRVTBL/SELDSK.
-; csv_a/alv_a live in bank 6, dirbuf remains in common; only BDOS follows
-; those pointers.
+; DISCKIT.COM, FSWP) can dereference them after calling DRVTBL/SELDSK.
+; csv_a/alv_a live in bank 6; only the BDOS follows those pointers.
+;
+; Each DPH has the CP/M 3 layout (System Guide, "Disk Parameter Header"):
+;   +0  XLT     sector translate table (0 = none)
+;   +2  -0-     9 bytes of BDOS scratch (zero; this BDOS keeps its own state)
+;   +11 MF      media flag (0)
+;   +12 DPB     the drive's XDPB (CP/M 3 DPB + Amstrad extension)
+;   +14 CSV     checksum vector (bank 6)
+;   +16 ALV     allocation vector (bank 6)
+;   +18 DIRBCB  FFFFh: no buffer control block (the BDOS reads the
+;   +20 DTABCB  FFFFh:  directory through the shared dirbuf and the BIOS
+;   +22 HASH    FFFFh:  deblocks data itself; no directory hashing)
+;   +24 HBANK   0
+; and is preceded by the Amstrad XDPH prefix (routines and relative drive).
 ; ==========================================================================
 
 ; Drive pointer table — 16 DPH pointers (BIOS fn 22 DRVTBL returns this)
@@ -975,12 +993,15 @@ drive_table_c_slot:
 
 ; DPH (Disk Parameter Header) — address returned to BDOS by sel_disk
 xdph_a:
-    dw 0                       ; XLT: no sector translate
-    dw 0, 0, 0                 ; Scratch (used by BDOS)
-    dw dirbuf                  ; DIRBUF: 128-byte directory buffer
-    dw xdpb_a                  ; DPB pointer — per-drive XDPB
-    dw csv_a                   ; CSV: checksum vector (bank 4, BDOS only)
-    dw alv_a                   ; ALV: allocation vector (bank 4, BDOS only)
+    dw 0                       ; +0  XLT: no sector translate
+    ds 9, 0                    ; +2  scratch
+    db 0                       ; +11 MF
+    dw xdpb_a                  ; +12 DPB pointer — per-drive XDPB
+    dw csv_a                   ; +14 CSV: checksum vector (bank 6, BDOS only)
+    dw alv_a                   ; +16 ALV: allocation vector (bank 6, BDOS only)
+    dw 0xFFFF, 0xFFFF, 0xFFFF  ; +18 DIRBCB, DTABCB, HASH: none
+    db 0                       ; +24 HBANK
+    assert $ - xdph_a == 25, "a CP/M 3 DPH is 25 bytes"
 
 ; XDPH prefix for B: (10 bytes before xdph_b label)
 ; B: is the second physical drive on the uPD765A (unit select US=1).
@@ -991,12 +1012,14 @@ xdph_a:
     db 1, 0                    ; -2:  relative drive 1, padding
 
 xdph_b:
-    dw 0                       ; XLT: no sector translate
-    dw 0, 0, 0                 ; Scratch (per-drive BDOS state)
-    dw dirbuf                  ; DIRBUF (shared — BDOS only uses while selected)
-    dw xdpb_b                  ; DPB pointer — per-drive XDPB
-    dw csv_b                   ; CSV: B:'s checksum vector
-    dw alv_b                   ; ALV: B:'s allocation vector
+    dw 0                       ; +0  XLT: no sector translate
+    ds 9, 0                    ; +2  scratch
+    db 0                       ; +11 MF
+    dw xdpb_b                  ; +12 DPB pointer — per-drive XDPB
+    dw csv_b                   ; +14 CSV: B:'s checksum vector
+    dw alv_b                   ; +16 ALV: B:'s allocation vector
+    dw 0xFFFF, 0xFFFF, 0xFFFF  ; +18 DIRBCB, DTABCB, HASH: none
+    db 0                       ; +24 HBANK
 
 ; XDPH prefix for C: (RAM disk via loadable FID).  All four routine
 ; slots are zero at boot; load_fid patches them with addresses inside
@@ -1009,12 +1032,14 @@ xdph_c_init_slot:  dw 0       ; -4:  init routine
                    db 2, 0    ; -2:  relative drive 2
 
 xdph_c:
-    dw 0                       ; XLT: no sector translate
-    dw 0, 0, 0                 ; Scratch (per-drive BDOS state)
-    dw dirbuf                  ; DIRBUF (shared)
-    dw xdpb_c                  ; DPB pointer
-    dw alv_c                   ; CSV: CKS=0 so unused; point at alv_c harmlessly
-    dw alv_c                   ; ALV: allocation vector (bank 4, BDOS only)
+    dw 0                       ; +0  XLT: no sector translate
+    ds 9, 0                    ; +2  scratch
+    db 0                       ; +11 MF
+    dw xdpb_c                  ; +12 DPB pointer
+    dw alv_c                   ; +14 CSV: CKS=0 so unused; point at alv_c harmlessly
+    dw alv_c                   ; +16 ALV: allocation vector (bank 6, BDOS only)
+    dw 0xFFFF, 0xFFFF, 0xFFFF  ; +18 DIRBCB, DTABCB, HASH: none
+    db 0                       ; +24 HBANK
 
 ; Per-drive XDPBs (27 bytes each). Bytes 0-16: standard CP/M 3 DPB;
 ; bytes 17-26: Amstrad XBIOS extension. Initialised to the +3 SS/SD
@@ -1090,7 +1115,7 @@ dirbuf:     ds 128
 ; fcb_buf is defined near the top of this file; it lives in bank 6.
 fcb_user_addr:  dw 0               ; TPA address of the user's FCB
 
-    ds 32                          ; keep the CCP loader FCB at FB21h
+    ds 0xFB21 - $, 0               ; keep the CCP loader FCB at FB21h
 
 ; FCB used by the CCP's COM-loader stub.  It must live above COMMON_BASE
 ; so a large program cannot overwrite it while the stub is still reading.

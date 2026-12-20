@@ -254,6 +254,10 @@ moved address updated.
 
 ### Common Memory Stub (F600-FDFF)
 The common stub bridges TPA and system banks:
+- `bios_visible` — the BIOS jump table, pinned on a page boundary at `F700h`
+  (WordStar 4.0 builds entry addresses with `LD L,3*n`); the SCB is at `F600h`
+- DPHs `xdph_a`/`xdph_b`/`xdph_c` — 25-byte CP/M 3 layout (DPB at +12),
+  each behind a 10-byte Amstrad XDPH prefix
 - `bdos_stub` — saves user SP, switches to system, calls bdos_entry, switches back
 - `warm_boot_stub` — switches to system, jumps to warm_boot
 - `isr_handler` — IM 1 interrupt handler (tick counter)

@@ -24,13 +24,14 @@
 ;   -6:  login routine address
 ;   -4:  init routine address
 ;   -2:  relative drive (byte), 0
-;    0:  DPH (standard Disk Parameter Header, 16 bytes)
+;    0:  DPH (CP/M 3 Disk Parameter Header, 25 bytes)
 ;         +0:  XLT   (sector translate table pointer, or 0)
-;         +2:  scratch (3 words, used by BDOS)
-;         +8:  DIRBUF (pointer to 128-byte directory buffer)
-;         +10: DPB   (pointer to Disk Parameter Block)
-;         +12: CSV   (pointer to checksum vector)
-;         +14: ALV   (pointer to allocation vector)
+;         +2:  scratch (9 bytes)
+;         +11: MF    (media flag)
+;         +12: DPB   (pointer to Disk Parameter Block)
+;         +14: CSV   (pointer to checksum vector)
+;         +16: ALV   (pointer to allocation vector)
+;         +18: DIRBCB, +20: DTABCB, +22: HASH (FFFFh: none), +24: HBANK
 ;
 ; DPB for +3 disk:
 ;   SPT  = 36  (9 sectors × 4 records each = 36 logical sectors/track)
