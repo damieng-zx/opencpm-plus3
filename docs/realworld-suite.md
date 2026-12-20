@@ -129,7 +129,7 @@ separate, explicitly triggered workflow.
 | `crtplus` | CRT+ 1.00 | Self-extract, `ISCRTP` | Pass (FID not loaded) |
 | `fswp` | FSWP 0.1 | Disc identification through `DRVTBL` and the DPH | Pass |
 | `du54` | DU 5.04 | `PMEXT`, main screen, drive picker (720K image) | Pass |
-| `catchum513` | CatChum 5.13 | Data file opened through F152 | Known issue (BIOS call assumes a page-aligned jump table) |
+| `catchum513` | CatChum 5.13 | Data file opened through F152, BIOS calls through the page-aligned jump table, a game started in 24x80 | Pass |
 | `sargon21` | Sargon 2.1 | Board, a move and the reply | Pass |
 | `adventur80` | Adventure (Manygame `ADVENTUR.COM`) | On-target `USQ`, then play (720K image) | Pass |
 | `zchess` | ZCHESS (Manygame) | Board and a move | Known issue (bit-7 output) |

@@ -2578,13 +2578,25 @@
         "CATCHUM.COM",
         "CATCHUM.DAT"
       ],
+      "setup": ["SET24X80"],
+      "columns": 51,
       "command": "CATCHUM",
       "expect": [
         "Difficulty level"
       ],
       "frames": 2500,
-      "known_issue": "CatChum 5.13 parses CATCHUM.DAT with F152, opens it and reads its settings, then calls the BIOS with LD HL,(0001h) / LD L,0Ch / JP (HL) at 0FF7h, which assumes the jump table starts on a page boundary. Here it is at F664h, so the call lands at F60Ch, falls into WBOOT and the game returns to A> without printing anything.",
-      "notes": "Pac-Man-style game, pre-configured for a Microbee (ADM-3A-style ESC = cursor addressing, ^Z clear) in CATCHUM.DAT; CATCONF.COM is not in the archive."
+      "steps": [
+        {
+          "key": "1",
+          "frames": 1500,
+          "expect": [
+            "+-------------------+   +   +-------------------+",
+            "Player     1       2"
+          ],
+          "screenshot": true
+        }
+      ],
+      "notes": "Pac-Man-style game, pre-configured for a Microbee (ADM-3A-style ESC = cursor addressing, ^Z clear) in CATCHUM.DAT; CATCONF.COM is not in the archive. It reads CATCHUM.DAT through F152 and calls the BIOS through the page-aligned jump table. The console has no ^Z clear, so the title screen's right-hand side stays behind the maze."
     },
     {
       "id": "sargon21",
