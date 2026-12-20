@@ -216,6 +216,13 @@ show a physical read after a verified write. Watchpoints inject a readback
 mismatch and a name collision during installation. Both must preserve the
 old file.
 
+For single-drive tests the runner supplies an absent unit 1 status byte
+at the cold-boot probe. It exchanges 720K and 180K images in unit 0 at
+the BIOS prompts and saves changed sectors before each eject. It checks
+a verified PIP copy, the status line, C: access, warm starts, resuming
+a submit script on A:, and direct BIOS selections during `DISKTEST 30`. A raw `DD_L_SEEK` must
+still reach physical unit 1 in zx84.
+
 `ERASE.COM`, `DIR.COM` and `DEVICE.COM` have their own checks (`run_erase_confirm`,
 `run_dir_options`, `run_device`).  `ERA EC?.TXT [CONFIRM]` must ask about each
 file in turn (Y erases, N keeps), `[C]` must do for a single name, a missing

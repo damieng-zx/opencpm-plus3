@@ -1333,7 +1333,7 @@ logout_floppies:
 ; F13: Reset disk system
 ; F13: Reset Disk System
 ;   Resets cur_disk, login_vec, ro_vec, bdos_dma per CP/M spec.
-;   Re-logins drive A immediately so DPB cache and ALV are valid.
+;   Re-login A: unless that would eject virtual B: during a warm start.
 ; @proc bf_f13
 ; @param %param:u16 de
 ; @param %func:u8   c
@@ -1376,7 +1376,11 @@ bf_f13:
     ld (last_dir_drv), a
     call deblock_invalidate     ; drop the cached sector (A = 0 after)
 
-    ; Re-login drive A: caches DPH/DPB/ALV pointers and rebuilds ALV
+    ; The CCP resets on every warm start. Leave virtual B: in the drive
+    ; and defer the A: login to its first actual use in that case.
+    ld a, (mounted_drive)
+    dec a
+    jp z, bdos_eok
     xor a
     call select_drive
     jp bdos_eok
@@ -1765,27 +1769,12 @@ select_drive:
     ld e, 1                    ; Already logged in
 .do_login:
     push bc                    ; save drive in C — sel_disk clobbers BC on first-login
-    push de                    ; save login flag
-    call sel_disk              ; In: C = drive. Out: HL = DPH (0 = error).
-    pop de
+    call sel_disk              ; first selection also probes the geometry
     pop bc
     ld a, h
     or l
-    jp z, .sb_err              ; Invalid drive — return CF=1
-
-    ; On first login of this drive, probe the disc format so the XDPB
-    ; reflects what's actually inserted (Freeze=FF makes re-login a no-op).
-    ld a, e
-    or a
-    jr nz, .skip_login         ; E=1 → already logged in this session
-    bit 1, c
-    jr nz, .skip_login         ; non-FDC drives provide their own SELDSK/login
-    push hl                    ; save DPH (fdc_login clobbers HL, IX)
-    push bc                    ; save drive in C (fdc_login clobbers BC)
-    call fdc_login
-    pop bc
-    pop hl
-.skip_login:
+    jr z, .sb_err
+    push hl                    ; keep this DPH while updating login_vec
 
     ; Mark drive as logged in (C = drive, preserved)
     ld a, c
@@ -1808,13 +1797,7 @@ select_drive:
     ld h, a
     ld (login_vec), hl
 
-    ; Re-fetch DPH from BIOS (we clobbered HL with login_vec work above;
-    ; C still = drive). Passing E=1 skips the fdc_login side-effect.
-    ld e, 1
-    call sel_disk
-    ld a, h
-    or l
-    jr z, .sb_err
+    pop hl
 
     ; CP/M 3 DPH: XLT(2), scratch(9), MF(1), DPB(2) at +12, CSV(2) at +14,
     ; ALV(2) at +16, then DIRBCB, DTABCB, HASH and HBANK (unused here)

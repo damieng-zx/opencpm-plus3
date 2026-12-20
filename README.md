@@ -136,6 +136,16 @@ Anything else runs the program of that name, so `EDIT LETTER.TXT` runs
 `ERA *.BAK [CONFIRM]`), and several commands can go on one line separated by
 `!` (`DIR!TYPE README.TXT`).
 
+On a single-drive +3, use `A:` and `B:` for two different discs. Start with
+A: in the drive. For example, `PIP B:=A:EDIT.COM[V]` copies and verifies the
+editor. Each time the bottom row asks for a disc, insert the one named and
+press a key. **Check the letter before pressing a key.** The system relies
+on you to supply the right disc. The status line, when enabled, shows which
+disc is in the drive. A second physical drive fitted at boot gets B: directly.
+
+This applies to file commands. Raw disc tools use physical units. For a
+whole disc on one drive, use `DISKCOPY A: A:` and follow its own prompts.
+
 `C:` is a 16K RAM disk: quick, but emptied when the machine is switched off.
 
 The CCP loads [GENCOM programs with attached resident extensions](docs/API.md#com-file-header-rsx-enabled-programs),

@@ -290,7 +290,9 @@ BDOS function 124 (private, used by the CCP only):
 - **Effect**: Resets to drive A, clears login/RO vectors, sets DMA=0080h.
 - **Note**: Also forgets the detected format of A: and B:, so the next
   login probes the disc again (the media may have been swapped, and a
-  formatted disc may have a different geometry).
+  formatted disc may have a different geometry). F13 normally logs A: in
+  immediately. With virtual B: mounted, the login waits for a request
+  for A: so a warm boot can leave B: in the drive.
 
 #### F14 — Select Disk
 - **In**: E=drive (0=A, 1=B, ...)
@@ -552,6 +554,10 @@ BDOS restores the requested unit even when its drive parameters are cached.
 - The Open CP/M field `scb_datefmt` at offset 0x0D controls DATE's input
   and display order. Values 0, 1 (default) and 2 select month/day/year,
   day/month/year and year-month-day respectively.
+- Open CP/M reserves offset 0x0E for the CCP. It holds the floppy that
+  requires a swap (1 for A:, 2 for B:, 0 for neither). The CCP skips
+  an idle check for `$$$.SUB` on that disc. A running submit still reads
+  its saved drive and user. Writing the hint cannot change the BIOS mapping.
 
 #### F50 — Direct BIOS Call
 - **In**: DE=PB (parameter block address)
@@ -796,6 +802,21 @@ jump table directly.  The table starts on a page boundary (`F700h`, so
 | 31 | — | — | — | Reserved (JP 0). |
 | 32 | SCRMODE | A=32, 51 or 64 | — | Set screen column count (clears screen). |
 
+### Single-drive selection
+
+Cold boot checks for a second drive. On a one-drive machine `SELDSK` maps
+both A: and B: to physical unit 0, starting with A:. Selecting the other
+letter flushes pending writes and stops the motor. A flush error returns
+HL=0 without changing the assignment. Insert the requested disc and press
+a key. The BIOS waits for a fresh physical keypress even in a submit file.
+It preserves the bottom row and the two drives' separate DPHs, geometry
+and allocation vectors. The sector caches and head position are invalidated.
+The login bit in E suppresses a new format probe but never a required swap.
+
+Selecting C: leaves the mounted floppy alone. F14 changes the default
+drive, and the first file operation selects the disc. Raw XBIOS `DD_*`
+calls always take physical unit numbers.
+
 ### The DPH
 
 `SELDSK` and the `DRVTBL` entries point at a 25-byte CP/M 3 Disk
@@ -988,7 +1009,8 @@ boot; `ESC 1` enables it from the prompt.
 The status row is outside the viewport, so scrolling, erase and the fast
 scroll path leave it alone.  With the line enabled the row shows the time
 as `HH:MM`, right-aligned and stopping one cell short of the edge so the
-`<`/`>` page markers keep the first and last columns in 24×80.  The flag
+`<`/`>` page markers keep the first and last columns in 24×80. On a single-drive machine the left
+side shows `Drive is A:` or `Drive is B:`. The flag
 lives in bank 6 (`A8C0h`), outside the image, and so does the clock's state
 (`A8E0h`).
 
@@ -999,8 +1021,8 @@ sets it — `DATE.COM` uses `F104`, and `scb_date`/`scb_minute`/`scb_sec` are
 the only source.  The row is re-rendered when the minute changes, and the
 check costs a 16-bit compare on the console paths that poll the keyboard
 (`_kbd_scan`, reached from both `kbd_status` and `kbd_getchar`), so the
-clock also advances while a program sits waiting for a key.  Nothing is
-drawn while the status line is off.
+clock also advances while a program sits waiting for a key.  The clock and drive label are hidden when the status line is off. A disc
+swap prompt still temporarily occupies row 23.
 
 #### 24×80 mode — `ESC x`, `ESC y`, `ESC 3 2`, `ESC 5 n`
 

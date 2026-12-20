@@ -243,7 +243,7 @@ moved address updated.
 **Screen access (mode 2: banks 4,5,6,3)**:
 - **4000-7FFF**: Bank 5 — Screen RAM (paged in temporarily by `_page_in`/`_page_out`)
 - **5B00-62BF**: Bank 5 — 80x24 logical screen for 24x80 mode (`LG_BUF`), outside the bitmap/attributes
-- **62C0-7FFF**: Bank 5 — screen code that only runs paged in (`src/bios/screen5.zpa`, ~3.3K, staged in place by the loader); the immutable GENCOM helper and boot copy of the common stub follow it
+- **62C0-7FFF**: Bank 5 — screen code that only runs paged in (`src/bios/screen5.zpa`, staged in place by the loader); the immutable GENCOM helper and boot copy of the common stub follow it
 
 ### Banking (port 1FFD)
 - Mode 0 (`BANK0_1FFD=0x01`): banks 0,1,2,3 — TPA execution
@@ -308,6 +308,12 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   leave with a final `jp _page_out` and never call anything that switches
   banks (`tools/check_bank5.py` fails the build otherwise)
 - `src/bios/keyboard.zpa` — 8×5 matrix scan, ASCII mapping, debounce/repeat
+- On a single-drive +3, BIOS `sel_disk` prompts for A: or B: in unit 0.
+  `disk_drive` stays logical for BDOS, caches and geometry. Only `fdc_unit`
+  maps the physical head and controller commands. Raw XBIOS calls always
+  take physical units. `swap_disc_b5` saves row 23 over the spent bank-5
+  staging copy of the common stub. The CCP uses SCB offset 0Eh to avoid
+  requesting a swap just to check for `$$$.SUB`.
 - `src/bios/fdc765.zpa` — uPD765A driver with sector deblocking (512→128 byte);
   login detects the format from the sector-ID group and, for the 1-9 group,
   rebuilds the XDPB from the boot sector's 10-byte AMSDOS spec (so 10-sector

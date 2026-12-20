@@ -231,7 +231,8 @@ xmove_dst:    db 0                 ; Dest bank for next ?move
 xmove_active: db 0                 ; 1 = inter-bank move pending
 
 ; Disk state
-disk_drive:   db 0                 ; Currently selected drive
+disk_drive:   db 0                 ; Logical BIOS drive, physical unit during DD_* calls
+mounted_drive: db 0                ; Single drive: A=0 or B=1. FF = two drives
 disk_head:    db 0                 ; Physical head (0 or 1; set by ensure_sector)
 disk_track:   dw 0                 ; Current track
 disk_sector:  dw 0                 ; Current sector
@@ -305,6 +306,9 @@ cold_boot:
     call scr_init                  ; Screen: clear, set attributes
     call kbd_init                  ; Keyboard: reset state
     call fdc_init                  ; FDC: recalibrate drive
+    call xbios_handler.cd_info     ; Probe the hardware once, even with no B: disc
+    ld (fdc_unit_mask + 1), a
+    call set_mounted_drive         ; A: is in unit 0 at cold boot
     call load_fid                  ; Optional: register C: ramdisk if the loader staged one
 
     ; Print signon
@@ -639,6 +643,20 @@ set_dma:
     ld (disk_dma), %dma
     ret
 
+; @proc set_mounted_drive
+;   In: A = mounted letter (0 or 1), FF on a two-drive machine.
+;   Publish only a hint for the CCP. SCB writes cannot reroute disk I/O.
+; @clobbers af
+; @end
+set_mounted_drive:
+    ld (mounted_drive), a
+    inc a
+    jr z, .publish
+    xor 3                          ; opposite drive in FCB numbering
+.publish:
+    ld (scb_swap_drive), a
+    ret
+
 ; @proc sel_disk
 ; @param %drive:u8  c              ; drive number (0=A:)
 ; @param %login:u8  e              ; E bit 0 = 0 → first selection → run fdc_login
@@ -653,16 +671,40 @@ set_dma:
 ; re-reads the boot sector. fdc_login self-gates via fdc_detected
 ; as a second safety net — a redundant call is one byte-compare + ret z.
 ;
-; The BDOS (select_drive) also calls fdc_login explicitly on its own
-; first-login path; this hook covers TPA programs that drive SELDSK
-; directly (FORMAT, DISCKIT, SHOWXDPB, etc.) so they don't read stale
-; defaults out of xdpb_a / xdpb_b.
+; BDOS and direct BIOS callers both pass through this selection.
 sel_disk:
     ld a, %drive
     cp 3
     jr nc, .bad_drive              ; Drives 0 (A:), 1 (B:), 2 (C: ramdisk)
     cp 2
     jr z, .sel_c                   ; C: needs FID-supplied login, not fdc_login
+    ld a, (mounted_drive)
+    cp %drive
+    jr z, .selected
+    inc a
+    jr z, .selected                ; two physical drives
+
+    ; Finish writes against the old medium before asking for the new one.
+    push bc
+    push de
+    push ix
+    call flush_deblock
+    pop ix
+    pop de
+    pop bc
+    or a
+    jr nz, .bad_drive
+    push bc
+    push de
+    ld a, %drive
+    call set_mounted_drive
+    call motor_off
+    call _page_in
+    call swap_disc_b5
+    pop de
+    pop bc
+.selected:
+    ld a, %drive
     ld (disk_drive), a
     bit 0, %login
     jr nz, .pick_dph               ; bit 0 = 1 → already logged in → fast path
@@ -903,12 +945,18 @@ xbios_handler:
     ld (.xb_jump + 1), hl          ; patch the handler address
     ld a, (disk_drive)
     ld (.xb_drive + 1), a          ; the disc calls select their own unit
+    ld a, 3                        ; raw DD_* requests always name physical units
+    ld (fdc_unit_mask + 1), a
     pop hl                         ; caller HL back
 .xb_jump:
     call 0                         ; patched: call the handler
     ; DD_* calls take their own unit. Preserve the caller's BIOS selection
     ; for subsequent BIOS reads and writes.
     push af
+    ld a, (mounted_drive)
+    add a, 1
+    sbc a, a                       ; FF for two drives, 00 for one
+    ld (fdc_unit_mask + 1), a
 .xb_drive:
     ld a, 0                        ; patched: disk_drive on entry
     ld (disk_drive), a
@@ -946,8 +994,9 @@ xbios_handler:
 .cd_info:
     ; CD_INFO (0x00E6): hardware configuration.
     ;   A = 0xFF when a second drive is fitted, else 0x00.  The drive tells
-    ;       us itself: SENSE DRIVE STATUS for unit 1 reports the two-sided
-    ;       line (ST3 bit 3) for a 3" drive whether or not it holds a disc.
+    ;       us via Ready or Write Protect. An empty emulated drive can
+    ;       instead report both Two-Sided and Track 0 at boot. Neither
+    ;       bit alone establishes presence (bit 3 is undefined on the +3).
     ;   B = 8    (128K in 16K pages)
     ;   C = 0x00 (no serial)
     ;   D, E     corrupt on the +3 per the manual; kept at 0 / 0x15
@@ -956,14 +1005,15 @@ xbios_handler:
     push af
     ld c, 1                        ; unit 1, head 0
     call .dd_drive_status          ; A = ST3
+.ci_status:
     ld b, a
     pop af
     ld (disk_drive), a
-    xor a
-    bit 3, b
-    jr z, .ci_one_drive
-    dec a                          ; 0xFF: drive B is there
-.ci_one_drive:
+    ld a, b
+    and 0x78
+    cp 0x18                        ; WP or Ready or (Track 0 and Two-Sided)
+    ccf
+    sbc a, a
     ld bc, 0x0800
     ld de, 0x0015
     ld hl, cd_buf_tab              ; empty table in common memory

@@ -1618,14 +1618,14 @@ start:
     call BDOS
 
     ; A = 0FFh when a second drive is fitted, else 0: it must agree with what
-    ; the drive itself says (ST3's two-sided line for unit 1).  C (serial) and
+    ; the drive itself says (ST3 for unit 1).  C (serial) and
     ; D/E (corrupt on the +3) are not checked.
     ld hl, DD_DRIVE_STATUS
     ld (userf_dw), hl
     ld c, 1                     ; unit 1, head 0
     call userf_trampoline
-    and 0x08
-    ld (t22_fitted), a          ; 8 if drive B is there
+    and 0x78
+    ld (t22_fitted), a
     ld hl, CD_INFO
     ld (userf_dw), hl
     call userf_trampoline
@@ -1634,9 +1634,9 @@ start:
     cp 8                        ; 128K = 8 x 16K banks
     jp nz, .t22_fail
     ld a, (t22_fitted)
-    or a
+    cp 0x18                     ; Ready, WP or both Track 0 and Two-Sided
     ld a, c
-    jr z, .t22_one
+    jr c, .t22_one
     cp 0xFF                     ; fitted: A must be FFh
     jp nz, .t22_fail
     jr .t22_a_ok

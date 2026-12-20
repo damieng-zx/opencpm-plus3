@@ -43,10 +43,10 @@ TE entries are `0x00BF` (`TE_ASK`), `0x00C2` (`TE_RESET`), `0x00C5`
 |----|------|-------|--------|
 | `0x80` | `DD_INIT` | - | Reset the disc driver to defaults and turn the motor off. |
 | `0x83` | `DD_SETUP` | HL = 7-byte parameter block in common memory | Applies the motor-off timeout (100 ms units, 0 = never) and sends the uPD765A SPECIFY command with the step/head timings.  The motor-on timeout and write-current-off time are stored in the block but not otherwise used. |
-| `0x86` | `DD_READ_SECTOR` | B = CP/M bank, C = unit, D = logical track, E = logical sector, HL = destination, IX = XDPB | Reads one 512-byte sector.  Carry set OK; carry clear + A = error.  Only bank 1 (TPA) is accepted, and C must be 0 or 1 (A: or B:). |
-| `0x89` | `DD_WRITE` | B = CP/M bank, C = unit, D = logical track, E = logical sector, HL = source, IX = XDPB | Writes one 512-byte sector.  Carry set OK; carry clear + A = error (1 = write protected).  Only bank 1 (TPA) is accepted, and C must be 0 or 1 (A: or B:). |
+| `0x86` | `DD_READ_SECTOR` | B = CP/M bank, C = unit, D = logical track, E = logical sector, HL = destination, IX = XDPB | Reads one 512-byte sector.  Carry set OK; carry clear + A = error.  Only bank 1 (TPA) is accepted, and C must be physical unit 0 or 1. |
+| `0x89` | `DD_WRITE` | B = CP/M bank, C = unit, D = logical track, E = logical sector, HL = source, IX = XDPB | Writes one 512-byte sector.  Carry set OK; carry clear + A = error (1 = write protected).  Only bank 1 (TPA) is accepted, and C must be physical unit 0 or 1. |
 | `0x8C` | `DD_CHECK_SECTOR` | B = CP/M bank, C = unit, D = logical track, E = logical sector, HL = compare buffer, IX = XDPB | Reads the sector and compares it with the buffer.  Carry set + Z set if equal, carry set + Z clear if different, carry clear + A = error.  Bank 1 only; C = 0 or 1. |
-| `0x8F` | `DD_FORMAT` | B = CP/M bank, C = unit, D = logical track, E = filler, HL = header table (track, head, sector, size), IX = XDPB | Formats one track with the uPD765A FORMAT TRACK command.  Carry set OK; carry clear + A = error.  Only bank 1 (TPA) is accepted, and C must be 0 or 1 (A: or B:).  The CHRN table is staged in the FDC deblock buffer, so up to 32 sectors per track are supported (the XDPB's sector count is clamped to 32). |
+| `0x8F` | `DD_FORMAT` | B = CP/M bank, C = unit, D = logical track, E = filler, HL = header table (track, head, sector, size), IX = XDPB | Formats one track with the uPD765A FORMAT TRACK command.  Carry set OK; carry clear + A = error.  Only bank 1 (TPA) is accepted, and C must be physical unit 0 or 1.  The CHRN table is staged in the FDC deblock buffer, so up to 32 sectors per track are supported (the XDPB's sector count is clamped to 32). |
 | `0x92` | `DD_LOGIN` | C = unit, IX = destination XDPB in common memory | Re-detects the format of unit C (0 or 1), copies that drive's XDPB, and returns carry set + A = disc type, DE = ALV size, HL = hash-table size; carry clear + A = error. |
 | `0x95` | `DD_SEL_FORMAT` | A = format 0-3, IX = destination XDPB in common memory | Carry set + A = format, or carry clear + A = 6 (bad format).  Loads one of the four standard XDPB templates. |
 | `0x98` | `DD_DRIVE_STATUS` | C = unit (bits 1-0), head (bit 2) | A = ST3.  Issues the controller's SENSE DRIVE STATUS and returns it, so bit 5 (Ready) follows the drive's READY line: set while a disc is in the drive, clear once it is removed.  Programs use that to notice a disc swap (DISCKIT polls it); the unit/head bits echo the request. |
@@ -72,7 +72,7 @@ TE entries are `0x00BF` (`TE_ASK`), `0x00C2` (`TE_RESET`), `0x00C5`
 | `0xDD` | `KM_KT_PUT` | B = shift state, C = key number | Appends a key token to the 16-entry token queue (silently dropped when full).  All registers and flags preserved. |
 | `0xE0` | `KM_SET_SPEED` | H = start-up delay, L = repeat speed (50 Hz scans; 0 = 256) | Sets the keyboard repeat timings.  AF corrupt; all other registers preserved. |
 | `0xE3` | `CD_VERSION` | - | A = 3 (machine type), BC = `0x0009` (version 0.9; Locomotive's reports 1.0). |
-| `0xE6` | `CD_INFO` | - | A = `0FFh` if a second drive is fitted (SENSE DRIVE STATUS for unit 1 shows the drive's two-sided line), else 0, B = 8 (16K banks), C = 0 (no serial), D = 0, E = `0x15` (D and E are corrupt on the +3 per the manual), HL = empty buffer table in common memory (single `0xFF` terminator). |
+| `0xE6` | `CD_INFO` | - | A = `0FFh` if a second drive is fitted (unit 1 reports Ready or Write Protect, or both Track 0 and Two-Sided for an empty emulated drive), else 0, B = 8 (16K banks), C = 0 (no serial), D = 0, E = `0x15` (D and E are corrupt on the +3 per the manual), HL = empty buffer table in common memory (single `0xFF` terminator). |
 | `0xE9` | `SCR_RUN_ROUTINE` | BC = routine address, DE/HL/IX/IY = arguments | Runs the routine with the screen (bank 5) paged in at 4000h.  Returns AF/DE/HL/IX/IY as the routine left them and BC corrupt.  The routine must live in common memory (`C000-F5FF`) and must not call BDOS/BIOS: those switch back to TPA/system mode and page the screen out. |
 | other | - | - | A = `0xFF` (unknown). |
 
@@ -91,10 +91,11 @@ IDs return `A = 0xFF`.
 
 `DD_READ_SECTOR`, `DD_WRITE`, `DD_CHECK_SECTOR` and `DD_FORMAT` accept
 only CP/M bank 1 (the TPA); other bank numbers return `A = 9`.  The
-disc calls address FDC units 0 and 1 (A: and B:); units 2 and 3 return
-`A = 0` (not ready).  Whether a B: drive is really there is up to the
-hardware, so an attempt to use it on a single-drive machine fails with
-the FDC's not-ready status.
+disc calls address physical FDC units 0 and 1. Units 2 and 3 return
+`A = 0` (not ready). On a single-drive machine unit 0 accesses whichever
+disc is inserted. Unit 1 remains absent. Only BIOS `SELDSK` and the file
+calls above it provide [virtual B:](API.md#single-drive-selection).
+Raw disc tools manage their own swaps.
 
 The login probe reads the sector ID without assuming which sector the
 head lands on: `01h`-`09h` means a +3/PCW disc (the boot sector's type

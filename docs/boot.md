@@ -144,14 +144,19 @@ addresses before computing the file offsets.
 
 | Region                  | Used   | Window               | Slack |
 |-------------------------|--------|----------------------|-------|
-| `CPM3.SYS` head         | 16,282 | 16,384 (`C000-FFFF`) | 102   |
+| `CPM3.SYS` head         | 16,287 | 16,384 (`C000-FFFF`) | 97    |
 | common stub             | 2,032  | 2,048 (`F600-FDFF`)  | 16    |
-| bank-5 screen code      | 3,393  | 7,488 (`62C0-7FFF`)  | 4,095 |
+| bank-5 screen code      | 3,641  | 7,488 (`62C0-7FFF`)  | 3,847 |
 | GENCOM helper           | 867    | 2,048 (`1800-1FFF`)  | 1,181 |
-| `CPM3C.SYS` (combined)  | 6,292  | 7,168 (staging)      | 876   |
-| `CCP.COM` before history | 3,547 | 3,840 (`B000-BEFF`)  | 293   |
+| `CPM3C.SYS` (combined)  | 6,540  | 7,168 (staging)      | 628   |
+| `CCP.COM` before history | 3,554 | 3,840 (`B000-BEFF`)  | 286   |
 | loader (180K)           | 1,605  | 8,704 (17 sectors)   | 7,099 |
 | loader (720K, `-DDS720`)| 1,616  | 8,704 (17 sectors)   | 7,088 |
+
+After init copies the common stub to bank 3, its staging copy in bank 5
+provides 352 bytes for the single-drive swap prompt. The BIOS saves the
+bottom row's 256 bitmap bytes, 32 attributes and up to 64 text cells
+there. The adjacent GENCOM helper stays intact.
 
 The build prints these budgets on every run (`tools/check_layout.py`); the
 table is a snapshot.
@@ -320,7 +325,7 @@ program over the CCP and helper. Only a complete read reaches
 | `0000-3FFF` | Bank 4. BIOS jump table at 0000, then state, drivers, font/CCP/FID loaders, BDOS. Asserted ≤ 16K (`system_end <= 0x4000`). |
 | `0038`      | ISR vector — JP isr_handler (in common memory).           |
 | `4000-7FFF` | Bank 7. C: RAM disk (16K) when RAMDISK.FID is loaded. Until boot is over, the loader's copy of the boot disc's directory sits at `4400`, after C:'s directory block. |
-| `8000-BFFF` | Bank 6. FONT51 at `8000`, FONT32 at `8800`, RAMDISK.FID at `9000` if loaded, FONT64 at `9400`, FDC login probes and raw transfers at `9C00`, directory sector at `9E00` (shared with `DD_CHECK_SECTOR` and F10); text/scroll buffers at `A000-A5FF`; BIOS/BDOS scratch at `A600-A6FF` and `A82D-A83C`; row-address table at `A700`, CSV/ALV at `A740-A82C`; screen cursor/ESC scratch at `A730-A739` and viewport scratch at `A73A-A73F`; loader-staged screen row table at `A890-A8BF`; status-line flag at `A8C0`, 24x80 state at `A8C1-A8DF`, status-line clock state at `A8E0-A8E8`; `KM_SET_KEY` translation table at
+| `8000-BFFF` | Bank 6. FONT51 at `8000`, FONT32 at `8800`, RAMDISK.FID at `9000` if loaded, FONT64 at `9400`, FDC login probes and raw transfers at `9C00`, directory sector at `9E00` (shared with `DD_CHECK_SECTOR` and F10); text/scroll buffers at `A000-A5FF`; BIOS/BDOS scratch at `A600-A6FF` and `A82D-A83C`; row-address table at `A700`, CSV/ALV at `A740-A82C`; screen cursor/ESC scratch at `A730-A739` and viewport scratch at `A73A-A73F`; loader-staged screen row table at `A890-A8BF`; status-line flag at `A8C0`, 24x80 state at `A8C1-A8DF`, status-line clock state at `A8E0-A8E6`; `KM_SET_KEY` translation table at
 `A900-A99F`, `KM_SET_EXPAND` slots at `A9A0-AD7F`, FCB shadow at `AD80-ADA3`, loader hand-off at `A860-A865`; staged `CCP.COM` at
 `B000-BFFF`. |
 | `F600-FFFF` | Bank 3. Common stub at `F600-FDFF` and floppy data sector at `FE00-FFFF`. |
@@ -435,6 +440,7 @@ transfer over its own zero record.
 
 | Address  | What                          | Why pinned                                                       |
 |----------|-------------------------------|------------------------------------------------------------------|
+| `0xF60E` | `scb_swap_drive` | CCP hint for the idle submit check, pinned by `CCP_SWAP_ADDR`. |
 | `0xF6FB` | `isr_tick`                    | edit.asm `ISR_TICK` (BREAK-prefix timeout); assert at common.zpa. |
 | `0xF700` | `bios_visible`                | BIOS jump table on a page boundary: programs build an entry address with `LD L,3*n` on the page of (0001h) (WordStar 4.0). Assert at common.zpa. |
 | `0xF97A` | `copy_record_to_tpa`          | RAMDISK.FID hardcodes it; assert at common.zpa.              |

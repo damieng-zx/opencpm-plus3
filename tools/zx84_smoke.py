@@ -470,7 +470,6 @@ class Smoke:
         """
         self.log("status-line clock")
         minute_addr = label_address("scb_minute")
-        clk_col = label_address("clk_col")
 
         def showed(value: int) -> bytes:
             self.mcp.call("write_memory", {
@@ -560,8 +559,6 @@ class Smoke:
         row = showed(725)
         if b"12:05" in row:
             raise SmokeError(f"clock still drawn with the status line off: {row!r}")
-        if self.memory(6, clk_col, 1)[0] == 0:
-            raise SmokeError("clk_col was not recorded")
 
     def boot(self) -> None:
         self.log(f"booting {self.dsk}")
@@ -624,11 +621,9 @@ class Smoke:
     # around it.
     # A880-A881 is f111_addr, A890-A8BF is the loader-staged row table and
     # A8C0 is the status-line flag, so the old A870-A8FF gap is split.
-    # A8E0-A8E8 is the status-line clock's state (clk_shown, clk_text,
-    # clk_col, clk_i), which the clock rewrites twice a minute, so the
-    # sentinel starts after it.
+    # A8E0-A8E6 holds the clock state (clk_shown and clk_text).
     BANK6_GAPS = ((0xA6FC, 4), (0xA83D, 3), (0xA870, 0x10),
-                  (0xA882, 0x0E), (0xA8E9, 0x17), (0xADA4, 0x25C))
+                  (0xA882, 0x0E), (0xA8E7, 0x19), (0xADA4, 0x25C))
 
     def run_bank6_sentinels(self) -> None:
         self.sentinels: list[tuple[int, bytes]] = []

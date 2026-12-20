@@ -13,7 +13,7 @@ import tempfile
 import unittest
 
 import mkdsk
-from zx84_smoke import MCP, ROOT, Smoke, find_zx84
+from zx84_smoke import MCP, ROOT, Smoke, find_zx84, label_address
 
 BUILD = ROOT / "build"
 ZX84 = None
@@ -35,6 +35,9 @@ class LiveDisk(mkdsk.DSKImage):
 
     def _read_record(self, record):
         track, sector, offset = self._record_loc(record)
+        return self.read_sector(track, sector)[offset:offset + 128]
+
+    def read_sector(self, track, sector):
         key = track, sector
         if key not in self.cache:
             dump = self.mcp.call("sector_read", {
@@ -45,7 +48,7 @@ class LiveDisk(mkdsk.DSKImage):
             if len(data) != 512:
                 raise AssertionError(f"Bad sector {key}: {dump}")
             self.cache[key] = data
-        return self.cache[key][offset:offset + 128]
+        return self.cache[key]
 
     def entries(self, name, user=0):
         wanted = b"".join(self._parse_cpm_filename(name))
@@ -157,6 +160,146 @@ class Pip(unittest.TestCase):
         if not drive:
             self.check("PIPBAK00.TMP", b"existing backup")
             self.check("PIPTMP00.TMP", b"existing temp")
+
+    def boot_single(self, status=0x11, large=False):
+        """zx84 MCP fits two drives. Supply absent-unit ST3 at cold boot."""
+        tmp = tempfile.TemporaryDirectory(dir=BUILD)
+        self.addCleanup(tmp.cleanup)
+        self.media = {}
+        self.inserted = "A"
+        for letter in "AB":
+            path = Path(tmp.name) / (letter + ".dsk")
+            if letter == "A":
+                disk = mkdsk.DSKImage().load(BUILD / "cpm3-test.dsk")
+                self.assertTrue(disk.add_cpm_file("SOURCE.BIN", BINARY[:9344]))
+                self.assertTrue(disk.add_cpm_file("SWAP.SUB",
+                    b"DIR B:OTHER.TXT\r\nTYPE A:SMOKE.TXT\r\n"))
+                # LD C,1 / LD D,17 / CALL USERF / DW DD_L_SEEK / RET
+                userf = label_address("bios_visible") + 3 * 30
+                seek = bytes([0x0e, 1, 0x16, 17, 0xcd, userf & 255, userf >> 8,
+                              0xb3, 0, 0xc9])
+                self.assertTrue(disk.add_cpm_file("SEEK.COM", seek))
+            elif large:
+                disk = mkdsk.DSKImage().load(BUILD / "cpm3_720.dsk")
+            else:
+                disk = mkdsk.DSKImage("180k")
+                disk.set_disc_spec()
+                self.assertTrue(disk.add_cpm_file("OTHER.TXT", b"destination"))
+            disk.save(path)
+            self.media[letter] = path
+        self.smoke = Smoke(self.mcp, self.media["A"])
+        self.mcp.call("disk_boot", {"file": str(self.media["A"])})
+        pc = f"{label_address('ci_status'):04X}"
+        # Wait for CPM3.SYS first. The loader executes at low addresses too.
+        for address in ("C000", pc):
+            self.mcp.call("breakpoint", {"address": address})
+            try:
+                stop = self.mcp.call("run", {"frames": 1000})
+                self.assertIn("Breakpoint at " + address, stop)
+            finally:
+                self.mcp.call("delete_breakpoint", {})
+        self.assertIn("LD B,A", stop)
+        self.mcp.call("set_register", {"register": "A", "value": hex(status)})
+        self.mcp.call("run", {"frames": 1000})
+        self.smoke.expect_prompt("cold boot", "A>")
+        self.assertEqual(self.smoke.memory(4, label_address("mounted_drive"), 1), b"\0")
+        self.mcp.call("fdc_log", {"clear": True})
+
+    def persist(self):
+        """Reinsert the modified medium on later swaps, including open files."""
+        self.smoke.check_fdc()
+        log = self.mcp.call("fdc_log", {})
+        self.assertNotIn("Unit=1", log)
+        path = self.media[self.inserted]
+        image = mkdsk.DSKImage().load(path)
+        live = LiveDisk(self.mcp, 0, image.format_name)
+        writes = re.findall(r"CMD: WRITE_DATA.*\n.*?Unit=0.*?C=(\d+) H=(\d+) R=(\d+)", log)
+        for cyl, side, sector in set(writes):
+            track = int(cyl) * image.sides + int(side)
+            index = int(sector) - 1
+            image.tracks[track][index][:] = live.read_sector(track, index)
+        if writes:
+            image.save(path)
+        self.mcp.call("fdc_log", {"clear": True})
+
+    def swap(self, letter):
+        self.assertNotEqual(letter, self.inserted)
+        self.assertIn(f"Insert disc {letter}: and press a key", self.smoke.screen()[23])
+        self.assertEqual(self.smoke.memory(3, label_address("motor_flag"), 1), b"\0")
+        self.persist()
+        self.mcp.call("load", {"file": str(self.media[letter]), "drive": "A"})
+        self.inserted = letter
+        self.smoke.key("space", 500)
+
+    def test_single_drive_copy(self):
+        self.boot_single()
+        self.smoke.command("PIP B:=A:SOURCE.BIN[V]", 750)
+        changes = []
+        for _ in range(16):
+            prompt = re.search(r"Insert disc ([AB]):", self.smoke.screen()[23])
+            if not prompt:
+                break
+            changes.append(prompt[1])
+            self.swap(prompt[1])
+        self.assertEqual(self.smoke.prompt_line(), "A>", self.smoke.text())
+        self.assertTrue(changes and changes[-1] == "B", changes)  # warm boot leaves B: in
+        self.assertNotIn("error", self.smoke.text().lower())
+        self.persist()
+        for letter in "AB":
+            disk = mkdsk.DSKImage().load(self.media[letter])
+            self.assertEqual(disk.read_cpm_file("SOURCE.BIN"), BINARY[:9344], changes)
+        self.assertEqual(disk.read_cpm_file("OTHER.TXT"), padded(b"destination"))
+        self.assertEqual(sorted(n for n, _, _ in disk.list_files()), ["OTHER.TXT", "SOURCE.BIN"])
+
+    def test_single_drive_selection(self):
+        self.boot_single(status=0x09)  # bit 3 alone cannot identify a drive
+        self.smoke.command("SCREEN 32")
+        self.smoke.esc("1")
+        self.smoke.finish_prompt()
+        self.assertIn("Drive is A:", self.smoke.screen()[23])
+        self.smoke.command("DIR B:OTHER.TXT")
+        self.swap("B")
+        self.smoke.expect("B directory", "B: OTHER", "Drive is B:")
+        for cmd in ("DIR B:OTHER.TXT", "DIR C:", "DIR B:OTHER.TXT"):
+            self.smoke.command(cmd)
+            self.assertIn("Drive is B:", self.smoke.screen()[23])
+        self.smoke.command("DIR A:SOURCE.BIN")
+        self.swap("A")
+        self.smoke.expect("A directory", "A: SOURCE", "Drive is A:")
+        self.persist()
+
+    def test_single_drive_submit(self):
+        self.boot_single()
+        self.smoke.command("SUBMIT SWAP", 1200)
+        self.swap("B")
+        self.smoke.expect("script accessed virtual B", "B: OTHER")
+        # An active queue, unlike an idle prompt, needs the A: disc back.
+        self.swap("A")
+        self.smoke.expect("continued script", "TYPE A:SMOKE.TXT", "SMOKE OK")
+        self.smoke.expect_prompt("submit finished", "A>")
+        self.persist()
+
+    def test_single_drive_direct_bios(self):
+        self.boot_single(large=True)
+        self.smoke.command("DISKTEST 30", 800)
+        # F50 selects A: twice while BDOS is using B:. F20 and F18 must
+        # each reselect B: even though its DPB was already cached.
+        for letter in "BABAB":
+            self.swap(letter)
+        self.smoke.expect("direct BIOS selection", "T30 B16 16-bit blocks PASS")
+        self.smoke.expect_prompt("warm boot", "A>")
+        self.persist()
+
+    def test_single_drive_raw_unit(self):
+        self.boot_single()
+        self.command("SEEK")
+        log = self.mcp.call("fdc_log", {})
+        self.assertIn("Unit=1 seeking to cylinder 17", log)
+        self.mcp.call("fdc_log", {"clear": True})
+        self.smoke.command("DIR B:OTHER.TXT")
+        self.swap("B")
+        self.smoke.expect("logical unit after DD_L_SEEK", "B: OTHER")
+        self.persist()
 
     def test_records_extents_and_replace(self):
         self.boot()
