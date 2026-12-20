@@ -29,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -46,6 +47,16 @@ USER_AGENT = "opencpm-plus3-realworld/1.0"
 # Packages run at 64 columns unless they set "columns"; the 24x80 variants
 # use 51, where one EXTEND+Enter flip reaches every column.
 DEFAULT_COLUMNS = 64
+# A step's "frames" is a budget, not a fixed wait: the runner runs POLL_FRAMES
+# at a time and stops once the step's expected text (and attributes) are on
+# screen, the screen has not changed for one SETTLE_FRAMES chunk and the disc
+# motor is off (the BIOS drops it 50 frames after the last access), so a
+# program still writing a file is not mistaken for one waiting for a key.
+# At most SETTLE_CHUNKS are run, for programs that animate.  The emulator
+# already runs flat out, so the time a package takes is the frames it runs.
+POLL_FRAMES = 50
+SETTLE_FRAMES = 50
+SETTLE_CHUNKS = 20
 
 
 class SetupError(RuntimeError):
@@ -296,6 +307,9 @@ class RealWorld:
         self.shot: Path | None = None
         self.shots = False
         self.shot_dir = Path(".")
+        # True: run every budget in full, as the runner originally did.
+        self.fixed_waits = False
+        self.motor_flag = label_address("motor_flag")
 
     def bank(self, addr: int) -> int:
         """RAM bank holding `addr` in system mode.
@@ -464,6 +478,62 @@ class RealWorld:
                 f"{label}: {detail}; on screen {counts}")
 
 
+    def at_prompt(self, prompt: str) -> bool:
+        """True when the last non-blank screen line is `prompt` and nothing else."""
+        rows = [row.strip() for row in self.screen() if row.strip()]
+        return bool(rows) and rows[-1] == prompt
+
+    def met(self, needles: list[str] | None, attrs: dict | None,
+            prompt: str | None = None) -> bool:
+        """True when every needle is on screen, every attribute minimum holds
+        and, with `prompt`, the screen ends at that bare prompt."""
+        if prompt and not self.at_prompt(prompt):
+            return False
+        if needles:
+            screen = self.text()
+            if not all(n in screen for n in needles):
+                return False
+        if attrs:
+            counts = self.attribute_counts()
+            if any(counts.get(k, 0) < v for k, v in attrs.items()):
+                return False
+        return True
+
+    def run_until(self, frames: int, needles: list[str] | None = None,
+                  attrs: dict | None = None, already: bool = False,
+                  prompt: str | None = None) -> None:
+        """Run at most `frames`, stopping early once the expectation is met.
+
+        `already` says the expectation held before the key or command was
+        sent.  The screen cannot then show that the program has answered,
+        so the whole budget runs, as it does with no expectation at all.
+        Once the expectation is met the runner waits for the screen to stop
+        changing, so the next key is not typed into a half-drawn screen.
+        """
+        if self.fixed_waits or already or not (needles or attrs or prompt):
+            self.mcp.call("run", {"frames": frames})
+            self.record()
+            return
+        ran = 0
+        while ran < frames:
+            chunk = min(POLL_FRAMES, frames - ran)
+            self.mcp.call("run", {"frames": chunk})
+            ran += chunk
+            if self.met(needles, attrs, prompt):
+                break
+        last = self.text()
+        for _ in range(SETTLE_CHUNKS):
+            self.mcp.call("run", {"frames": SETTLE_FRAMES})
+            now = self.text()
+            if now == last and not self.disc_active():
+                break
+            last = now
+        self.record()
+
+    def disc_active(self) -> bool:
+        """True while the floppy motor is on (common memory, bank 3)."""
+        return self.byte(self.motor_flag, bank=3) != 0
+
     def wait_for(self, needles: list[str], frames: int = 500,
                  attempts: int = 6, label: str = "screen") -> str:
         for _ in range(attempts):
@@ -479,7 +549,7 @@ class RealWorld:
         self.mcp.call("model", {"target": "zx128kplus3"})
         self.mcp.call("load", {"file": str(dsk)})
         self.mcp.call("disk_boot", {})
-        self.mcp.call("run", {"frames": 1000})
+        self.run_until(1000, ["A>"])
         self.wait_for(["A>"], frames=500, attempts=8, label="boot")
         # SCREEN.COM (a base file) sets the width, which also clears the
         # sign-on, so screenshots do not carry the build number.  It takes
@@ -489,13 +559,28 @@ class RealWorld:
         self.mcp.call("run", {"frames": 300})
         self.wait_for(["A>"], frames=200, attempts=4, label="screen")
 
-    def command(self, cmd: str, frames: int = 2000) -> None:
+    def command(self, cmd: str, frames: int = 2000,
+                expect: list[str] | None = None,
+                prompt: str | None = None) -> None:
+        already = bool(expect or prompt) and self.met(expect, None, prompt)
         self.mcp.call("type", {"text": cmd})
         self.mcp.call("key", {"name": "enter"})
-        self.mcp.call("run", {"frames": frames})
-        self.record()
+        self.run_until(frames, expect, None, already, prompt)
+        if prompt and not self.at_prompt(prompt):
+            raise RunError(f"expected the {prompt} prompt after {cmd!r}\n{self.text()}")
 
     def step(self, step: dict) -> None:
+        needles = step.get("expect")
+        attrs = step.get("expect_attrs")
+        # "prompt": "A>" - the step ends back at that bare CCP prompt.  "A>"
+        # as a plain needle cannot say that: an earlier prompt is still on
+        # screen, so it matches before the program has finished.
+        prompt = step.get("prompt")
+        # "fixed": true runs the whole budget: for a program whose screen is
+        # complete before it reads the next key.
+        already = step.get("fixed") or (
+            not step.get("wait") and bool(needles or attrs or prompt)
+            and self.met(needles, attrs, prompt))
         if step.get("wait"):
             # Run without typing: lets a long tool (e.g. Link-80 writing a
             # large .COM) finish before the next command is sent.
@@ -514,8 +599,10 @@ class RealWorld:
             self.mcp.call("key", {"name": "enter"})
         else:
             raise RunError(f"step has no key/text/wait/shell: {step}")
-        self.mcp.call("run", {"frames": int(step.get("frames", 900))})
-        self.record()
+        self.run_until(int(step.get("frames", 900)), needles, attrs, already,
+                       prompt)
+        if prompt and not self.at_prompt(prompt):
+            raise RunError(f"step: expected the {prompt} prompt\n{self.text()}")
         if step.get("expect"):
             self.wait_for(step["expect"], label="step")
         if step.get("expect_attrs"):
@@ -550,10 +637,12 @@ def run_package(rw: RealWorld, pkg: dict, dsk: Path,
         if isinstance(setup, str):
             rw.command(setup, 900)
         else:
-            rw.command(setup["command"], int(setup.get("frames", 900)))
+            rw.command(setup["command"], int(setup.get("frames", 900)),
+                       setup.get("expect"), setup.get("prompt"))
             if setup.get("expect"):
                 rw.wait_for(setup["expect"], label="setup")
-    rw.command(pkg["command"], int(pkg.get("frames", 3000)))
+    rw.command(pkg["command"], int(pkg.get("frames", 3000)),
+               pkg.get("expect"))
     if pkg.get("expect"):
         rw.wait_for(pkg["expect"], label="start")
     # The screenshot is the screen after the start command unless a step
@@ -598,6 +687,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="re-download cached archives")
     ap.add_argument("--download-only", action="store_true")
     ap.add_argument("--build-only", action="store_true")
+    ap.add_argument("--fixed-waits", action="store_true",
+                    help="run every step's whole frame budget instead of "
+                         "stopping once its expected text appears")
     ap.add_argument("--strict-known", action="store_true",
                     help="treat known issues as failures")
     ap.add_argument("--manifest", type=Path, default=MANIFEST,
@@ -676,15 +768,19 @@ def main(argv: list[str] | None = None) -> int:
 
     rw = RealWorld(mcp)
     rw.shot_dir = zx84 / "mcp" / ".cache"
+    rw.fixed_waits = args.fixed_waits
     results = {"PASS": 0, "KNOWN": 0, "FAIL": 0}
     failures: list[str] = []
+    started = time.monotonic()
     try:
         for pkg in selected:
             pkg_id = pkg["id"]
+            began = time.monotonic()
             try:
                 run_package(rw, pkg, built[pkg_id], bool(args.screenshots))
                 results["PASS"] += 1
-                print(f"PASS  {pkg_id:<14} {pkg['title']}")
+                print(f"PASS  {pkg_id:<14} {pkg['title']} "
+                      f"({time.monotonic() - began:.0f}s)", flush=True)
                 if args.screenshots and rw.shot:
                     dest = args.screenshots / f"{pkg_id}.png"
                     save_screenshot(rw.shot, dest)
@@ -694,21 +790,23 @@ def main(argv: list[str] | None = None) -> int:
                     if args.strict_known:
                         results["FAIL"] += 1
                         failures.append(f"{pkg_id}: {exc}")
-                        print(f"FAIL  {pkg_id:<14} {pkg['title']} (known issue)")
+                        print(f"FAIL  {pkg_id:<14} {pkg['title']} (known issue)",
+                              flush=True)
                     else:
                         results["KNOWN"] += 1
                         print(f"KNOWN {pkg_id:<14} {pkg['title']}")
-                        print(f"      {pkg['known_issue']}")
+                        print(f"      {pkg['known_issue']}", flush=True)
                     continue
                 results["FAIL"] += 1
                 failures.append(f"{pkg_id}: {exc}")
                 print(f"FAIL  {pkg_id:<14} {pkg['title']}")
-                print(short_screen(rw))
+                print(short_screen(rw), flush=True)
     finally:
         mcp.close()
 
     print(f"\n[realworld] {results['PASS']} passed, "
-          f"{results['KNOWN']} known issue(s), {results['FAIL']} failed")
+          f"{results['KNOWN']} known issue(s), {results['FAIL']} failed "
+          f"in {time.monotonic() - started:.0f}s")
     for failure in failures:
         print(f"  {failure.splitlines()[0]}", file=sys.stderr)
     return 1 if results["FAIL"] else 0

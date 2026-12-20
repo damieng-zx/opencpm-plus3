@@ -2009,7 +2009,7 @@
       "frames": 4500,
       "steps": [
         {"text": "DIR HELLO.CRL", "frames": 1200, "expect": ["HELLO    CRL"]},
-        {"text": "CLINK HELLO", "frames": 3000, "expect": ["BD Software C Linker"]},
+        {"text": "CLINK HELLO", "frames": 3000, "prompt": "A>", "expect": ["BD Software C Linker"]},
         {"screenshot": true, "text": "HELLO", "frames": 2000, "expect": ["HELLO, WORLD"]}
       ],
       "notes": "End to end: CC compiles HELLO.C, CLINK links the CRL against DEFF.CRL and DEFF2.CRL, and the result prints HELLO, WORLD.  The compiler does return to the CCP; the old 'exit hang' note was the CCP prompt waiting for input.  DEFF2.CRL (the part II library) was simply missing from the staged files, so CLINK stopped at 'Missing function(s): PUTCHAR'."
@@ -2206,6 +2206,7 @@
         {
           "command": "USQ MODULA2.LQR",
           "frames": 5000,
+          "prompt": "A>",
           "expect": [
             "MODULA2.LQR -> MODULA2.LBR"
           ]
@@ -2460,6 +2461,7 @@
         {
           "key": "shift+y",
           "frames": 5000,
+          "prompt": "A>",
           "expect": [
             "FSWP    .COM Extracting OK",
             "FS001SEA.COM Extracting OK",
@@ -2615,6 +2617,7 @@
         {
           "key": "enter",
           "frames": 1000,
+          "fixed": true,
           "expect": [
             "SARGON 2.1",
             "SPRACKLEN"
