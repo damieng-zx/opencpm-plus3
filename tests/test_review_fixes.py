@@ -295,6 +295,16 @@ class Issue14ComFcb(unittest.TestCase):
 class Issue15FdcTimeouts(unittest.TestCase):
     """FDC polling must be bounded; the data loop must not race EXM."""
 
+    @staticmethod
+    def exec_loops():
+        # The loops run from common memory (bank 3), which is never
+        # contended; each ends at its second "timed out" jump.
+        text = source("src/bios/common.zpa")
+        read = text[text.index("fdc_exec_rd:"):text.index("; @proc fdc_exec_wr")]
+        write = text[text.index("fdc_exec_wr:"):]
+        write = write[:write.index("timed out")]
+        return read, write
+
     def test_transfer_loops_have_poll_timeouts(self):
         text = source("src/bios/fdc765.zpa")
         body = text[text.index("fdc_transfer:"):text.index("fdc_result:")]
@@ -302,24 +312,36 @@ class Issue15FdcTimeouts(unittest.TestCase):
         # 256 bytes and test RQM before each transfer instead.
         self.assertNotIn("bit 5, a", body)
         self.assertIn("ld de, 0x0200", body)
-        for label, end in (("fdc_exec_rd:", "fdc_exec_wr:"),
-                           ("fdc_exec_wr:", "fdc_result:")):
+        for label, loop in zip(("fdc_exec_rd", "fdc_exec_wr"), self.exec_loops()):
             with self.subTest(loop=label):
-                loop = text[text.index(label):text.index(end)]
                 fast, wait = loop.split(".wait:")
                 self.assertRegex(fast, r"in a, \(c\)\s+jp p, \.wait")
                 self.assertNotIn("fdc_poll", fast)
-                # One failed sample plus 254 bounded retries.
-                self.assertIn("ld a, 254", wait)
-                self.assertIn("ld (fdc_poll), a", wait)
-                self.assertRegex(wait, r"in a, \(c\)\s+jp m, \.ready")
-                self.assertRegex(wait, r"ld a, \(fdc_poll\)\s+dec a\s+jr nz, \.poll")
+                # Bounded: rounds of 256 samples counted in A.  IN F,(C)
+                # samples RQM without touching A, so no sample reads or
+                # writes memory; only the outer count does, once a round.
+                self.assertRegex(wait, r"ld a, FDC_WAIT_OUTER\s+\.outer:\s+ld \(fdc_poll\), a\s+xor a")
+                self.assertRegex(wait, r"in f, \(c\)[^\n]*\s+jp m, \.ready\s+dec a\s+jr nz, \.poll")
+                self.assertRegex(wait, r"ld a, \(fdc_poll\)\s+dec a\s+jr nz, \.outer")
+
+    def test_first_byte_wait_outlasts_two_revolutions(self):
+        # A sector can be a whole turn away, and one that is missing ends
+        # the command at the second index pulse: 2 x 200 ms at 300 rpm.
+        # Each sample is IN F,(C) 12 + JP M 10 + DEC A 4 + JR NZ 12 = 38 T.
+        m = re.search(r"FDC_WAIT_OUTER equ (\d+)", source("src/bios/common.zpa"))
+        outer = int(m.group(1)) or 256
+        self.assertGreaterEqual(outer * 256 * 38, 0.400 * 3_546_900)
+
+    def test_exec_loops_are_in_common_memory(self):
+        # Fetched from contended bank 4 they overrun on a real +3.
+        self.assertNotIn("fdc_exec_rd:", source("src/bios/fdc765.zpa"))
+        self.assertNotIn("fdc_exec_wr:", source("src/bios/fdc765.zpa"))
+        for loop in self.exec_loops():
+            self.assertIn("jp fdc_result", loop)
 
     def test_data_port_accounts_for_block_io_decrement(self):
         # INI reads BC before decrementing B. OUTI writes BC afterwards.
-        text = source("src/bios/fdc765.zpa")
-        read = text[text.index("fdc_exec_rd:"):text.index("fdc_exec_wr:")]
-        write = text[text.index("fdc_exec_wr:"):text.index("fdc_result:")]
+        read, write = self.exec_loops()
         self.assertRegex(read, r"ld b, high PORT_FDC_DT\s+ini\b")
         self.assertRegex(write, r"ld b, \(high PORT_FDC_DT\) \+ 1\s+outi\b")
         for loop in (read, write):

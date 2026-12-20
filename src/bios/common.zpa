@@ -1455,3 +1455,94 @@ bdos_con_out_text:
     call _lg_flush
     pop bc
     jp bdos_con_out
+
+
+; ==========================================================================
+; fdc_exec_rd / fdc_exec_wr — execution phase of one 512-byte transfer
+;
+; Entered through the patched jump at fdc_exec (fdc765), never called;
+; both leave through fdc_result.  They live in common memory because bank
+; 4, where the rest of the driver runs, is contended on the +2A/+3: while
+; the screen is drawn, a polled loop fetched from there takes longer per
+; byte than the 32 us between bytes from the disc, and the transfer
+; overruns.  Bank 3 is never contended.
+;
+; Keep the ready path short. IN sets S from RQM (status bit 7). Count
+; bytes, not EXM, which can still be clear after the command.  The wait
+; path samples RQM with IN F,(C), which sets the flags and leaves A alone,
+; so A counts the samples and no sample touches memory.
+;
+; The timeout has to outlast the wait for the first byte: up to a turn of
+; the disc (200 ms) for the sector to come round, after the head loads.  A
+; sector that is not there ends the command at the second index pulse, so
+; RQM comes up within about 400 ms either way.  FDC_WAIT_OUTER rounds of
+; 256 samples (38 T each) give about 0.7 s at 3.5 MHz, so only a hung
+; controller times out.
+;
+;   In:  HL = buffer, BC = PORT_FDC_ST, DE = 0x0200 (D = two pages,
+;        E wraps after 256 bytes)
+;   Out: continues in fdc_result
+; ==========================================================================
+FDC_WAIT_OUTER equ 255          ; x 256 samples: about 0.7 s
+
+; @proc fdc_exec_rd
+; @param %buf:u16 hl
+; @clobbers af,bc,de,hl ; lint: ignore - continues in fdc_result
+; @end
+fdc_exec_rd:
+    in a, (c)
+    jp p, .wait
+.ready:
+    ld b, high PORT_FDC_DT
+    ini                        ; read from 3FFD before B is decremented
+    ld b, high PORT_FDC_ST
+    dec e
+    jr nz, fdc_exec_rd
+    dec d
+    jr nz, fdc_exec_rd
+    jp fdc_result
+.wait:
+    ld a, FDC_WAIT_OUTER
+.outer:
+    ld (fdc_poll), a
+    xor a                      ; 256 samples per outer count
+.poll:
+    in f, (c)                  ; S = RQM; A keeps the count
+    jp m, .ready
+    dec a
+    jr nz, .poll
+    ld a, (fdc_poll)
+    dec a
+    jr nz, .outer
+    jp fdc_result              ; timed out: let the result phase report it
+
+; @proc fdc_exec_wr
+; @param %buf:u16 hl
+; @clobbers af,bc,de,hl ; lint: ignore - continues in fdc_result
+; @end
+fdc_exec_wr:
+    in a, (c)
+    jp p, .wait
+.ready:
+    ld b, (high PORT_FDC_DT) + 1
+    outi                       ; B decrements before the write to 3FFD
+    ld b, high PORT_FDC_ST
+    dec e
+    jr nz, fdc_exec_wr
+    dec d
+    jr nz, fdc_exec_wr
+    jp fdc_result
+.wait:
+    ld a, FDC_WAIT_OUTER
+.outer:
+    ld (fdc_poll), a
+    xor a                      ; 256 samples per outer count
+.poll:
+    in f, (c)                  ; S = RQM; A keeps the count
+    jp m, .ready
+    dec a
+    jr nz, .poll
+    ld a, (fdc_poll)
+    dec a
+    jr nz, .outer
+    jp fdc_result              ; timed out: let the result phase report it

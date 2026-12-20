@@ -63,7 +63,12 @@ DI not yet asserted.
 - One source builds both disc layouts; `-DDS720` selects 2K blocks, 16-bit
   little-endian block numbers, 128 directory entries and alternating sides for
   `build/loader720.bin`, used by the 720K test image.
-- Scans the directory for each file in turn: `FONT51.BIN` to `8000`,
+- Reads the whole directory once, with one command, into bank 4 at `0800`
+  (`DIR_CACHE`, free until init copies the system image in), and looks up
+  every file there.  Before jumping to the BIOS it copies the directory to
+  bank 7 at `4400` (`hand_over_directory`), where the BIOS reads it during
+  boot instead of the disc.
+- Loads each file in turn: `FONT51.BIN` to `8000`,
   `FONT32.BIN` to `8800`, `FONT64.BIN` to `9400`, `CCP.COM` to `B000`
   (max 4K) and `RAMDISK.FID`'s first block to `9000`.  Missing optional
   files are skipped.  It also copies the built-in 48-byte screen
@@ -83,7 +88,17 @@ DI not yet asserted.
   transfer is capped in bytes and truncated down to whole 512-byte sectors,
   so the last sector can never spill into bank 6 at `8000`.
 - Records what it staged in `LF_FLAGS`/`LF_CCP_LEN` in bank 6 (`A860h`),
-  which survive the system-image copy into bank 4.
+  which survive the system-image copy into bank 4, and where the directory
+  copy came from in `LF_DIR_TRK`/`LF_DIR_SEC`/`LF_DIR_CNT` (`A863h`-`A865h`).
+- Reads a file in runs: consecutive blocks in its map join one run, and
+  each run is one READ DATA to the end of its track (`read_run`).
+- Reads every sector with a data loop (`xfer_read`) copied to `FF80` in
+  bank 3 at start-up.  The loader itself runs from bank 4, which is
+  contended: fetched from there while the screen is drawn, a polled loop
+  is slower per byte than the 32 µs the disc allows, and the read overruns.
+  The last sector of `CPM3.SYS` (`FE00-FFFF`) would overwrite the loop,
+  so it is read into `bounce_buffer` and copied up after the result phase; it
+  is always the final read of the boot.
 - Finally finds `CPM3    SYS`, walks its allocation map to `BIOS_ADDR`, and
   jumps there.  The common stub is a separate file, so the head can use the
   whole `C000-FFFF` window (see *Image headroom* below).
@@ -129,12 +144,12 @@ addresses before computing the file offsets.
 
 | Region                  | Used   | Window               | Slack |
 |-------------------------|--------|----------------------|-------|
-| `CPM3.SYS` head         | 16,155 | 16,384 (`C000-FFFF`) | 229   |
-| common stub             | 1,936  | 2,048 (`F600-FDFF`)  | 112   |
+| `CPM3.SYS` head         | 16,149 | 16,384 (`C000-FFFF`) | 235   |
+| common stub             | 2,022  | 2,048 (`F600-FDFF`)  | 26    |
 | bank-5 screen code      | 3,393  | 7,488 (`62C0-7FFF`)  | 4,095 |
-| `CPM3C.SYS` (both)      | 5,329  | 7,168 (staging)      | 1,839 |
-| loader (180K)           | 1,399  | 8,704 (17 sectors)   | 7,305 |
-| loader (720K, `-DDS720`)| 1,410  | 8,704 (17 sectors)   | 7,294 |
+| `CPM3C.SYS` (both)      | 5,415  | 7,168 (staging)      | 1,753 |
+| loader (180K)           | 1,605  | 8,704 (17 sectors)   | 7,099 |
+| loader (720K, `-DDS720`)| 1,616  | 8,704 (17 sectors)   | 7,088 |
 
 The build prints these budgets on every run (`tools/check_layout.py`); the
 table is a snapshot.
@@ -157,6 +172,15 @@ The smoke test checks that bank 5 still matches `CPM3C.SYS` byte for byte after
 the application tests.  Programs that page bank 5 in themselves
 (`SCR_RUN_ROUTINE` callers) must not write above `5AFF`, which is where the
 24x80 buffer starts.
+
+The floppy driver's data loops, `fdc_exec_rd` and `fdc_exec_wr`, are the
+exception: they are in the common stub, because there the cost of a fetch
+*does* matter.  The disc delivers a byte every 32 µs (113 T-states), and a
+polled loop fetched from a contended bank misses that while the screen is
+drawn.  Bank 3 is never contended.  The rest of the driver stays in bank 4
+and reaches them through the patched jump at `fdc_exec`.  Their wait for
+the first byte is bounded at about 0.7 s, longer than the two revolutions
+the controller takes to report a missing sector.
 
 The BDOS directory/FCB block (`find_free_block`, `read_dir_entry`,
 `write_dir_entry`, `dir_sector_to_bios`, `search_next_entry`, `match_fcb`,
@@ -289,9 +313,9 @@ and trampolines. `scb_tpa` is patched to `TPA_TOP` too.
 |-------------|-----------------------------------------------------------|
 | `0000-3FFF` | Bank 4. BIOS jump table at 0000, then state, drivers, font/CCP/FID loaders, BDOS. Asserted ≤ 16K (`system_end <= 0x4000`). |
 | `0038`      | ISR vector — JP isr_handler (in common memory).           |
-| `4000-7FFF` | Bank 7. C: RAM disk (16K) when RAMDISK.FID is loaded.     |
+| `4000-7FFF` | Bank 7. C: RAM disk (16K) when RAMDISK.FID is loaded. Until boot is over, the loader's copy of the boot disc's directory sits at `4400`, after C:'s directory block. |
 | `8000-BFFF` | Bank 6. FONT51 at `8000`, FONT32 at `8800`, RAMDISK.FID at `9000` if loaded, FONT64 at `9400`, FDC login probes and raw transfers at `9C00`, directory sector at `9E00` (shared with `DD_CHECK_SECTOR` and F10); text/scroll buffers at `A000-A5FF`; BIOS/BDOS scratch at `A600-A6FF` and `A82D-A83C`; row-address table at `A700`, CSV/ALV at `A740-A82C`; screen cursor/ESC scratch at `A730-A739` and viewport scratch at `A73A-A73F`; loader-staged screen row table at `A890-A8BF`; status-line flag at `A8C0`, 24x80 state at `A8C1-A8DF`, status-line clock state at `A8E0-A8E8`; `KM_SET_KEY` translation table at
-`A900-A99F`, `KM_SET_EXPAND` slots at `A9A0-AD7F`, FCB shadow at `AD80-ADA3`, loader hand-off at `A860-A862`; staged `CCP.COM` at
+`A900-A99F`, `KM_SET_EXPAND` slots at `A9A0-AD7F`, FCB shadow at `AD80-ADA3`, loader hand-off at `A860-A865`; staged `CCP.COM` at
 `B000-BFFF`. |
 | `F600-FFFF` | Bank 3. Common stub at `F600-FDFF` and floppy data sector at `FE00-FFFF`. |
 
@@ -376,6 +400,18 @@ F664  ───────────────────┘
 FE00  data_sector_buf      512-byte runtime sector, outside CPM3C.SYS
 FFFF  ────────────────────  end of bank 3
 ```
+
+While the BDOS logs A: in and the CCP starts and runs `PROFILE.SUB`, the
+directory is read three times, a sector at a time.  The BDOS's work between
+sectors outlasts the gap before the next one, so on a real drive each of
+those reads waits most of a revolution.  `ensure_sector` asks
+`boot_dir_hit` first, which copies the sector from the loader's directory
+copy in bank 7 if `LF_DIR_CNT` says it holds it.  Nothing is on C: before
+boot (a reset clears RAM and `rd_init` writes a fresh directory), so the
+copy borrows its data blocks.  The copy stays good until the disc can
+change or C: is used: console input (the first prompt, or a program asking
+for another disc), any XBIOS call, any write and selecting C: each clear
+`LF_DIR_CNT`, and nothing sets it again until the next boot.
 
 The floppy data sector stays visible in both TPA and system mode.
 `deliver_fdc_data` pages the TPA in once for a 128-byte record or an aligned
