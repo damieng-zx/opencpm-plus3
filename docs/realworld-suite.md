@@ -118,9 +118,9 @@ separate, explicitly triggered workflow.
 | `crtplus` | CRT+ 1.00 | Self-extract, `ISCRTP` | Pass (FID not loaded) |
 | `fswp` | FSWP 0.1 | Disc identification through `DRVTBL` and the DPH | Known issue (DPB at DPH+12) |
 | `du54` | DU 5.04 | `PMEXT`, main screen, drive picker (720K image) | Pass |
-| `catchum513` | CatChum 5.13 | Data file opened through F152 | Known issue (F152 not implemented) |
+| `catchum513` | CatChum 5.13 | Data file opened through F152 | Known issue (BIOS call assumes a page-aligned jump table) |
 | `sargon21` | Sargon 2.1 | Board, a move and the reply | Pass |
-| `adventur80` | Adventure (Manygame `ADVENTUR.COM`) | On-target `USQ`, then play (720K image) | Pass (USQ waits for keys, see below) |
+| `adventur80` | Adventure (Manygame `ADVENTUR.COM`) | On-target `USQ`, then play (720K image) | Pass |
 | `zchess` | ZCHESS (Manygame) | Board and a move | Known issue (bit-7 output) |
 | `nemesis12` | Nemesis 1.2 | `TERMDEF` VT-52 install, castle, character, dungeon (720K image) | Pass |
 | `ccgames_mb` | Creative Computing games | MBASIC games, `RUN` chaining | Pass |
@@ -128,7 +128,7 @@ separate, explicitly triggered workflow.
 | `cardfile` | CardFile 1.2 (24x80) | Search and list a card | Pass |
 | `dbase24` | dBASE II 2.4 | Create, append, list, reopen | Pass |
 | `friday` | Friday! 1.0 (24x80) | File design, record entry (720K image) | Pass |
-| `condorjr` | Condor Jr 2.09 | `DEFINE` chaining to `FORMAT.DBM` (720K image) | Known issue (F17 compares S2) |
+| `condorjr` | Condor Jr 2.09 | `DEFINE` chaining to `FORMAT.DBM` (720K image) | Pass |
 | `tmaker` | T/Maker 4.03 (24x80) | `TMODIFY` install, HELP menu (720K image) | Pass |
 | `microstat` | MicroStat 3.0 | Program chaining, a calculation (720K image) | Pass |
 | `moneymaestro` | Money Maestro 1.1 | Date prompt, main menu | Known issue (writes common memory) |
@@ -146,9 +146,9 @@ Notes on individual packages (failures are described in
   (`references/realworld/mbasic/Mbasic.com`), because a package has one
   download URL; run the `mbasic` package once first to fetch it.
 - **adventur80** unsqueezes `ADVENTUR.MQG` with the bundled USQ 1.5, a BDS C
-  program that reads the BDOS result from A and B; this BDOS leaves B as the
-  caller had it, so USQ sees a pending key after each character and the
-  package types spaces while it runs.
+  program that reads the BDOS result from A and B, and waits about 10,000
+  frames for it to finish before typing: a key typed while USQ runs is taken
+  by its console-status poll.
 
 - **WordStar 3.0** starts and draws its no-file menu, and the automated
   check (banner and menu) passes.  It is an 80-column program, so on the

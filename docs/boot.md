@@ -144,7 +144,7 @@ addresses before computing the file offsets.
 
 | Region                  | Used   | Window               | Slack |
 |-------------------------|--------|----------------------|-------|
-| `CPM3.SYS` head         | 16,149 | 16,384 (`C000-FFFF`) | 235   |
+| `CPM3.SYS` head         | 16,294 | 16,384 (`C000-FFFF`) | 90    |
 | common stub             | 2,022  | 2,048 (`F600-FDFF`)  | 26    |
 | bank-5 screen code      | 3,393  | 7,488 (`62C0-7FFF`)  | 4,095 |
 | `CPM3C.SYS` (both)      | 5,415  | 7,168 (staging)      | 1,753 |
@@ -431,6 +431,7 @@ transfer over its own zero record.
 | `0xF97A` | `copy_record_to_tpa`          | RAMDISK.FID hardcodes it; assert at common.zpa.              |
 | `0xF980` | `copy_record_from_tpa`        | Same - assert at common.zpa.                                 |
 | `0xFB21` | `ccp_fcb`                     | miniccp.zpa `CCP_FCB_ADDR`; assert at common.zpa.            |
+| `0xF775` | `isr_tick`                    | edit.asm `ISR_TICK` (BREAK-prefix timeout); assert at common.zpa. |
 | `bdos_vector` (F600) | itself            | Page zero 0005h/0006h target; (0006h) is the TPA memory ceiling. |
 | SCB offsets `0x05, 0x1A, 0x3A, 0x3C, 0x3E, 0x44, 0x58-0x5C, 0x62` | DRI documented | Programs index off scb_base.    |
 

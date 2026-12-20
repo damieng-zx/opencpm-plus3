@@ -320,12 +320,12 @@ distribution image deliberately leaves them out.
 
 | Program | Covers |
 |---|---|
-| `BDOSTEST` | BDOS functions F1-F37, F98, F104/F105, F107, F111/F112, one line of output per call; blocking console calls are skipped unless input is pending |
+| `BDOSTEST` | BDOS functions F1-F37, F98, F104/F105, F107, F111/F112 and F152, one line of output per call; blocking console calls are skipped unless input is pending |
 | `BIOSTEST` | Direct calls through the visible BIOS jump table (fn 2, 4-26, 28-29), including a boot-track read/write/read-back and TPA `MOVE`/`XMOVE` |
 | `CHAINTST` | BDOS F47 chains to `SCREEN` through the command tail at 0080h; the program must not return |
 | `SYSTEST` | Stack balance, `MOVE`, the clock, page zero, TAB stops and F110 delimiters |
 | `DISKTEST` | File, directory, extent and SCB behaviour, T1-T30; T30 is the 16-bit block test and only runs on a 2K-block disk |
-| `REGTEST` | BDOS register preservation: B/D (the high bytes of BC/DE), IX and IY across F12, F2, F25, F13 and F15 |
+| `REGTEST` | BDOS result registers: B = H across F12, F2, F25, F13 and F15 with D (the high byte of DE), IX and IY preserved; then A = L, B = H and, for 8-bit results, H = 0 across 21 calls from F2 to F152 |
 | `XTETEST` | The XBIOS terminal, disc and keyboard calls through `USERF`, including ink/border/speed, `SCR_RUN_ROUTINE`, `DD_*` and `KM_*` |
 | `TERMTEST` | All screen modes and terminal escapes: cursor/erase/edit sequences, 32/51-column glyph rendering, status line and the 24x80 page flip (self-checked; the bitmaps are checked by the runner) |
 | `FONTTEST` | Interactive character-set proof sheet: ASCII, line drawing (full-screen frame, single/double junction tables, T pieces, stubs), accented words, symbols, maths and control codes; `N`/`P`/`1`-`6`/`W`/`R`/`Q`, and the same pages at 32, 51 and 64 columns (every printable code 20-FF at each width) |
@@ -360,7 +360,7 @@ there, so use a scratch copy of the disc.
 | `CHAINTST` | Runs `SCREEN` |
 | `FONTTEST` | Works; `W` does nothing there (no 32 or 64 columns) |
 | `INPTEST` | Reads and prints a line |
-| `REGTEST` | A report: `B` is `-` for every call, because CP/M 3 returns `BA = HL` |
+| `REGTEST` | Not yet run there with its result-register checks.  CP/M 3 specifies `BA = HL`, so `B` and `L` should show `+`; `D`, `X` and `Y` may show `-`, because DE, IX and IY are kept only by this BDOS |
 | `TERMTEST` | Says it cannot run there and stops: it reads this system's character buffer |
 
 Each of the five detects our system once, with `F120` (our private SETDEF
@@ -781,13 +781,20 @@ or two 2K blocks. Only the partial sector needs a pre-read. The directory
 sector must stay cached between entry creation and the update. The EDIT test also
 checks a saved file by CRC across an extent boundary and a short final group.
 
+`F17 SEARCH1` also searches with S2 (FCB+14) set to `0CDh`, which must still
+find the file because the search clears S2 unless EX is `'?'`.
+`F152 PARSE : PASS` parses `  b:foo.Txt;pw` (drive, case folding, type and
+password; HL = 0), `*.C=X` (`?` fill; HL at the `=`), `Q:X` and a
+nine-character name (both HL = 0FFFFh).
+
 `BDOSTEST` also reports the four calls that have no on-disk program of their
 own: `F37 RESETDRV : PASS` checks that resetting A: clears its login bit
 and that a subsequent F31 logs it in again, `F98 CLEANUP : PASS` checks the
 no-op clean-up contract, `F107 SERIAL : PASS` compares the six bytes written
 to the TPA buffer with `OPNCP3`, and `F112 PRTBLK : PASS` checks that the
 printer control block is accepted and discarded (the printer is not fitted).
-The smoke runner requires all four `PASS` lines.
+The smoke runner requires all four `PASS` lines, and the `F17` and `F152`
+ones.
 
 `BIOSTEST` calls the BIOS entries directly through the common-memory
 `bios_visible` wrappers rather than the BDOS: `CONST`, `CONOUT`, `LIST`,

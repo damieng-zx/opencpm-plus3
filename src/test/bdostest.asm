@@ -83,6 +83,7 @@ start:
     call tst_f37        ; F37 RESETDRV - reset drive vector
     call tst_f98        ; F98 CLEANUP  - clean up disc
     call tst_f107       ; F107 SERIAL   - get serial number
+    call tst_f152       ; F152 PARSE    - parse filename
     call tst_f112       ; F112 PRTBLK   - print block to printer
     call tst_f59        ; F59 LOADOVL - load an overlay file
     call tst_f111       ; F111 PRINTBLK - print a block
@@ -657,6 +658,17 @@ tst_f17:
     call BDOS
     cp 0xFF
     jr z, .f17_fail         ; Should have found it
+
+    ; A stale S2 (module byte) must not hide the file: unless EX is '?',
+    ; F17 clears S2 before matching (DRI's clr$modnum).  Condor's DBMS
+    ; searches with an FCB inside its code whose S2 holds 0CDh.
+    ld a, 0xCD
+    ld (0x005C + 14), a
+    ld de, 0x005C
+    ld c, 17
+    call BDOS
+    cp 0xFF
+    jr z, .f17_fail
 
     ; Search for NOFILE.XXX
     call clear_test_fcb
@@ -2064,6 +2076,87 @@ tst_f107:
     jp print_crlf
 
 ; ============================================================
+; F152: Parse Filename
+;   A drive, lower case, a type and a password; '*' with '=' straight after
+;   (HL = the delimiter); a bad drive and a name too long (HL = 0FFFFh).
+;   The checks hold for any CP/M 3: bytes 24, 25 and 27-35 are not checked.
+; ============================================================
+tst_f152:
+    ld de, lbl_f152
+    call print_label
+    ld hl, p152_s1
+    call do_f152
+    ld a, h
+    or l
+    jr nz, .fail                ; NUL straight after: HL = 0
+    ld hl, p152_fcb
+    ld de, p152_e1
+    ld b, 24
+    call cmp_b
+    jr nz, .fail
+    ld a, (p152_fcb + 26)
+    cp 2                        ; password length
+    jr nz, .fail
+    ld hl, p152_s2
+    call do_f152
+    ld de, p152_s2 + 3
+    or a
+    sbc hl, de
+    jr nz, .fail                ; HL = the '='
+    ld hl, p152_fcb
+    ld de, p152_e2
+    ld b, 12
+    call cmp_b
+    jr nz, .fail
+    ld hl, p152_s3
+    call do_f152
+    inc hl
+    ld a, h
+    or l
+    jr nz, .fail                ; Q: is no drive
+    ld hl, p152_s4
+    call do_f152
+    inc hl
+    ld a, h
+    or l
+    jr nz, .fail                ; nine-character name
+    ld de, msg_pass_short
+    ld c, 9
+    call BDOS
+    jp print_crlf
+.fail:
+    ld de, msg_fail_short
+    ld c, 9
+    call BDOS
+    jp print_crlf
+
+; do_f152: parse the string at HL into p152_fcb. Out: HL = F152's result
+do_f152:
+    ld (p152_pfcb), hl
+    ld de, p152_pfcb
+    ld c, 152
+    jp BDOS
+
+; cmp_b: Z if the B bytes at HL equal those at DE
+cmp_b:
+    ld a, (de)
+    cp (hl)
+    ret nz
+    inc hl
+    inc de
+    djnz cmp_b
+    ret
+
+p152_pfcb: DW 0, p152_fcb
+p152_fcb:  DS 36, 0E5h
+p152_s1:   DB "  b:foo.Txt;pw", 0
+p152_e1:   DB 2, "FOO     TXT", 0, 0, 0, 0, "PW      "
+p152_s2:   DB "*.C=X", 0Dh
+p152_e2:   DB 0, "????????C  "
+p152_s3:   DB "Q:X", 0
+p152_s4:   DB "ABCDEFGHI", 0
+
+; ============================================================
 ; F112: Print Block to Printer
 ;   No printer is fitted, so a valid control block is discarded and A = 0.
 ; ============================================================
@@ -2180,6 +2273,7 @@ crlf:   DB 0Dh, 0Ah, '$'
 lbl_f37:    DB "F37 RESETDRV : $"
 lbl_f98:    DB "F98 CLEANUP  : $"
 lbl_f107:   DB "F107 SERIAL  : $"
+lbl_f152:   DB "F152 PARSE   : $"
 lbl_f112:   DB "F112 PRTBLK  : $"
 f107_buf:   DS 6
 serial_expect: DB "OPNCP3"
