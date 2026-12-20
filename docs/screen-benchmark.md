@@ -56,35 +56,37 @@ each page change immediately.
 
 ## Results
 
-Both columns use `tools/screen_bench.py` in zx84. Drive A held the 180K
-OpenCP/M +3 distribution or Locomotive CP/M Plus 1.0. Both systems ran
-the same `SCREENBM.COM` from the 720K test disk on B. Relative cost is
-OpenCP/M T-states divided by Locomotive T-states.
+Both columns come from `tools/screen_bench.py` in zx84 and the same
+`SCREENBM.COM`. The OpenCP/M +3 column is the default run, booting
+`build/cpm3-test.dsk`. The Locomotive column is CP/M Plus 1.0 and was
+measured separately; `src/test/screenbm.asm` has not changed since, so it
+still runs the same workload. Relative cost is OpenCP/M T-states divided
+by Locomotive T-states.
 
 | Phase | OpenCP/M +3 | Locomotive | Relative |
 |-------|------------:|-----------:|---------:|
-| `glyphs` | 33,708,262 | 79,649,484 | **0.42x** |
-| `scroll` | 128,433,574 | 181,510,689 | **0.71x** |
-| `clear` | 10,188,197 | 13,089,420 | **0.78x** |
-| `cursor` | 10,250,462 | 35,454,124 | **0.29x** |
-| `page` | 16,851,204 | 39,875,847 | **0.42x** |
-| `call` | 2,148,146 | 9,299,088 | **0.23x** |
-| `noflip` | 12,189,543 | 29,430,039 | **0.41x** |
-| `flip` | 15,449,367 | 30,099,588 | **0.51x** |
-| `erase` | 15,419,927 | 33,943,021 | **0.45x** |
+| `glyphs` | 33,707,272 | 79,649,484 | **0.42x** |
+| `scroll` | 128,436,171 | 181,510,689 | **0.71x** |
+| `clear` | 10,184,799 | 13,089,420 | **0.78x** |
+| `cursor` | 10,255,556 | 35,454,124 | **0.29x** |
+| `page` | 16,850,320 | 39,875,847 | **0.42x** |
+| `call` | 2,149,859 | 9,299,088 | **0.23x** |
+| `noflip` | 12,185,440 | 29,430,039 | **0.41x** |
+| `flip` | 15,448,407 | 30,099,588 | **0.51x** |
+| `erase` | 15,412,821 | 33,943,021 | **0.45x** |
 
 ## What the numbers say
 
 - **Character output** costs 3,592 T-states per glyph in 51 columns,
   including the BDOS call. An ignored control character costs
-  1,074 T-states. The renderer walks eight font bytes in sequence
+  1,075 T-states. The renderer walks eight font bytes in sequence
   and merges the pixels under masks selected by the column.
-- **Scrolling** costs 200,677 T-states per line feed at the bottom row.
+- **Scrolling** costs 200,682 T-states per line feed at the bottom row.
   Both scroll directions copy each 32-byte scan line with a fixed sequence
   of `LDI` instructions.
-- **Erasing** costs 254,705 T-states per viewport and 15,420 per row.
+- **Erasing** costs 254,620 T-states per viewport and 15,413 per row.
   `ESC E` and `ESC K` clear whole rows directly through `_blank_row_direct`.
-- **Automatic paging** adds about 126,801 T-states per row on OpenCP/M
+- **Automatic paging** adds about 126,927 T-states per row on OpenCP/M
   and 18,294 on Locomotive in this workload. The estimate subtracts
   phase 7 from phase 8, divides by 25 and subtracts one phase 1 glyph.
   The comparison ratio printed by `screen_bench.py` includes that extra glyph.
