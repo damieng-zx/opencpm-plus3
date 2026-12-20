@@ -194,6 +194,8 @@ do_chunk:
     ld a, (chunk)
     ld (t_left), a
 .track_loop:
+    ld a, 0xFF                   ; no sector during ID scan or format
+    ld (s_idx), a
     call set_track_geom
     call show_track
 
@@ -445,7 +447,6 @@ transfer_sectors:
     xor a
     ld (s_idx), a
 .loop:
-    call show_sector
     ld a, (xfer_op)
     or a
     jr nz, .output
@@ -786,15 +787,34 @@ screen_end:
     assert screen_end - screen_code <= 128, "screen callback overlaps stack"
 
 ; report_track - error line, after the "Read/Format/Write/Verify error: track "
-;   In:       cur_cyl, cur_side, last_error
+;   In:       cur_cyl, cur_side, sides, s_idx (FF for track errors), last_error
 ;   Clobbers: everything ; lint: ignore
 report_track:
     ld a, (cur_cyl)
     call print_dec
+    ld a, (sides)
+    or a
+    jr z, .sector
     ld de, msg_side_line
     call pstr
     ld a, (cur_side)
     add a, '0'
+    call cout
+.sector:
+    ; Keep the sector number and error code together on narrow screens.
+    ld a, (columns)
+    cp 32
+    call z, crlf
+    ld a, (s_idx)
+    inc a
+    jr z, .code
+    ld de, msg_sector_error
+    call pstr
+    ld a, (s_idx)
+    inc a
+    call print_dec
+.code:
+    ld a, ' '
     call cout
     ld a, '('
     call cout
@@ -803,22 +823,21 @@ report_track:
     ld a, ')'
     call cout
 
+    call crlf
+    ld a, (xfer_op)
+    or a
+    ld de, msg_check_source
+    jr z, .detail
     ld a, (last_error)
     cp 1
-    jr nz, .not_wp
     ld de, msg_write_protect
-    call pstr
-    jr .stop
-.not_wp:
+    jr z, .detail
     cp 0xFF
-    jr nz, .damaged
     ld de, msg_verify_mismatch
-    call pstr
-    jr .stop
-.damaged:
+    jr z, .detail
     ld de, msg_check_target
+.detail:
     call pstr
-.stop:
     call crlf
     ld c, F_RESET
     call BDOS
@@ -849,7 +868,7 @@ set_track_geom:
 
 ; show_track - update the disk label, physical track and side once per track.
 ;   In: xfer_op, cur_cyl, cur_side
-;   Out: ready for a sector number, or "-" during DD_FORMAT
+;   Out: position displayed on row 3
 ;   Clobbers: AF, BC, DE, HL
 show_track:
     ld de, msg_row3
@@ -880,51 +899,18 @@ show_track:
 .number:
     ld a, (cur_cyl)
     call print_dec
-    ld a, (xfer_op)
-    or a
-    ld a, '1'                    ; first read follows the ID scan
-    jr z, .first
-    ld a, '-'                    ; format covers the entire track
-.first:
-    ld (first_sector), a
-    ld (first_short), a
-    ld de, msg_sector
     ld a, (sides)
     or a
-    jr z, .digits
-    ld a, (cur_side)
-    add a, '0'
-    ld (side_number), a
-    ld (short_side_number), a
-    ld a, (columns)
-    cp 32
-    ld de, msg_short_side
-    jr z, .digits
+    ret z
     ld de, msg_side
-.digits:
     ld a, (cur_cyl)
     cp 100
-    jr c, .suffix
-    inc de                       ; keep sector and action columns fixed
-.suffix:
-    jp pstr
-
-; show_sector - change only the number between sector transfers.
-;   In: s_idx = zero-based sector within this track
-;   Out: one-based number displayed
-;   Clobbers: AF, BC, DE, HL
-show_sector:
-    ld de, sector_pos
+    jr c, .side
+    inc de                       ; keep the side column fixed
+.side:
     call pstr
-    ld a, (s_idx)
-    inc a
-    cp 10
-    jp nc, print_dec
+    ld a, (cur_side)
     add a, '0'
-    cp '1'
-    jp nz, cout
-    call cout
-    ld a, ' '                    ; erase any second digit from the last phase
     jp cout
 
 ; show_action - fixed width so a shorter verb erases the previous one.
@@ -1192,8 +1178,6 @@ last_error:    db 0
 msg_crlf:      db 13, 10, '$'
 msg_row3:      db ESC, 'Y', 34, 32, '$'
 msg_clear_status: db ESC, 'Y', 34, 32, ESC, 'K', '$'
-sector_pos:    db ESC, 'Y', 34
-sector_col:    db 0, '$'
 action_pos:    db ESC, 'Y', 34
 action_col:    db 0, '$'
 pct_pos:       db ESC, 'Y', 34
@@ -1208,13 +1192,7 @@ st_blank:      db "          ", '$'
 msg_disk:      db "Disk ", '$'
 msg_track:     db "  Track ", '$'
 msg_short_track: db " T", '$'
-msg_short_side: db " Side "
-short_side_number: db "0 S"
-first_short:   db "-  ", '$'
-msg_side:      db "  Side "
-side_number:   db "0"               ; continues into msg_sector
-msg_sector:    db "  Sector "
-first_sector:  db "-  ", '$'
+msg_side:      db "  Side ", '$'
 ; ESC Y cannot encode row 5 in a BDOS F9 string (32 + 4 is '$').
 ; Position at row 4 and advance one line instead.
 msg_insert:    db ESC, 'Y', 35, 32, 10, "Insert disk ", '$'
@@ -1335,20 +1313,18 @@ start:
     jp nc, bad_geometry
     ld (sides), a
 
-    ; Wide DS adds "  Side n" (eight columns). Compact DS replaces
-    ; "  Sector " with " Side n S", keeping the number at column 15.
+    ; Leave two spaces after "Disk A:  Track 00" or "A: T00".
+    ; Double-sided discs add "  Side n" in either layout.
     ld a, (columns)
     cp 32
-    ld a, 32 + 15
+    ld a, 32 + 8
     jr z, .cols
-    ld a, (sides)
-    rlca
-    rlca
-    rlca
-    add a, 32 + 26
+    ld a, 32 + 19
 .cols:
-    ld (sector_col), a
-    add a, 3
+    bit 0, (ix + XDPB_SIDES)
+    jr z, .action
+    add a, 8
+.action:
     ld (action_col), a
 
     ld a, (ix + XDPB_SECTS)
@@ -1648,9 +1624,11 @@ msg_format_fail:  db "Format error: track ", '$'
 msg_write_fail:   db "Write error: track ", '$'
 msg_verify_fail:  db "Verify error: track ", '$'
 msg_side_line:    db " side ", '$'
-msg_write_protect: db " - the TARGET disc is write-protected.", 0x0D, 0x0A, '$'
-msg_verify_mismatch: db " - the data read back does not match.", 0x0D, 0x0A, '$'
-msg_check_target: db " - the TARGET disc may be damaged.", 0x0D, 0x0A, '$'
+msg_sector_error: db " sector ", '$'
+msg_write_protect: db "Target disk is write-protected.", '$'
+msg_verify_mismatch: db "Readback differs from source.", '$'
+msg_check_source: db "Check the source disk.", '$'
+msg_check_target: db "Check the target disk.", '$'
 error_end:
     ent
     assert error_end <= bank_move, "error strings overlap bank_move"

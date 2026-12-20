@@ -149,11 +149,15 @@ and the controller reads back the final track of each pass.
 The harness compares the warning, detected format, physical disk position,
 swap prompt and completion screen. At each swap it checks the right-aligned
 percentage against the number of sectors read, written and verified plus
-one format per logical track. It samples all four actions in 51 columns,
-checks that the action disappears during a swap and that the prompt clears
-afterwards. The occupied C: test uses bright colours in 32 columns. The
-error test runs in 64 columns with the status clock on. The missing
-driver test uses 64 physical columns in virtual 80-column mode.
+one format per logical track. It samples all four actions in 51 columns
+without a sector field and checks the change from 0% to 1% while reading
+track 01. The action disappears during a swap and the prompt clears
+afterwards. A missing sector on cylinder 1, side 1 must report sector 7.
+An invalid ID on the same track must leave the sector number out.
+The occupied C: test uses bright colours in 32 columns. The ejected
+target test checks a sector 1 verification error in 64 columns with
+the clock enabled. The missing driver test uses 64 physical columns
+in virtual 80-column mode.
 
 - With no uniform sectors, `DISKCOPY A: A:` with C: empty takes 17, 17
   and 6 tracks. Bank 7 must contain only the expected overflow data.

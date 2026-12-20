@@ -360,14 +360,18 @@ disk B: and the target is disk A:, both in drive B:.
 
 After you insert the source and confirm the warning, DISKCOPY displays
 the detected format. The progress line shows the physical track, side
-(on double-sided disks only), sector and percentage of the whole copy.
-Track and side numbers start at zero. Sector numbers start at one.
-Formatting applies to a whole track, so the sector field shows a dash.
+(on double-sided disks only), current operation and overall percentage.
+Each sector read, written or verified counts towards progress, as does
+each track formatted. Track and side numbers start at zero.
+
+A failed sector transfer reports the sector number, starting at one.
+An error during the track ID scan or formatting applies to the whole
+track, so the message omits the sector number.
 
 ```text
 Copying A: (180K SS 40T 9 * 512 bytes) to B:
 
-Disk B:  Track 16  Sector 9                     42%
+Disk B:  Track 16                               42%
 
 Insert disk A: and press any key.
 ```

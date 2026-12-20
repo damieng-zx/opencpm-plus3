@@ -431,8 +431,10 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   on success and error. Without fills or RSXs a standard pass holds
   17 tracks with C: empty or 14 otherwise (16 or 13 in 24x80).
   The display labels the media separately from the physical units. Row 1
-  shows the source layout, row 3 shows cylinder, side (DS only), sector,
-  operation and overall progress, and row 5 prompts for disk changes.
+  shows the source layout, row 3 shows cylinder, side (DS only), operation
+  and overall progress, and row 5 prompts for disk changes. Update progress
+  after each sector and each track format. Show the one-based sector number
+  only on a read, write or verification failure during a sector transfer.
 - `src/tools/ram7.inc` checks the RAM7 descriptor, free blocks and every
   directory slot for PIP and DISKCOPY and provides their XMOVE/MOVE helper.
 - `src/tools/format.asm` — `FORMAT.COM`, the disc formatter (XBIOS `DD_L_XDPB`,

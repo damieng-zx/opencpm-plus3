@@ -1731,19 +1731,23 @@ class Smoke:
             disk = drive if reading else other
             pending = {"Reading"} if reading else {"Formatting", "Writing", "Verifying"}
             side = "  Side [01]" if source.sides == 2 else ""
+            # On a 180K source 1% is reached after sector 3 on track 01.
+            # See the percentage change while the position stays fixed.
+            progress = {0, 1} if reading and fmt == "180k" and pattern == "raw" else set()
             for _ in range(150):
                 rows = self.screen()
                 match = re.fullmatch(
-                    rf"Disk {disk}:  Track \d\d{side}  Sector ([-1-9])  (\w+) +\d+%", rows[2])
+                    rf"Disk {disk}:  Track (\d\d){side}  (\w+) +(\d+)%", rows[2])
                 if match and len(rows[2]) == width and not any(rows[3:]):
-                    sector, verb = match.groups()
-                    if (sector == "-") == (verb == "Formatting"):
-                        pending.discard(verb)
-                    if not pending:
+                    track, verb, percent = match.groups()
+                    pending.discard(verb)
+                    if track == "01" and verb == "Reading":
+                        progress.discard(int(percent))
+                    if not pending and not progress:
                         return
                 # A format can complete within two frames.
                 self.mcp.call("run", {"frames": 1})
-            raise SmokeError(f"missing DISKCOPY actions {pending}:\n{self.text()}")
+            raise SmokeError(f"missing DISKCOPY actions {pending} or progress {progress}:\n{self.text()}")
 
         def check_screen(expected_rows: list[str], *, finished: bool = False) -> None:
             for _ in range(40):
@@ -1759,11 +1763,8 @@ class Smoke:
             pct = work * 100 // (source.logical_tracks * work_per_track)
             prefix = f"{disk}: T" if compact else f"Disk {disk}:  Track "
             cyl, side = divmod(track, source.sides)
-            if source.sides == 2 and compact:
-                status = f"{prefix}{cyl:02d} Side {side} S{source.sectors}"
-            else:
-                head = f"  Side {side}" if source.sides == 2 else ""
-                status = f"{prefix}{cyl:02d}{head}  Sector {source.sectors}"
+            head = f"  Side {side}" if source.sides == 2 else ""
+            status = f"{prefix}{cyl:02d}{head}"
             prompt = f"Insert disk {next_disk}: and press {'a' if compact else 'any'} key."
             check_screen([heading, "", status.ljust(width - 4) + f"{pct:3}%", "", prompt])
 
@@ -2031,6 +2032,29 @@ class Smoke:
 
             self.dsk = ROOT / "build" / "cpm3.dsk"
             self.boot()
+            # Damage the seventh ID on cylinder 1, side 1. ID 10 can be
+            # scanned but the requested sector 7 is missing. ID 36 fails
+            # the ID scan itself, so no sector number is known.
+            image = mkdsk.DSKImage("720k")
+            image.set_disc_spec()
+            image.save(foreign)
+            damaged = bytearray(foreign.read_bytes())
+            track_size = mkdsk.TRACK_HEADER_SIZE + image.sectors * image.sector_size
+            id_byte = 256 + 3 * track_size + 0x18 + 6 * 8 + 2
+            for sector_id, detail, width in ((10, " sector 7 (03)", 51),
+                                             (36, " (06)", 51),
+                                             (10, "\n sector 7 (03)", 32)):
+                if width == 32:
+                    self.command("SCREEN 32", 500)
+                self.mcp.call("eject", {"target": "disk", "drive": "B"})
+                damaged[id_byte] = sector_id
+                foreign.write_bytes(damaged)
+                self.mcp.call("load", {"file": str(foreign), "drive": "B"})
+                self.command("DISKCOPY B: B:", 400)
+                self.key("enter", 240)
+                self.wait_for(["Read error: track 1 side 1" + detail,
+                               "Check the source disk.", "A>"])
+            self.boot()
             # Remove the target while the bitmap holds source data. Keep
             # the boot disc in A: for the return to the CCP on error.
             self.command("SCREEN 64", 500)
@@ -2047,7 +2071,7 @@ class Smoke:
                 raise SmokeError("DISKCOPY failed to suspend the clock for bitmap storage")
             self.mcp.call("eject", {"target": "disk", "drive": "B"})
             self.key("enter", 700)
-            self.wait_for(["error: track 0", "A>"])
+            self.wait_for(["Verify error: track 0 sector 1 (03)", "Check the target disk.", "A>"])
             if self.memory(6, clock, 1) != b"\x01":
                 raise SmokeError("DISKCOPY failed to restore the clock on error")
             pixels = self.memory(5, 0x4800, 4096)
