@@ -25,7 +25,7 @@ class ExtendedDispatch(unittest.TestCase):
         text = source("src/bdos/bdos.zpa")
         mid = text[text.index(".mid:"):text.index(".low:")]
         self.assertIn("jp z, bf_f59", mid)
-        self.assertIn("jp z, bdos_efail", mid)      # F60: no RSXs resident
+        self.assertIn("jp z, bdos_efail", mid)      # F60: no extension claimed the call
         self.assertIn("jp z, bf_f98", mid)
 
 

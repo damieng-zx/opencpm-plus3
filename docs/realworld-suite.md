@@ -11,6 +11,12 @@ runs a short scripted check, and reports:
 Downloads are cached in `references/realworld/` (gitignored). Extracted files
 and test DSKs are written to `build/realworld/` (also ignored).
 
+The P3GIF and P3BMP checks sample bank-5 bitmap bytes (`expect_bitmap`,
+hex offsets relative to 4000h), colour attributes and the BDOS vector
+(`expect_bdos`). The vector must be F306h during display and F600h after
+the sign-off. Each package finishes with a directory command. P3GIF
+uses two encodings of identical pixels and captures the non-interlaced one.
+
 ## Running it
 
 ```bash
@@ -133,8 +139,8 @@ separate, explicitly triggered workflow.
 | `ftlmodula2` | FTL Modula-2 1.30 | `USQ` libraries, `M2` → `ML` → run (720K image) | Pass |
 | `savr3` | 3SAVR screensavers | Self-extract, `SETSAVER` | Pass (FID not loaded) |
 | `p3cpm` | P3CPM utilities | `M3`, then `PLUS3DOS` to the +3 menu | Pass |
-| `p3gif` | P3GIF 1.5 | GIF view through the attached P3GRAF RSX | Known issue (RSXs are not installed) |
-| `p3bmp` | P3BMP 1.5 | BMP view through the attached P3GRAF RSX | Known issue (RSXs are not installed) |
+| `p3gif` | P3GIF 1.5 | P3GRAF displays non-interlaced `P3LINE.GIF` and draws the interlaced `P3TEST.GIF` in bands | Pass with interlace limitation |
+| `p3bmp` | P3BMP 1.5 | P3GRAF displays the 128×96 BMP at the lower left | Pass |
 | `crtplus` | CRT+ 1.00 | Self-extract, `ISCRTP` | Pass (FID not loaded) |
 | `fswp` | FSWP 0.1 | Identify A: through `DRVTBL` and the DPH, display file counts and open command help | Pass |
 | `du54` | DU 5.04 (24x80) | `PMEXT`, main screen, both pages of the drive picker, exit (720K image) | Pass (no selection highlight) |

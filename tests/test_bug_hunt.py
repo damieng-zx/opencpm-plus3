@@ -186,9 +186,15 @@ class CcpParsing(unittest.TestCase):
         self.assertIn("call is_delim", body(self.text, ".com_skip_space2:", ".com_parse_arg2:"))
 
     def test_program_size_checked(self):
-        b = body(self.text, ".com_do_load:", ".com_fits:")
-        self.assertIn("MAX_COM_RECS", b)
-        self.assertIn("pop hl", b)
+        b = body(self.text, ".com_opened:", ".stub_src:")
+        self.assertIn("ld c, 35", b)
+        self.assertIn("jp RSX_LOAD", b)
+        helper = read("src/ccp/rsx.zpa")
+        b = body(helper, "rx_start:", "rx_read:")
+        self.assertIn("ld bc, (rx_records)", b)
+        self.assertIn("sbc hl, bc", b)
+        self.assertIn("jp c, rx_big", b)
+        self.assertIn("jp z, rx_big", b)  # leave a stack record
 
     def test_submit_location_kept(self):
         b = body(self.text, "try_sub:", ".opened:")

@@ -85,6 +85,9 @@ def check(sections: list[Section]) -> list[str]:
 
     # The IM 1 vector lives at 0038h in bank 4.  No BIOS jump-table entry
     # (fn_*) may cover those three bytes, or the ISR write corrupts it.
+    helpers = labels.get("system_helpers_end")
+    if helpers and helpers.addr > 0x0038:
+        errors.append("bank-4 loader helpers cross the IM1 vector at 0038h")
     bios_base = labels.get("bios_base")
     if bios_base and bios_base.addr <= 0x0038:
         errors.append(
@@ -103,6 +106,12 @@ def check(sections: list[Section]) -> list[str]:
     common_image = labels.get("common_image")
     common_image_end = labels.get("common_image_end")
     if screen5_image and common_image and common_image_end:
+        if "rsx_image" in labels:
+            start = labels["rsx_image"].addr
+            if (labels["screen5_image_end"].addr != start or
+                    labels["rsx_image_end"].addr != common_image.addr or
+                    not 0 < common_image.addr - start <= 0x800):
+                errors.append("invalid GENCOM helper layout between screen code and stub")
         head = screen5_image.addr - file_section.base
         screen5 = common_image.addr - screen5_image.addr
         common = common_image_end.addr - common_image.addr
@@ -167,7 +176,7 @@ def check_listing_invariants(sections: list[Section], listing: Path) -> list[str
     if not all(name in labels for name in required):
         return errors
 
-    # init must copy the common stub from the bank-6 staging area; reading it
+    # init must copy the common stub from the bank-5 staging area; reading it
     # back out of the CPM3.SYS blob would mean the old single-file layout.
     if _first_active_source_line(listing, "ld hl, SYS2_STAGE") is None:
         errors.append(
@@ -193,7 +202,9 @@ def summary(sections: list[Section]) -> list[str]:
         rows.append(f"  common used: {_pct(used, common_section.limit - common_section.base)}")
     if all(n in labels for n in ("screen5_image", "common_image", "common_image_end")):
         head = labels["screen5_image"].addr - file_section.base
-        screen5 = labels["common_image"].addr - labels["screen5_image"].addr
+        helper = labels.get("rsx_image", labels["common_image"]).addr
+        screen5 = helper - labels["screen5_image"].addr
+        rsx = labels["common_image"].addr - helper
         common = labels["common_image_end"].addr - labels["common_image"].addr
         budget = (screen5_section.limit - screen5_section.base) & ~0x1FF
         rows.append(f"  CPM3.SYS head: {head} bytes (C000..{file_section.base + head - 1:04X}),"
@@ -201,7 +212,7 @@ def summary(sections: list[Section]) -> list[str]:
         rows.append(f"  common stub: {common} bytes, slack {common_section.limit - common_section.base - common} bytes")
         rows.append(f"  bank-5 screen code: {screen5} bytes ({screen5_section.base:04X}.."
                     f"{screen5_section.base + screen5 - 1:04X}),"
-                    f" CPM3C.SYS {screen5 + common} of {budget} staging bytes")
+                    f" GENCOM helper {rsx} bytes, CPM3C.SYS {screen5 + rsx + common} of {budget} staging bytes")
     return rows
 
 

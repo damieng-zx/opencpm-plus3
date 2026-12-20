@@ -3,13 +3,13 @@
 
 The raw assembly output is one linear blob:
 
-    [ init ][ bank-4 system image ][ bank-5 screen code ][ common stub ]
+    [ init ][ bank-4 system image ][ screen code ][ GENCOM helper ][ common stub ]
 
-The stage-2 loader loads the last two as one file, to bank 5 at 62C0 where
+The stage-2 loader loads the last three as one file, to bank 5 at 62C0 where
 the screen code runs, so the blob is split at `screen5_image`:
 
     build/CPM3.SYS   init + bank-4 image          (loaded at C000)
-    build/CPM3C.SYS  screen code + common stub    (loaded to bank 5; init
+    build/CPM3C.SYS  screen code + GENCOM helper + common stub (loaded to bank 5; init
                                                    copies the stub to F600)
 
 Splitting the file is what lets CPM3.SYS use the whole C000-FFFF window: the
@@ -69,7 +69,7 @@ def main(argv: list[str]) -> int:
     args.head.write_bytes(data[:head_size])
     args.common.write_bytes(data[head_size:])
     print(f"  CPM3.SYS:  {head_size} bytes (C000..{FILE_BASE + head_size - 1:04X})")
-    print(f"  CPM3C.SYS: {common_size} bytes (bank-5 screen code + common stub)")
+    print(f"  CPM3C.SYS: {common_size} bytes (bank-5 screen code + GENCOM helper + common stub)")
     return 0
 
 

@@ -249,7 +249,7 @@ bdos_entry:
     cp 59
     jp z, bf_f59                ; load overlay
     cp 60
-    jp z, bdos_efail            ; call RSX - no RSXs resident
+    jp z, bdos_efail            ; F60: no hook claimed this parameter block
     cp 98
     jp z, bf_f98                ; clean up disc (CCP helper)
     jp bdos_eok                 ; 51..58, 61..97: unused/no-op
@@ -4338,10 +4338,11 @@ bf_f48:
 
 ; F59: Load Overlay
 ;   In:  DE = FCB of an already-open file; FCB+21h holds the load address
-;        DE = 0: no load (nothing resident to clean up)
+;        DE = 0: no overlay (CCP prunes RSXs on warm boot)
 ;   Out: A = 0 (OK), 0xFE (load error)
 ;   Loads 128-byte records sequentially at the address in the FCB until
-;   end of file, then restores the DMA address.
+;   end of file, then restores the DMA address. A record crossing the
+;   current TPA ceiling is probed in scratch and rejected if present.
 ; @proc bf_f59
 ; @param %fcb:u16   de
 ; @param %func:u8   c
@@ -4377,7 +4378,8 @@ bf_f59:
     ld (ms_active), a
     ld (ms_left), a            ; F59 advances its own destination one record at a time
 .f59_loop:
-    ld hl, (f59_dest)
+    call overlay_dma
+    jr c, .f59_err
     ld (bdos_dma), hl
     ld (scb_dma), hl
     ld de, (f59_fcb)
@@ -4388,6 +4390,9 @@ bf_f59:
     jr z, .f59_ok
     jr .f59_err
 .f59_next:
+    ld a, (bdos_dma+1)
+    cp HIGH xfer_staging
+    jr z, .f59_err
     ld hl, (f59_dest)
     ld de, 128
     add hl, de

@@ -28,6 +28,9 @@ echo   Assembling CCP...
 %SJASMPLUS% --raw=build\CCP.COM build\zpa\miniccp.asm
 if errorlevel 1 goto :fail
 
+%SJASMPLUS% --raw=build\rsx.bin --lst=build\rsx.lst build\zpa\rsx.asm
+if errorlevel 1 goto :fail
+
 echo   Assembling BIOS...
 %SJASMPLUS% --raw=build\bios.bin --lst=build\bios.lst -i build\zpa -i src\bios\ -i src\bdos\ -i build\ -DBUILD_NUM=%BUILD_NUM% build\zpa\bios.asm
 if errorlevel 1 goto :fail
@@ -88,6 +91,12 @@ if errorlevel 1 goto :fail
 %SJASMPLUS% --raw=build\fonttest.com src\test\fonttest.asm
 if errorlevel 1 goto :fail
 %SJASMPLUS% --raw=build\fixtest.com src\test\fixtest.asm
+if errorlevel 1 goto :fail
+%SJASMPLUS% --raw=build\rsxtest.com src\test\rsxtest.asm
+if errorlevel 1 goto :fail
+%SJASMPLUS% -DNEXT --raw=build\rsxnext.com src\test\rsxtest.asm
+if errorlevel 1 goto :fail
+%SJASMPLUS% -DBAD --raw=build\rsxbad.com src\test\rsxtest.asm
 if errorlevel 1 goto :fail
 
 :: SCREENBM is the screen benchmark; tools/screen_bench.py reads the phase
@@ -183,7 +192,7 @@ if defined PMAUTOAE_FILE echo   PMAUTOAE.COM: %PMAUTOAE_FILE% (local copy)
 python3 tools\mkdsk.py create build\cpm3.dsk --boot build\bootsect.bin --system build\loader.bin --add build\CPM3.SYS build\CPM3C.SYS build\CCP.COM src\bios\font51.bin src\bios\font32.bin src\bios\font64.bin src\bios\serif32.ch8 build\RAMDISK.FID build\date.com build\showxdpb.com build\dump.com build\setdef.com build\submit.com build\screen.com build\set24x80.com build\setkeys.com build\format.com build\diskcopy.com build\stat.com build\sysgen.com build\erase.com build\dir.com build\device.com build\edit.com build\undelete.com build\crc.com !REF_BINS! !EXTRA_FILES!
 if errorlevel 1 goto :fail
 
-python3 tools\mkdsk.py create build\cpm3-test.dsk --format 720k --boot build\bootsect720.bin --system build\loader720.bin --add build\CPM3.SYS build\CPM3C.SYS build\CCP.COM src\bios\font51.bin src\bios\font32.bin src\bios\font64.bin src\bios\serif32.ch8 build\RAMDISK.FID build\date.com build\showxdpb.com build\dump.com build\setdef.com build\submit.com build\screen.com build\set24x80.com build\setkeys.com build\format.com build\diskcopy.com build\stat.com build\sysgen.com build\erase.com build\dir.com build\device.com build\edit.com build\undelete.com build\crc.com build\bdostest.com build\xtetest.com build\disktest.com build\fixtest.com build\termtest.com build\systest.com build\regtest.com build\inptest.com build\biostest.com build\chaintst.com build\fonttest.com build\screenbm.com src\test\smoke.txt src\test\page.txt src\test\smoke.sub src\test\param.sub !PMAUTOAE_FILE! !REF_BINS! !EXTRA_FILES!
+python3 tools\mkdsk.py create build\cpm3-test.dsk --format 720k --boot build\bootsect720.bin --system build\loader720.bin --add build\CPM3.SYS build\CPM3C.SYS build\CCP.COM src\bios\font51.bin src\bios\font32.bin src\bios\font64.bin src\bios\serif32.ch8 build\RAMDISK.FID build\date.com build\showxdpb.com build\dump.com build\setdef.com build\submit.com build\screen.com build\set24x80.com build\setkeys.com build\format.com build\diskcopy.com build\stat.com build\sysgen.com build\erase.com build\dir.com build\device.com build\edit.com build\undelete.com build\crc.com build\bdostest.com build\xtetest.com build\disktest.com build\fixtest.com build\rsxtest.com build\rsxnext.com build\rsxbad.com build\termtest.com build\systest.com build\regtest.com build\inptest.com build\biostest.com build\chaintst.com build\fonttest.com build\screenbm.com src\test\smoke.txt src\test\page.txt src\test\smoke.sub src\test\param.sub !PMAUTOAE_FILE! !REF_BINS! !EXTRA_FILES!
 if errorlevel 1 goto :fail
 
 python3 tools\mkdsk.py create build\cpm3_720.dsk --format 720k --add src\test\hello16.txt

@@ -29,9 +29,7 @@ This document covers the BDOS, BIOS, terminal, and program conventions for writi
 0004h  db user_drive         ; high nibble = user, low nibble = drive;
                              ; written by the CCP at each prompt, not by the BDOS
 0005h  JP bdos               ; BDOS entry point
-0006h  dw bdos_vector        ; BDOS jump target AND the TPA memory
-                            ; ceiling (equals F600h / TPA_TOP).  CP/M 3
-                            ; programs read this to size the TPA.
+0006h  dw target             ; F600h or first RSX entry (page base + 6)
 0038h  JP isr_handler        ; IM 1 vector: common tick/motor ISR
 005Ch  FCB1 (36 bytes)       ; first filename argument
 006Ch  FCB2 (36 bytes)       ; second filename argument (overlaps FCB1 AL)
@@ -46,17 +44,15 @@ F600h  common memory starts  ; SCB/BIOS stubs, not usable by programs
 
 When a .COM program starts executing at 0100h:
 
-- **SP** = 0xF5FE (`TPA_TOP` - 2). The CCP pushes 0000h (the warm-boot
-  vector) as the program's return address, exactly like the CP/M 3 CCP, so
-  a transient can end with `RET`. The stack grows down into the TPA, so
-  memory at and above 0xF600 is off limits.
+- **SP** = 0xF5FE with no extensions, or two bytes below the first
+  reserved page. The CCP pushes 0000h as the return address so a transient
+  can finish with `RET`.
 - **C** = current default drive (0=A)
 - **Z80 interrupts**: Enabled, IM 1
 - **Page zero**: WBOOT at 0000h, 0003h reserved (always 0), user/drive at 0004h,
-  BDOS at 0005h. The word at 0006h is the BDOS entry (`bdos_vector`) and
-  also the memory ceiling: it equals 0xF600, like a real CP/M 3 where
-  `(0006h)` is `BDOS_base + 6`. Programs that compute their top of memory
-  from it (WordStar, MBASIC, Turbo Pascal, ...) stay below the common area.
+  BDOS at 0005h. The word at 0006h targets the first extension or the
+  fixed BDOS vector at F600h. Round it down to a page boundary for the
+  exclusive allocation limit, also published at SCB offset 62h.
 - **DMA address**: 0080h (default)
 - **FCB1** (005Ch): parsed first filename argument from command line
 - **FCB2** (006Ch): parsed second filename argument.  A name ends at a
@@ -69,15 +65,33 @@ When a .COM program starts executing at 0100h:
 
 ### COM file header (RSX-enabled programs)
 
-A .COM file whose first byte is `RET` (`0C9h`) carries a CP/M 3 COM header,
-as produced by `GENCOM` for programs with attached RSX modules.  The CCP's
-loader copies the file to 0100h; the header occupies 0100h-01FFh and the
-actual module starts at 0200h.  The loader then moves `comsize` (the word
-at 0101h) bytes from 0200h down to 0100h before starting the program, like
-the CP/M 3 `LOADER`.  **Attached RSX modules are not installed**: this
-system has no RSX chain, so SET.COM runs without its RSX.  The helper lives
-in common memory (`ccp_run_prog`) because the loaded program overwrites the
-CCP.
+The CCP recognises a 256-byte GENCOM header by a RET at offset 0 and
+a RET or in-header JP at offset 3. Other initial RETs execute normally.
+The word at offset 1 gives the host length in bytes. The loader reads only
+that module from file offset 0100h to address 0100h and clears the unused
+end of its last record. An initialisation JP runs at 0103h with the header
+mapped at 0100h before the host load.
+
+Each of up to 15 descriptors at offset 10h supplies a file offset, image
+length, nonbanked flag and eight-byte name. Images must be in ascending
+file order and fit with their relocation bitmaps below file offset 10000h.
+The +3 skips nonbanked-only attachments such as SET's DIRLBL. Each banked
+image starts on a new page. A set bitmap bit (high bit first) adds the
+destination page minus one to the corresponding byte.
+
+A call to 0005h enters the last installed RSX first. Prefix +06h jumps
+to its handler, +09h forwards to the next entry and +0Ch points back to
+the preceding entry (zero at the head). The LOADER page at F500h ends
+the chain with a jump to F600h. Header byte 0Dh set to FFh requests
+this page even without attachments. Internal host reads bypass all hooks.
+The CCP publishes the new head only when all host records have loaded.
+
+Warm boot reads the live removal flags at +0Eh. FFh removes an extension
+and 00h keeps it at its original address. A zero-length host can install
+extensions for the following program. The first warm start defers their
+removal. A gap above a survivor stays reserved until the lower pages are
+free. The last removal releases the LOADER page too. Duplicate names do
+not replace existing hooks. Each descriptor creates a separate instance.
 
 ### Exit Convention
 
@@ -90,8 +104,9 @@ Programs should close any open files before exiting (BDOS F16).
 
 ### TPA Size
 
-~61K available (0100h to F5FFh). The top of the TPA is fixed at 0xF600
-(the first byte of common memory); the word at 0006h is the BDOS entry.
+The maximum TPA spans 0100h to F5FFh. With extensions active the lowest
+resident page limits both the host and its entry stack. The loader leaves
+at least one 128-byte record for the stack.
 
 ### Cold start and PROFILE.SUB
 
@@ -543,7 +558,16 @@ BDOS restores the requested unit even when its drive parameters are cached.
   DE=0 means "nothing to load" and returns 0.
 - **Out**: A=0 (loaded to end of file) or 0xFE (load error)
 - **Note**: Reads 128-byte records sequentially to the address in the
-  FCB and restores the DMA address afterwards.
+  FCB and restores the DMA address afterwards. An absolute overlay must
+  fit between 0100h and the first reserved page. At the boundary a scratch
+  read distinguishes EOF from overflow. Earlier records remain loaded on
+  failure. PRL overlays are unsupported. DE=0 leaves cleanup to warm boot.
+
+#### F60 — Call Resident System Extension
+- **In**: DE points to the RSX parameter block. Its first two bytes are
+  the function and parameter count.
+- **Out**: The handling extension supplies the result. If every extension
+  forwards the request, the BDOS returns A=FFh.
 
 #### F98 — Clean Up Disc (CCP helper)
 - **Out**: A=0
@@ -1413,7 +1437,7 @@ div_hl_c:
 ```
 BDOS Entry:     CALL 5 (C=function, DE=param, returns A/HL)
 Warm Boot:      JP 0
-BDOS Address:   word at 0006h (BDOS jump target); TPA top = 0xF600
+BDOS Address:   word at 0006h (BDOS jump target), TPA top = target & FF00h
 
 Console:
   F1  = read char (echo)     F2  = write char

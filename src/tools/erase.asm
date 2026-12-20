@@ -44,7 +44,9 @@ count           equ 0x3C02         ; matched names in list (word)
 ; ==========================================================================
 ; Entry: read the command tail
 ; ==========================================================================
+WORK_END equ count + 2
 start:
+    include "tpa.inc"
     xor a
     ld (confirm), a
     ld (have_spec), a

@@ -73,7 +73,7 @@ COMMON_BASE equ 0xF600            ; Start of bank-3 common memory
 ; above the bitmap, attributes and the 24x80 buffer (LG_BUF, 5B00-62BF).
 ; See src/bios/screen5.zpa.
 SCREEN5_BASE equ 0x62C0           ; bank-5 screen code (mode 2, 4000-7FFF)
-; The loader stages CPM3C.SYS - the bank-5 screen code followed by the
+; The loader stages CPM3C.SYS - the screen code, GENCOM helper and
 ; common stub - straight into bank 5 at SCREEN5_BASE, so the screen code is
 ; already in place and init only copies the common stub out to F600.  The
 ; staging copy of the stub is dead once init has run.
@@ -83,7 +83,7 @@ TPA_TOP     equ COMMON_BASE       ; First byte of common memory = top of TPA
 RAMDISK_MSG equ 0x93E0            ; Status string embedded in RAMDISK.FID
 
 ; Bank-4 BIOS jump table base.  It must not overlap the IM 1 vector at
-; 0038h, so the table starts at 0040h and 0000-003F is page-zero/ISR space.
+; 0038h, so the table starts at 0040h and 0000-003F holds loader helpers and the ISR vector.
 BIOS4_BASE  equ 0x0040
 
 
@@ -109,7 +109,7 @@ _copy_sys_size equ system_image_end - system_image
 
     ; ---- Install common memory stub at COMMON_BASE (bank 3) ----
     ; The loader staged CPM3C.SYS in bank 5 at SYS2_STAGE: the bank-5 screen
-    ; code (already where it runs) and then the common stub.  Bank 5 is
+    ; code (where it runs), GENCOM helper and common stub.  Bank 5 is
     ; mapped here (mode 2) and never overlaps bank 3, so a plain LDIR is
     ; safe.
 _copy_common_size equ common_image_end - common_image
@@ -134,9 +134,53 @@ _copy_common_size equ common_image_end - common_image
 system_image:
     PHASE 0x0000
 
-; Reserve page zero (0000-003F) for the IM 1 vector at 0038; the BIOS
-; jump table starts at BIOS4_BASE so the vector cannot overwrite entries.
-    block BIOS4_BASE, 0
+; Bank 4 has its own low memory. Keep the IM 1 vector at 0038h free.
+    block 4, 0
+
+; Copy the immutable GENCOM helper from bank 5 (mode 2) to bank 0.
+;   In: system mode. Out: CCP helper ready, system mode restored.
+; @proc stage_rsx
+; @clobbers af,bc,de,hl
+; @end
+stage_rsx:
+    ld a, PAGING_SCREEN
+    ld (copy_xfer_b1 + 1), a
+    ld a, BANK0_1FFD
+    ld (copy_xfer_b2 + 1), a
+    ld hl, SYS2_STAGE + (rsx_image - screen5_image)
+    ld de, 0x1800
+    ld bc, rsx_image_end - rsx_image
+    jp copy_xfer
+
+;   In: f59_dest. Out: carry on invalid DMA, HL = destination or EOF probe.
+; @proc overlay_dma
+; @out af hl
+; @clobbers de
+; @end
+overlay_dma:
+    ld hl, (f59_dest)
+    ld a, h
+    or a
+    jr z, .invalid
+    ld de, 127
+    add hl, de
+    jr c, .invalid
+    ld a, (rsx_state+1)
+    cp h
+    ld hl, (f59_dest)
+    jr c, .probe
+    ret nz
+.probe:
+    ; An exact fit still needs one safe EOF read.
+    ld hl, xfer_staging
+    or a
+    ret
+.invalid:
+    scf
+    ret
+system_helpers_end:
+    assert $ <= 0x0038, "Bank 4 helpers overlap IM 1"
+    block BIOS4_BASE - $, 0
 
 ; ==========================================================================
 ; BIOS Jump Table — 33 entry points, 3 bytes each (JP addr)
@@ -336,6 +380,8 @@ warm_boot:
     ld de, CCP_ADDR                ; Dest: 0100h in bank 0
     ld bc, (LF_CCP_LEN)
     call copy_block_to_tpa(hl, de, bc)
+
+    call stage_rsx
 
     ; Set default DMA to 0080h
     ld bc, 0x0080
@@ -2584,6 +2630,12 @@ screen5_end:
     DEPHASE
 screen5_image_end:
 
+; Assembled for the TPA. Never executed in the screen mapping.
+rsx_image:
+    incbin "rsx.bin"
+rsx_image_end:
+    assert rsx_image_end - rsx_image <= 0x800, "RSX helper overlaps its header buffer"
+
 ; ######################################################################
 ; COMMON MEMORY STUB - Lives at F600-FDFF (bank 3, always visible)
 ; ######################################################################
@@ -2606,7 +2658,7 @@ common_image_end:
 ; ######################################################################
 
 ; The raw output is split into CPM3.SYS (everything up to screen5_image) and
-; CPM3C.SYS (bank-5 screen code + common stub) by tools/split_sys.py.
+; CPM3C.SYS (bank-5 screen code + GENCOM helper + common stub) by tools/split_sys.py.
 ; CPM3.SYS is loaded at C000, so the head still has to fit the bank-3 window;
 ; the common stub has its own F600-FDFF window, and CPM3C.SYS as a whole has
 ; to fit its bank-5 staging area.

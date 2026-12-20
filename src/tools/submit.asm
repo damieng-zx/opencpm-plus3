@@ -37,6 +37,9 @@ IN_BUF      equ 0x2000
 IN_MAX      equ 0x4000
 STACK_TOP   equ 0x1E00
 
+WORK_END equ IN_BUF + IN_MAX
+submit_start:
+    include "tpa.inc"
     ld sp, STACK_TOP
 
     ; The CCP leaves the first command-tail token as an FCB at 005C.
