@@ -927,6 +927,8 @@ ensure_sector:
     ld (deblock_drv), a
     ld a, b                    ; B = physical sector
     ld (_ens_psec), a          ; motor_on/fdc_seek/fdc_read_sector clobber BC
+    call boot_dir_hit          ; in the loader's directory copy?
+    jr z, .read_ok
 
     ; Derive physical cylinder+head from logical track and XDPB_SIDES.
     ; SS      (0): head = 0, cylinder = track
@@ -955,6 +957,7 @@ ensure_sector:
     call fdc_read_sector       ; Read sector into selected buffer
     ret nz                     ; Read failed — cache stays invalid
 
+.read_ok:
     ; Success — publish the cache key.
     ld a, (disk_drive)
     ld (deblock_drv), a
@@ -967,6 +970,56 @@ ensure_sector:
 
 .already_buffered:
     xor a                      ; Z flag, A=0 (success)
+    ret
+
+
+; ==========================================================================
+; boot_dir_hit — serve a boot-disc directory sector from the loader's copy
+;   In:  _ens_psec, disk_drive, disk_track, active_buf
+;   Out: Z = copied into the active buffer; NZ = not in the copy
+;   Clobbers: AF, BC, DE, HL
+;
+; While the BDOS logs A: in and the CCP starts (and runs PROFILE.SUB), the
+; directory is read three times, a sector at a time.  The BDOS's work
+; between sectors outlasts the gap before the next one, so on a real drive
+; each sector waits most of a revolution.  The loader leaves the whole
+; directory in bank 7 (hand_over_directory) and says where it came from
+; in LF_DIR_TRK/SEC/CNT.
+;
+; The copy is good until the disc can change.  Console input (a program
+; asking for another disc, or the first prompt), any XBIOS call, any
+; write and selecting C: (which owns bank 7) clear LF_DIR_CNT for good.
+; ==========================================================================
+; @proc boot_dir_hit
+; @out   zero
+; @clobbers af,bc,de,hl
+; @end
+boot_dir_hit:
+    ld a, (disk_drive)
+    ld hl, disk_track + 1
+    or (hl)                    ; drive A:, and a track below 256
+    jr nz, .miss
+    dec hl
+    ld a, (LF_DIR_TRK)
+    cp (hl)
+    ret nz
+    ld a, (_ens_psec)
+    ld hl, LF_DIR_SEC
+    sub (hl)                   ; A = sector index in the copy
+    inc hl
+    cp (hl)                    ; LF_DIR_CNT = 0 misses every sector
+    jr nc, .miss
+    add a, a                   ; two pages per sector
+    add a, BOOT_DIR >> 8
+    ld h, a
+    ld l, 0
+    ld de, (active_buf)
+    ld bc, 512
+    ldir
+    xor a                      ; Z = copied
+    ret
+.miss:
+    or 1                       ; NZ
     ret
 
 
@@ -1017,6 +1070,8 @@ flush_deblock_body:
     ld a, (deblock_dirty)
     or a
     ret z                      ; Not dirty, nothing to do
+    xor a
+    ld (LF_DIR_CNT), a         ; a write: the loader's directory copy is stale
 
     ; Re-derive cylinder+head from the drive that owns the buffered sector.
     ; (deblock_drv may differ from disk_drive if the user switched drives.)

@@ -30,6 +30,7 @@ PORT_1FFD   equ 0x1FFD
 PORT_ULA    equ 0xFE
 
 PAGING_M2   equ 0x0D          ; Special mode 2 + motor on
+PAGING_M3   equ 0x0F          ; Special mode 3 (bank 7 at 4000) + motor on
 
 ; DPB values
 DPB_OFF     equ 1             ; 1 reserved track
@@ -48,6 +49,11 @@ DIR_SECTORS equ 4             ; 64 directory entries
 BLK16       equ 0             ; 8-bit block numbers
 SIDED       equ 0             ; single sided
     ENDIF
+    IF BLK16
+SLOT_BYTES  equ 2             ; bytes per block-map slot
+    ELSE
+SLOT_BYTES  equ 1
+    ENDIF
 
 ; ==========================================================================
 ; Entry point
@@ -62,8 +68,9 @@ SIDED       equ 0             ; single sided
 
     ; Keep the loader stack clear of both the CPM3.SYS load range
     ; (C000-FFFF), the bank-6 font/CCP staging (8000-BFFF) and the
-    ; loader's own variables/dir_buffer.  0800 is free bank-4 RAM and is
-    ; overwritten only when init copies the system image down.
+    ; loader's own variables.  0800 is free bank-4 RAM and is overwritten
+    ; only when init copies the system image down; the directory cache
+    ; (DIR_CACHE) starts there and grows up, away from the stack.
     ld sp, 0x0800
     ; lint-exempt: 1ffd  ; no shadow exists yet - CPM3.SYS is not loaded
 
@@ -77,6 +84,7 @@ SIDED       equ 0             ; single sided
     ld de, XFER_ADDR
     ld bc, xfer_image_end - xfer_image
     ldir
+    call read_directory
 
     ; No fonts/CCP/FID found yet.  These flags live in bank 6 at A860 so
     ; they survive the system-image copy into bank 4.
@@ -164,6 +172,8 @@ SIDED       equ 0             ; single sided
     call load_file
     jp nz, load_error
 
+    call hand_over_directory
+
     ; Cyan border = done, jumping to BIOS
     ld a, 5
     out (PORT_ULA), a
@@ -171,9 +181,71 @@ SIDED       equ 0             ; single sided
 
 
 ; ==========================================================================
+; read_directory — read the whole directory into DIR_CACHE, once
+;   Out: returns only on success (a failed read goes to load_error)
+;   Clobbers: AF, BC, DE, HL
+;
+; Every file lookup scans the directory.  Reading it once, with one
+; command, saves each file a seek back to the directory track and a
+; revolution or more.  The directory is the first DIR_SECTORS sectors of
+; the first data track.
+; ==========================================================================
+DIR_CACHE equ 0x0800           ; bank 4 above the stack; free until init
+                               ; copies the system image into bank 4
+    assert DIR_SECTORS <= DPB_SPT, "the directory must fit on one track"
+    assert DIR_CACHE + DIR_SECTORS * 512 <= 0x4000, "directory cache must stay in bank 4"
+
+read_directory:
+    ld a, DPB_OFF
+    call seek_logical          ; the directory starts on the first data track
+    ld a, DIR_SECTORS
+    ld (run_len), a
+    ld a, 1                    ; from sector 1
+    ld de, DIR_CACHE
+    call fdc_read_to_de
+    jp nz, load_error
+    ret
+
+
+; ==========================================================================
+; hand_over_directory — leave the directory in bank 7 for the BIOS
+;   Clobbers: AF, BC, DE, HL
+;
+; While the BDOS logs A: in and the CCP starts, the BIOS reads the
+; directory three times, a sector at a time and a revolution per sector.
+; It serves those reads from this copy instead (boot_dir_hit in
+; fdc765.zpa).  Bank 7 is the C: RAM disc, which holds nothing before
+; boot: the copy goes after C:'s directory block, which rd_init writes
+; fresh, and in front of the signature at its top.
+; ==========================================================================
+BOOT_DIR equ 0x4400            ; bank 7 in mode 3; must match bios.zpa
+    assert BOOT_DIR + DIR_SECTORS * 512 <= 0x8000 - 8, "directory copy overlaps C:'s signature"
+
+hand_over_directory:
+    ; lint-exempt: 1ffd  ; no shadow exists yet - the BIOS has not started
+    ld bc, PORT_1FFD
+    ld a, PAGING_M3            ; bank 7 at 4000 for the copy
+    out (c), a
+    ld hl, DIR_CACHE
+    ld de, BOOT_DIR
+    ld bc, DIR_SECTORS * 512
+    ldir
+    ld bc, PORT_1FFD
+    ld a, PAGING_M2
+    out (c), a
+    ld a, DPB_OFF
+    ld (LF_DIR_TRK), a
+    ld a, 1                    ; read from sector 1 (read_directory)
+    ld (LF_DIR_SEC), a
+    ld a, DIR_SECTORS
+    ld (LF_DIR_CNT), a
+    ret
+
+
+; ==========================================================================
 ; find_extent — find the directory entry for one extent of a file
 ;   In:  (name_ptr) = 11-byte name, (want_ext) / (want_s2) = extent
-;   Out: HL = 32-byte entry in dir_buffer, Z = found; NZ = no more
+;   Out: HL = 32-byte entry in DIR_CACHE, Z = found; NZ = no more
 ;   Clobbers: AF, BC, DE, HL
 ;
 ; A file bigger than one extent's block map (16 slots on the 180K
@@ -181,18 +253,8 @@ SIDED       equ 0             ; single sided
 ; EX/S2 incremented, so the loader walks them in turn.
 ; ==========================================================================
 find_extent:
-    ld a, DPB_OFF
-    call seek_logical          ; the directory starts on the first data track
-    ld a, DIR_SECTORS
-    ld (dir_left), a
-    ld a, 1
-    ld (dir_sector), a
-.fe_sector:
-    ld a, (dir_sector)
-    call fdc_read_single       ; clobbers BC
-    jp nz, load_error
-    ld hl, dir_buffer
-    ld a, 16
+    ld hl, DIR_CACHE
+    ld a, DIR_SECTORS * 16     ; 16 entries per sector
     ld (entry_count), a
 .fe_entry:
     ld (entry_ptr), hl
@@ -246,13 +308,6 @@ find_extent:
     dec a
     ld (entry_count), a
     jr nz, .fe_entry
-    ld a, (dir_sector)
-    inc a
-    ld (dir_sector), a
-    ld a, (dir_left)
-    dec a
-    ld (dir_left), a
-    jr nz, .fe_sector
     or 1                       ; NZ = no more extents
     ret
 
@@ -284,7 +339,7 @@ load_file:
     ld (want_ext), a
 
     call find_extent
-    jr nz, .lf_missing
+    jp nz, .lf_missing
     push hl
     pop ix                     ; IX = directory entry
 
@@ -292,13 +347,16 @@ load_file:
     ld hl, (budget)
     ld a, h
     or l
-    jr z, .lf_done             ; budget exhausted
+    jp z, .lf_done             ; budget exhausted
     call block_number          ; DE = block number (0 = end of file)
     ld a, d
     or e
     jr z, .lf_next_extent      ; end of this extent's map
     ; DE * BLK_SECTORS = first absolute data-area sector of the block
     ex de, hl
+    inc hl
+    ld (run_next), hl          ; the block that would continue this run
+    dec hl
     add hl, hl
     IF BLK_SECTORS == 4
     add hl, hl
@@ -307,36 +365,66 @@ load_file:
     ld a, BLK_SECTORS
     ld (sect_left), a
 
-.lf_sector:
-    ld hl, (sector_num)
-    call read_one_sector
-    jp nz, load_error
-    ld hl, (sector_num)
-    inc hl
-    ld (sector_num), hl
-
-    ; 512 bytes of the budget used up
-    ld hl, (budget)
-    ld de, 0 - 512
-    add hl, de
-    ld (budget), hl
-    ld a, h
-    or l
-    jr z, .lf_done
-
-    ld a, (sect_left)
-    dec a
-    ld (sect_left), a
-    jr nz, .lf_sector
-
-    ; advance to the next block-number slot
-    IF BLK16
-    ld bc, 2
-    ELSE
-    ld bc, 1
-    ENDIF
+    ; A file is usually written in block order, so take every following
+    ; slot that holds the next block into the same run: read_run can then
+    ; read a whole track with one command.
+.lf_extend:
+    push ix
+    pop hl
+    ld de, (entry_ptr)
+    or a
+    sbc hl, de                 ; L = this slot's offset in the block map
+    ld a, l
+    cp 16 - SLOT_BYTES
+    jr nc, .lf_run             ; no slot after this one
+    ld bc, SLOT_BYTES
     add ix, bc
-    jr .lf_block
+    call block_number          ; DE = the next slot's block
+    ld hl, (run_next)
+    ld a, l
+    cp e
+    jr nz, .lf_unstep          ; not the next block, or the end of the map
+    ld a, h
+    cp d
+    jr nz, .lf_unstep
+    inc de
+    ld (run_next), de
+    ld a, (sect_left)
+    add a, BLK_SECTORS
+    ld (sect_left), a
+    jr .lf_extend
+.lf_unstep:
+    ld bc, 0 - SLOT_BYTES
+    add ix, bc                 ; back to the run's last slot
+
+.lf_run:
+    call read_run              ; A = sectors read
+    jp nz, load_error
+    ld b, a
+    ; 512 bytes of the budget per sector.  The budget is whole sectors, so
+    ; its low byte stays zero and the high byte drops by two per sector.
+    ld a, (budget + 1)
+    sub b
+    sub b
+    ld (budget + 1), a
+    jr z, .lf_done
+    ld a, (sect_left)
+    sub b
+    ld (sect_left), a
+    jr nz, .lf_run
+
+    ; advance to the next block-number slot; the map has 16 bytes
+    ld bc, SLOT_BYTES
+    add ix, bc
+    push ix
+    pop hl
+    ld de, (entry_ptr)
+    or a
+    sbc hl, de
+    ld a, l
+    cp 16
+    jp c, .lf_block
+    ; a full map: go on to the next extent
 
 .lf_next_extent:
     ; The map ran out of blocks.  Those blocks must hold every record the
@@ -367,7 +455,7 @@ load_file:
     jr nz, .lf_done
     push hl
     pop ix
-    jr .lf_block
+    jp .lf_block
 
 .lf_done:
     ld de, (load_dest)
@@ -421,6 +509,9 @@ font_table:
 ; Hand-off block for the OS: bank 6, outside the image.
 LF_FLAGS    equ 0xA860         ; bit 0=font51, 1=font32, 2=fid, 3=ccp, 4=font64
 LF_CCP_LEN  equ 0xA861         ; word: bytes staged at B000 (0 = no CCP)
+LF_DIR_TRK  equ 0xA863         ; logical track of the directory copy in bank 7
+LF_DIR_SEC  equ 0xA864         ; its first sector ID
+LF_DIR_CNT  equ 0xA865         ; its sectors (must match bios.zpa)
 ; Bank-5 staging for CPM3C.SYS (the bank-5 screen code, then the common
 ; stub).  Must match SYS2_STAGE in bios.zpa: the screen code runs where it
 ; lands, just above the 24x80 buffer (5B00-62BF), and the budget runs to
@@ -476,28 +567,74 @@ div_hl_c:
     ret
 
 
-; Helper: read one 512-byte sector to (load_dest), advance load_dest
-;   In: HL = absolute sector number in the data area
-;   Out: Z = success
+; read_run — read the next sectors of a run with one READ DATA
+;   In:  sector_num = first absolute data-area sector, sect_left = sectors
+;        left in the run, budget = bytes left, load_dest = destination
+;   Out: Z = success, A = sectors read, sector_num and load_dest moved past
+;        them; NZ = error
 ;   Clobbers: AF, BC, DE, HL
-read_one_sector:
+;
+; One command per sector misses the next sector on a 1:1 disc: the CPU
+; work between commands outlasts the 3 ms gap, and each sector then costs
+; a revolution.  One command for the rest of the track reads it all in
+; one turn.  The count stops at the end of the track, at the end of the
+; budget, and before the sector that would reach xfer_read at XFER_ADDR,
+; which fdc_read_common then reads on its own and bounces.
+read_run:
+    ld hl, (sector_num)
     ld c, DPB_SPT
     call div_hl_c              ; A = track offset, C = sector within track
     add a, DPB_OFF             ; A = logical track
     push bc                    ; Save C (sector) — fdc_seek clobbers BC  ; lint: ignore
     call seek_logical
     pop bc
+    ld a, DPB_SPT
+    sub c
+    ld b, a                    ; B = sectors to the end of the track
+    ld a, (sect_left)
+    cp b
+    jr nc, .track
+    ld b, a
+.track:
+    ld a, (budget + 1)
+    srl a                      ; whole sectors left in the budget
+    cp b
+    jr nc, .budget
+    ld b, a
+.budget:
+    ld hl, XFER_ADDR
+    ld de, (load_dest)
+    or a
+    sbc hl, de                 ; bytes from the destination up to xfer_read
+    ld a, h
+    srl a                      ; whole sectors that fit below it
+    jr nz, .room
+    inc a                      ; none: one sector, bounced
+.room:
+    cp b
+    jr nc, .count
+    ld b, a
+.count:
+    ld a, b
+    ld (run_len), a
     ld a, c
-    inc a                      ; Sector ID (1-based)
+    inc a                      ; R = first sector ID (1-based)
     ld de, (load_dest)
     call fdc_read_to_de
     ret nz                     ; Error
-    ; Advance load_dest by 512
+    ld a, (run_len)
+    ld c, a
+    ld b, 0
+    ld hl, (sector_num)
+    add hl, bc
+    ld (sector_num), hl
     ld hl, (load_dest)
-    ld de, 512
-    add hl, de
+    add a, a
+    add a, h                   ; + 512 bytes per sector
+    ld h, a
     ld (load_dest), hl
-    xor a                      ; Z = success
+    ld a, c                    ; A = sectors read
+    cp a                       ; Z = success
     ret
 
 load_dest:    dw 0
@@ -507,8 +644,6 @@ name_ptr:     dw 0
 entry_ptr:    dw 0
 sect_left:    db 0
 entry_count:  db 0
-dir_sector:   db 0
-dir_left:     db 0
 want_ext:     db 0
 cur_head:     db 0
 
@@ -549,16 +684,9 @@ fdc_seek:
     ret
 
 
-; fdc_read_single — Read one 512-byte sector into dir_buffer
-;   In: A = sector ID
-;   Out: Z = success, NZ = error
-;   Clobbers: AF, BC, DE, HL
-fdc_read_single:
-    ld hl, dir_buffer
-    jr fdc_read_common
-
-; fdc_read_to_de — Read one 512-byte sector to address in DE
-;   In: A = sector ID, DE = destination
+; fdc_read_to_de — Read run_len sectors from one track to address in DE
+;   In: A = first sector ID, DE = destination, run_len = sectors (only one
+;       when the run would reach XFER_ADDR)
 ;   Out: Z = success, NZ = error
 ;   Clobbers: AF, BC, DE, HL
 fdc_read_to_de:
@@ -585,15 +713,19 @@ fdc_read_common:
     ld a, 2
     call fdc_send              ; N = 512
     pop af
-    call fdc_send              ; EOT = same sector
+    ld hl, run_len
+    add a, (hl)
+    dec a
+    call fdc_send              ; EOT = the run's last sector
     ld a, 0x2A
     call fdc_send              ; GPL
     ld a, 0xFF
     call fdc_send              ; DTL
 
-    ; Read 512 bytes with the loop in bank 3.  A sector bound for the top
-    ; of bank 3 would overwrite that loop, so it goes through dir_buffer and
-    ; is copied up once the read is over (see XFER_ADDR).
+    ; Read the run with the loop in bank 3.  A sector bound for the top of
+    ; bank 3 would overwrite that loop, so it goes through bounce_buffer and is
+    ; copied up once the read is over (see XFER_ADDR); read_run sends such a
+    ; sector on its own.
     pop hl                     ; Destination
     ld de, 0                   ; no copy afterwards
     push hl
@@ -602,9 +734,12 @@ fdc_read_common:
     pop hl
     jr nc, .direct
     ex de, hl                  ; DE = destination to copy to afterwards
-    ld hl, dir_buffer
+    ld hl, bounce_buffer
 .direct:
     ld (bounce_dest), de       ; 0 = read in place
+    ld a, (run_len)
+    add a, a
+    ld d, a                    ; D = 256-byte pages, two per sector
     call XFER_ADDR
 
     ; Read 7 result bytes — save ST0/ST1 before fdc_recv clobbers BC
@@ -629,7 +764,7 @@ fdc_read_common:
     ld a, d
     or e
     ret z                      ; read in place: Z = no errors
-    ld hl, dir_buffer
+    ld hl, bounce_buffer
     ld bc, 512
     ldir                       ; overwrites the bank-3 loop (see XFER_ADDR)
     xor a                      ; Z = no errors
@@ -638,8 +773,8 @@ fdc_read_common:
     or 1                       ; NZ = error
     ret
 
-; xfer_read — the data phase of one 512-byte READ DATA, run from bank 3
-;   In:       HL = destination
+; xfer_read — the data phase of one READ DATA, run from bank 3
+;   In:       HL = destination, D = 256-byte pages to read
 ;   Out:      HL = first byte past the data read
 ;   Clobbers: AF, BC, DE, HL
 ;
@@ -651,10 +786,9 @@ fdc_read_common:
 ;
 ; XFER_ADDR sits above everything the loader stages except the last sector
 ; of CPM3.SYS (FE00-FFFF).  fdc_read_common reads that sector into
-; dir_buffer and copies it up after the result phase.  It is always the
-; last read: it uses up the final 512 bytes of the 16K budget, so
-; load_file stops without reading the directory again, and CPM3.SYS is
-; the last file loaded.  The copy overwriting this loop is therefore
+; bounce_buffer and copies it up after the result phase.  It is always
+; the last read: it uses up the final 512 bytes of the 16K budget, so
+; load_file stops there, and CPM3.SYS is the last file loaded.  The copy overwriting this loop is therefore
 ; harmless.
 XFER_ADDR equ 0xFF80
 
@@ -662,7 +796,7 @@ xfer_image:
     PHASE XFER_ADDR
 xfer_read:
     ld bc, PORT_FDC_ST
-    ld de, 0x0200              ; D = two pages, E wraps after 256 bytes
+    ld e, 0                    ; E wraps after 256 bytes
 .byte:
     in a, (c)
     jp p, .byte                ; RQM = 0: not yet
@@ -710,6 +844,8 @@ fdc_recv:
 ; Variables
 cur_track: db 0xFF             ; Cached cylinder position
 bounce_dest: dw 0              ; where a bounced sector goes (0 = none)
+run_len:   db 1                ; sectors in the current READ DATA
+run_next:  dw 0                ; block that would extend the current run
 
-; 512-byte buffer for directory sector reads
-dir_buffer: ds 512
+; A sector that would overwrite xfer_read is read here first
+bounce_buffer: ds 512

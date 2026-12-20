@@ -59,7 +59,11 @@ class LoaderFormats(unittest.TestCase):
                            self.loader.index("block_number:")]
         self.assertIn("and 0xFE", body)
         self.assertIn("ld c, 0", body)
-        self.assertIn("0 - 512", body)
+        # Two pages per sector come off the budget's high byte.
+        self.assertRegex(body, r"ld a, \(budget \+ 1\)\s+sub b\s+sub b")
+        # A run never reads more whole sectors than the budget has left.
+        run = self.loader[self.loader.index("read_run:"):self.loader.index("load_dest:")]
+        self.assertRegex(run, r"ld a, \(budget \+ 1\)\s+srl a[^\n]*\s+cp b\s+jr nc, \.budget\s+ld b, a")
 
     def test_boot_sector_declares_each_layout(self):
         boot = source("src/boot/bootsect.asm")

@@ -57,6 +57,10 @@ CCP_ADDR    equ 0x0100            ; CCP loads here in TPA
 CCP_STAGE   equ 0xB000            ; Staged CCP image (bank 6)
 LF_FLAGS    equ 0xA860            ; loader: which files it staged (bank 6)
 LF_CCP_LEN  equ 0xA861            ; loader: staged CCP length word (bank 6)
+LF_DIR_TRK  equ 0xA863            ; loader: logical track of its directory copy
+LF_DIR_SEC  equ 0xA864            ; loader: first sector ID of the copy
+LF_DIR_CNT  equ 0xA865            ; loader: sectors in it; 0 = boot is over
+BOOT_DIR    equ 0x4400            ; the copy, in bank 7 (loader.asm)
 CCP_MAX_BLK equ 4                 ; 1K blocks staged (the whole B000-BFFF window)
 ; F10's previous line (^W recall): a length byte and up to 255 characters
 ; in the last 256 bytes of the CCP window.  CCP.COM must end below it
@@ -397,6 +401,8 @@ con_status:
 ; @clobbers af,bc,de,hl
 ; @end
 con_in:
+    xor a
+    ld (LF_DIR_CNT), a             ; console input: boot is over (boot_dir_hit)
     ld a, (subin_active)
     or a
     jr z, .keyboard
@@ -633,6 +639,8 @@ sel_disk:
     ld a, h
     or l
     jr z, .bad_drive
+    xor a
+    ld (LF_DIR_CNT), a             ; C: owns bank 7 from here (boot_dir_hit)
     ld a, 2
     ld (disk_drive), a
     ret
@@ -813,6 +821,12 @@ bios_time:
 ; @clobbers
 ; @end
 xbios_handler:
+    ; A program driving the disc itself (DD_WRITE, DD_FORMAT, ...) may
+    ; change the directory under the loader's copy: drop it.
+    push af
+    xor a
+    ld (LF_DIR_CNT), a
+    pop af
     ; IDs run 0x80..0xE9 in steps of 3 (the +3 XBIOS jump block).  Turn
     ; the ID into a table slot without touching BC/DE/HL, which carry the
     ; call's arguments: L counts the steps of 3 and the remainder must be
