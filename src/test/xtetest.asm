@@ -393,6 +393,10 @@ start:
     ld a, (0xD100)              ; routine's input pass-through flag
     cp 1
     jr nz, .t7_fail
+    ld a, (ours)
+    or a
+    call nz, test_font_callbacks
+    jr nz, .t7_fail
     ld de, msg_ok
     jr .t7_print
 .t7_fail:
@@ -2750,6 +2754,94 @@ check_boot_spec:
 .cbs_bad:
     or 1                        ; NZ
     ret
+
+
+; ============================================================
+; Test 7 font callbacks — exercise the copies without a third-party COM.
+;   In:       userf_dw = SCR_RUN_ROUTINE
+;   Out:      Z if a partial copy crossed the 32/51 boundary correctly
+;   Clobbers: AF, BC, DE, HL, IX, IY, C000-D00F and E000-EFFF
+test_font_callbacks:
+    ld hl, .pair
+    ld de, 0xD001
+    ld bc, .pair_end - .pair
+    ldir
+    ld bc, 0xD001
+    call userf_trampoline       ; read both fonts into C000-CFFF
+    ld hl, 0xC000
+    ld de, 0xE000
+    ld bc, 4096
+    ldir                        ; keep a copy for restoration
+
+    ld hl, .partial
+    ld de, 0xC000
+    ld bc, .partial_end - .partial
+    ldir
+    ld hl, 0xE000
+    ld de, 0xC080
+    ld bc, 2064
+    ldir
+    ; Change the last wide byte, the first narrow byte and one beyond
+    ; the requested range. Only the first two should be installed.
+    ld hl, 0xC87F
+    call .invert
+    inc hl
+    call .invert
+    ld hl, 0xC888
+    call .invert
+    ld bc, 0xC000
+    call userf_trampoline
+    ld bc, 0xD001
+    call userf_trampoline
+    ld a, (0xE7FF)
+    cpl
+    ld hl, 0xC7FF
+    cp (hl)
+    jr nz, .restore
+    ld a, (0xE800)
+    cpl
+    inc hl
+    cp (hl)
+    jr nz, .restore
+    ld a, (0xE808)
+    ld hl, 0xC808
+    cp (hl)
+.restore:
+    push af
+    ld hl, 0xE000
+    ld de, 0xC000
+    ld bc, 4096
+    ldir
+    xor a
+    ld (0xD00B), a              ; NOP selects install
+    ld bc, 0xD001
+    call userf_trampoline
+    pop af
+    ret
+.invert:
+    ld a, (hl)
+    cpl
+    ld (hl), a
+    ret
+
+    ; SCR_RUN_ROUTINE fixtures at D001h and C000h respectively.
+.pair:
+    push bc
+    ld bc, 4096
+    ld de, 0x3000
+    ld hl, 0xC000
+    ex de, hl
+    ldir
+    pop bc
+    ret
+.pair_end:
+.partial:
+    ld bc, 2056
+    ld de, 0x3000
+    ld hl, 0xC080
+    ldir
+    ret
+.partial_end:
 
 
 ; ============================================================

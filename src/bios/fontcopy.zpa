@@ -1,0 +1,167 @@
+; Compatibility with John Elliott's PSF2AMS and SETFONT. The +3 XBIOS
+; screen environment has a 4K font pair at 3000h. Here that range holds
+; live BDOS code. Recognise only the known callbacks, including their
+; common-memory addresses and operands. Never patch the caller's code.
+; Bank 5 is already visible throughout SCR_RUN_ROUTINE.
+
+; @proc font_target_b5
+; @param %entry:u16 bc       ; requested SCR_RUN_ROUTINE address
+; @out bc                    ; original entry or bank-5 replacement
+; @clobbers
+; @end
+font_target_b5:
+    push af
+    push hl
+    push de
+    ld hl, 0xC000
+    or a
+    sbc hl, bc
+    jr nz, .setfont
+
+    ; PSF2AMS and SETFONT self-loaders: variable count at C001h.
+    ld hl, 0xC000
+    ld a, (hl)
+    cp 0x01                    ; LD BC,count
+    jr nz, .done
+    ld hl, 0xC003
+    ld de, .addresses
+    ld a, 6
+    call font_match_b5
+    jr nz, .done
+    ld a, (hl)
+    cp 0x7E                    ; 16-row variant starts with LD A,(HL)
+    ld a, 3
+    jr nz, .check
+    ld de, .tall
+    ld a, 16
+.check:
+    call font_match_b5
+    jr nz, .done
+    ld bc, psf_copy_b5
+    jr .done
+
+.setfont:
+    ; SETFONT v1.02 exchanges source and destination for readback.
+    ld hl, 0xD001
+    or a
+    sbc hl, bc
+    jr nz, .done
+    ld hl, 0xD001
+    ld de, .pair
+    ld a, 10
+    call font_match_b5
+    jr nz, .done
+    ld a, (hl)
+    or a                       ; NOP on install
+    jr z, .tail
+    cp 0xEB                    ; EX DE,HL on readback
+    jr nz, .done
+.tail:
+    inc hl
+    ld a, 4
+    call font_match_b5
+    jr nz, .done
+    ld bc, setfont_copy_b5
+.done:
+    pop de
+    pop hl
+    pop af
+    ret
+
+    ; Signature data only. Variable operands are checked separately.
+.addresses:
+    db 0x11,0x00,0x30, 0x21,0x80,0xC0  ; destination 3000h, source C080h
+    db 0xED,0xB0,0xC9                  ; LDIR / RET
+.tall:
+    db 0x7E,0x23,0xB6,0x23,0x12,0x13,0x0B,0x78
+    db 0xB1,0xC8,0x0B,0x78,0xB1,0xC8,0x18,0xF0
+.pair:
+    db 0xC5, 0x01,0,0x10, 0x11,0,0x30, 0x21,0,0xC0
+    db 0xED,0xB0,0xC1,0xC9
+
+; @proc font_match_b5
+; @param %routine:u16 hl
+; @param %signature:u16 de
+; @param %count:u8 a
+; @out hl                    ; next byte after match
+; @out de                    ; next signature byte
+; @out af                    ; Z if all bytes matched
+; @clobbers
+; @end
+font_match_b5:
+    push bc
+    ld b, a
+.loop:
+    ld a, (de)
+    cp (hl)
+    jr nz, .end
+    inc hl
+    inc de
+    djnz .loop
+.end:
+    pop bc
+    ret
+
+; @proc psf_copy_b5
+;   In: C001h = byte count, C080h = bitmap data in glyph order.
+;   Out: wide font followed by narrow font, partial loads start at code 0.
+; @clobbers af,bc,de,hl
+; @end
+psf_copy_b5:
+    ld bc, (0xC001)
+    ld a, (0xC009)
+    cp 0x7E
+    jr nz, .check
+    srl b                      ; two source rows per output row
+    rr c
+    ret c
+.check:
+    dec bc
+    ld a, b
+    cp 0x10                    ; accept 1..4096 output bytes only
+    ret nc
+    inc bc
+    ld hl, 0xC080
+    ld de, 0x8800              ; 32 columns
+.row:
+    ld a, (0xC009)
+    cp 0x7E
+    ld a, (hl)
+    inc hl
+    jr nz, .store
+    or (hl)
+    inc hl
+.store:
+    ld (de), a
+    inc de
+    ld a, d
+    cp 0x90                    ; skip RAMDISK.FID at 9000h
+    jr nz, .next
+    ld d, 0x80                 ; 51 columns
+.next:
+    dec bc
+    ld a, b
+    or c
+    jr nz, .row
+    ret
+
+; @proc setfont_copy_b5
+;   In: D00Bh = direction, C000h = 4K buffer in wide/narrow order.
+;   Out: both fonts installed or returned in the buffer.
+; @clobbers af,bc,de,hl
+; @end
+setfont_copy_b5:
+    ld hl, 0xC000
+    ld de, 0x8800
+    call .half
+    ld hl, 0xC800
+    ld de, 0x8000
+.half:
+    ld bc, 0x0800
+    ld a, (0xD00B)
+    or a
+    jr z, .copy
+    ex de, hl
+.copy:
+    ldir
+    ret

@@ -144,11 +144,11 @@ addresses before computing the file offsets.
 
 | Region                  | Used   | Window               | Slack |
 |-------------------------|--------|----------------------|-------|
-| `CPM3.SYS` head         | 16,296 | 16,384 (`C000-FFFF`) | 88    |
+| `CPM3.SYS` head         | 16,293 | 16,384 (`C000-FFFF`) | 91    |
 | common stub             | 2,032  | 2,048 (`F600-FDFF`)  | 16    |
-| bank-5 screen code      | 3,393  | 7,488 (`62C0-7FFF`)  | 4,095 |
+| bank-5 screen code      | 3,624  | 7,488 (`62C0-7FFF`)  | 3,864 |
 | GENCOM helper           | 867    | 2,048 (`1800-1FFF`)  | 1,181 |
-| `CPM3C.SYS` (combined)  | 6,292  | 7,168 (staging)      | 876   |
+| `CPM3C.SYS` (combined)  | 6,523  | 7,168 (staging)      | 645   |
 | `CCP.COM` before history | 3,547 | 3,840 (`B000-BEFF`)  | 293   |
 | loader (180K)           | 1,605  | 8,704 (17 sectors)   | 7,099 |
 | loader (720K, `-DDS720`)| 1,616  | 8,704 (17 sectors)   | 7,088 |
@@ -173,7 +173,10 @@ with a final `jp _page_out`, never by calling something that switches banks.
 The smoke test checks that bank 5 still matches `CPM3C.SYS` byte for byte after
 the application tests.  Programs that page bank 5 in themselves
 (`SCR_RUN_ROUTINE` callers) must not write above `5AFF`, which is where the
-24x80 buffer starts.
+24x80 buffer starts. `src/bios/fontcopy.zpa` also runs in bank 5,
+while `SCR_RUN_ROUTINE` has the screen mapped. It recognises the
+[PSF2AMS and SETFONT callbacks](cpm-plus-xbios.md) and transfers their
+font data directly between common memory and bank 6.
 
 The floppy driver's data loops, `fdc_exec_rd` and `fdc_exec_wr`, are the
 exception: they are in the common stub, because there the cost of a fetch

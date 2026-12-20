@@ -612,13 +612,37 @@ hosts runnable self-extracting +3 utilities:
 - [CRTPLSEA.COM](https://www.seasip.info/Cpm/software/crtplsea.com) — enhanced screen driver
 - [FSWPSEA.COM](https://www.seasip.info/Cpm/software/fswp_sea.com) — file sweep
 - [NEWDRV2.ZIP](https://www.seasip.info/Cpm/software/newdrv2.zip) — extra drive support
-- [SETFONT.ARC](https://www.seasip.info/Cpm/software/setfont.arc) — font editor
+- [SETFONT 1.02](https://www.seasip.info/Unix/PSF/Amstrad/Setfont/) — [font transfer checks](#amstrad-fonts)
 
 Advanced +3 tests:
 
 - [ZPM3N10.ARC](http://www.retroarchive.org/cpm/cdrom/DEMON/ZPM3N10.ARC)
 - [ZCCP0293.ARC](http://www.retroarchive.org/cpm/cdrom/DEMON/ZCCP0293.ARC)
 - `DU54` disk utility, linked from the seasip page; needs PMEXT.
+
+### Amstrad fonts
+
+For a manual zx84 check, use the ZIP distribution on [John Elliott’s
+Setfont page](https://www.seasip.info/Unix/PSF/Amstrad/Setfont/). Stage
+`SETFONT.COM`, `BOLD.COM`, `BOLD.UDG` and `BOLD.PSF` on a scratch copy of
+the 720K test disc under `references/`. Run `SETFONT BACKUP.UDG /S`,
+`SETFONT NEWFONT.COM /S /Z`, `SETFONT BOLD.UDG`, `SETFONT BACKUP.UDG`,
+`BOLD` and `NEWFONT`. Both restores should reproduce the boot fonts.
+Compare the first 2K of `BOLD.UDG` with bank 6 at `8800` and the second
+2K at `8000` after each bold load. `SCREEN 32 BOLD.PSF` and
+`SCREEN 51 BOLD.PSF` load those same halves independently.
+
+For the [gallery](compatibility.md#screen-fonts), put a short text sample
+in `SAMPLE.TXT`. At each width, run `TYPE SAMPLE.TXT`, `BOLD` and
+`TYPE SAMPLE.TXT` again. Restore the backup between captures. For the
+SETFONT comparison, run `SETFONT RESET.UDG /S`, then display the sample
+after `SETFONT BOLD.UDG` and again after `SETFONT RESET.UDG`.
+
+[PSF Tools 1.1.3](https://www.seasip.info/Unix/PSF/) supplies the
+PSF2AMS loader headers in `tools/psfcom8.bin` and `tools/psfcom16.bin`.
+Tests with those headers cover a single wide font, a partial second font
+and a 16-row pair. Verify that `RAMDISK.FID` at `9000` and the 64-column
+font at `9400` remain intact.
 
 ### Bulk archives and disk-image sources
 

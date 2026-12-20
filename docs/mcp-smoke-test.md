@@ -195,11 +195,13 @@ and after the application tests (nothing may write into it), and `init`
 copies the common stub behind it to F600h. `SCREEN 64` is checked against the
 font binary pixel-for-pixel (two 4-pixel glyphs per attribute cell) and `DIR`
 must switch to four entries per line. On a scratch disc, `run_screen_fonts`
-loads the bundled `SERIF32.CH8` and 96- and 256-glyph test fonts, then
+loads the bundled `SERIF32.CH8` and CH8, PSF1 and PSF2 test fonts, then
 compares all three bank-6 fonts after each command. It checks the prompt
 pixels at 64 columns for both nibble alignments and the original mirrored
-font. Short fonts must preserve codes outside 32–127. A missing file,
-invalid length or extra argument must leave the fonts and width unchanged.
+font. Short fonts must preserve codes outside 32–127. The PSF checks cover
+both halves of a 512-glyph 16-row pair, an extended PSF2 header and a
+Unicode table. Invalid widths, truncated files, missing files and extra
+arguments must leave the fonts and width unchanged.
 
 The runner also runs `SUBMIT SMOKE.SUB`, the
 implicit `SMOKE` -> `SUBMIT SMOKE.SUB` chain, the missing-file path,
@@ -569,6 +571,12 @@ and leaves:
 - `5Ah` in the screen attribute plane (bank 5, `5800h`-`5AFFh`); it is
   written to the bottom-right cell (`1AFFh`/`5AFFh`) and may scroll
 - `01h` in the common-memory flag at `D100h`
+
+On OpenCP/M, test 7 also saves both fonts via a SETFONT-style callback,
+copies 2,056 bytes through the PSF2AMS interface and checks the last wide
+byte, the first narrow byte and a byte beyond the requested range. It
+restores the saved pair. The runner compares all 4K against the initial
+fonts before sending the keyboard input for test 19.
 
 Test 8 runs the phase-1 disc calls: it loads the standard XDPB template to
 `D200h`, spins the motor up, seeks track 0, reads the first sector ID and

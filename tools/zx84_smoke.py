@@ -664,6 +664,7 @@ class Smoke:
     def run_xtetest(self) -> None:
         """Exercise the XBIOS TE calls and their register contracts."""
         self.log("XTETEST")
+        fonts = self.memory(6, 0x8000, 4096)
         start = len(self.history)
         self.mcp.call("type", {"text": "XTETEST"})
         self.mcp.call("key", {"name": "enter"})
@@ -674,6 +675,8 @@ class Smoke:
         attrs = self.memory(5, 0x5800, 768)
         if 0x5A not in attrs:
             raise SmokeError("SCR_RUN_ROUTINE screen marker 5A not found")
+        if len(fonts) != 4096 or self.memory(6, 0x8000, 4096) != fonts:
+            raise SmokeError("SCR_RUN_ROUTINE did not restore both fonts")
         flag = self.memory(3, 0xD100, 1)[0]
         if flag != 1:
             raise SmokeError(
@@ -3337,13 +3340,30 @@ class Smoke:
         left = bytes(row ^ 0x10 if row else 0 for row in source)
         right = bytes(row >> 4 for row in source[speccy])
         full = (bios / "serif32.ch8").read_bytes()
+
+        def psf2(rows: bytes, width: int) -> bytes:
+            # A 48-byte header exercises the bitmap offset, not just the
+            # standard 32-byte header. A mapping follows the glyphs.
+            fields = (0x864AB572, 0, 48, 1, len(rows) // 8, 8, 8, width)
+            return (b"".join(n.to_bytes(4, "little") for n in fields)
+                    + bytes(16) + rows + b"\xff" * (len(rows) // 8))
+
+        # Both rows contribute to each byte of this paired 8x16 PSF1.
+        pair = bytes(expected[32]) + left
+        tall = b"\x36\x04\x01\x10" + bytes(
+            x for row in pair for x in (row & 0xAA, row & 0x55))
         image = mkdsk.DSKImage().load(self.dsk)
         for name, data in (("LEFT.CH8", left),
                            # A stray left pixel must not decide the alignment.
                            ("RIGHT.CH8", b"\x80" + right[1:]),
                            ("LEFT96.CH8", left[speccy]),
                            ("SHORT.CH8", right[:-128]),
-                           ("LONG.CH8", full + bytes(128))):
+                           ("LONG.CH8", full + bytes(128)),
+                           ("PAIR.PSF", tall),
+                           ("SMALL.PSF", psf2(left[speccy], 4)),
+                           ("WIDE.PSF", psf2(full, 8)),
+                           ("BAD.PSF", psf2(left[speccy], 0x104)),
+                           ("CUT.PSF", psf2(left[speccy], 4)[:768])):
             if not image.add_cpm_file(name, data):
                 raise SmokeError(f"cannot stage {name} for SCREEN")
 
@@ -3383,6 +3403,17 @@ class Smoke:
             check("64 SHORT.CH8", 51, "768 or 2048")
             check("64 LONG.CH8", 51, "768 or 2048")
             check("64 LEFT.CH8 EXTRA", 51, "Usage")
+            check("64 BAD.PSF", 51, "Invalid or unsupported PSF")
+            check("32 CUT.PSF", 51, "Invalid or unsupported PSF")
+            expected[32][:] = pair[:2048]
+            check("32 PAIR.PSF", 32)
+            expected[51][:] = pair[2048:]
+            check("51 PAIR.PSF", 51)
+            expected[32][:] = full
+            check("32 WIDE.PSF", 32)
+            expected[64][speccy] = bytes(row | (row >> 4) for row in left[speccy])
+            check("64 SMALL.PSF", 64)
+            self.check_bank5_code("after custom fonts")
 
     def run_fonttest(self) -> None:
         """FONTTEST: the character-set proof sheet in all three widths."""

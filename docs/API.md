@@ -840,11 +840,21 @@ with the text.  The font covers the full 256-code character set, so
 box drawing, accents and symbols display in this mode as in 51 and 32
 columns.
 
-`SCREEN n file` loads a raw CH8 font for the selected physical width before
-calling BIOS fn 32. Six 128-byte records replace codes 32–127 and sixteen
-replace codes 0–255. A read failure or any other record count leaves the
-fonts and width unchanged. Each glyph has eight bytes, top row first.
-The 32- and 51-column modes use the bytes as supplied, with 51-column
+`SCREEN n file` validates the file before changing the selected physical
+font and calling BIOS fn 32. Files other than `.PSF` are raw CH8, one
+byte per row, top row first. Six 128-byte records replace codes 32–127
+and sixteen replace codes 0–255. Other CH8 lengths are rejected.
+
+`.PSF` selects uncompressed PSF1 or PSF2 version 0. The PSF2 header must
+fit in the first 128-byte record. Glyphs are 1–8 pixels wide and 8 or 16
+rows high. Each adjacent pair of rows in a 16-row glyph is ORed together.
+The loader uses glyph indices, ignoring any trailing Unicode table.
+96 and 256 glyphs map as for CH8. In a 512-glyph +3 pair, 51 columns uses
+the second half and 32 or 64 columns uses the first. Only the selected
+font changes. Read errors, invalid headers and incomplete bitmap records
+leave all fonts and the width unchanged.
+
+The 32- and 51-column modes use the row bytes directly, with 51-column
 pixels in bits 7–3. For 64 columns, `SCREEN` counts nonzero high and low
 nibbles across codes 32–127. It duplicates the more frequent side into
 both halves of each supplied byte, choosing the high side on a tie.

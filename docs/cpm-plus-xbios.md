@@ -73,7 +73,7 @@ TE entries are `0x00BF` (`TE_ASK`), `0x00C2` (`TE_RESET`), `0x00C5`
 | `0xE0` | `KM_SET_SPEED` | H = start-up delay, L = repeat speed (50 Hz scans; 0 = 256) | Sets the keyboard repeat timings.  AF corrupt; all other registers preserved. |
 | `0xE3` | `CD_VERSION` | - | A = 3 (machine type), BC = `0x0009` (version 0.9; Locomotive's reports 1.0). |
 | `0xE6` | `CD_INFO` | - | A = `0FFh` if a second drive is fitted (SENSE DRIVE STATUS for unit 1 shows the drive's two-sided line), else 0, B = 8 (16K banks), C = 0 (no serial), D = 0, E = `0x15` (D and E are corrupt on the +3 per the manual), HL = empty buffer table in common memory (single `0xFF` terminator). |
-| `0xE9` | `SCR_RUN_ROUTINE` | BC = routine address, DE/HL/IX/IY = arguments | Runs the routine with the screen (bank 5) paged in at 4000h.  Returns AF/DE/HL/IX/IY as the routine left them and BC corrupt.  The routine must live in common memory (`C000-F5FF`) and must not call BDOS/BIOS: those switch back to TPA/system mode and page the screen out. |
+| `0xE9` | `SCR_RUN_ROUTINE` | BC = routine address, DE/HL/IX/IY = arguments | Runs the routine with the screen (bank 5) paged in at 4000h. Recognised PSF2AMS and SETFONT copies use the font slots described below.  Returns AF/DE/HL/IX/IY as the routine left them and BC corrupt.  The routine must live in common memory (`C000-F5FF`) and must not call BDOS/BIOS: those switch back to TPA/system mode and page the screen out. |
 | other | - | - | A = `0xFF` (unknown). |
 
 ## Not implemented / limitations
@@ -129,6 +129,23 @@ The +3 memory map used here pages bank 5 (the screen) over `4000-7FFF` in
 screen mode, so the rest of the TPA is not visible while the routine runs.
 Routines that call BDOS or BIOS also leave screen mode and will not see the
 screen afterwards, so keep the routine a leaf.
+
+In the Locomotive screen environment the 32- and 51-column fonts occupy
+`3000–37FF` and `3800–3FFF`. This range holds BDOS code here.
+`SCR_RUN_ROUTINE` checks the entry address and instruction bytes of two
+known font callbacks before calling them.
+
+- At `C000`, PSF2AMS and SETFONT self-loaders copy from `C080` with the
+  byte count at `C001`. The 16-row PSF2AMS variant ORs adjacent row pairs.
+  A copy starts at code zero and can stop partway through either font.
+  The handler ignores zero or excessive lengths and odd 16-row byte counts.
+- At `D001`, SETFONT 1.02 transfers both fonts to or from a 4K buffer at
+  `C000`. Its direction byte at `D00B` selects install or readback.
+
+These transfers use `8800` for the wide font and `8000` for the narrow
+one in bank 6. They preserve the selected width and the 64-column font.
+Other routines execute normally. There is no general mapping of the
+Locomotive font addresses, so custom loaders must use our font slots.
 
 Screen control is otherwise available through the normal BIOS console/scroll
 functions and the VT52-style escape sequences documented in
