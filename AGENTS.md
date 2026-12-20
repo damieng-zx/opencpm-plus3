@@ -426,7 +426,21 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   `DD_READ_SECTOR`/`DD_WRITE` copy track by track (formatting each target
   track just before its data, so the target needs no pre-format and the
   interleave/skew are preserved) and `DD_CHECK_SECTOR` reads every written
-  track back; a 48K TPA buffer bridges the disc swaps for a single drive
+  track back. On one drive each pass admits whole tracks. A sector of
+  512 identical bytes takes one fill byte in the sector table. Rebuild
+  it for both write and verify. The idle `FE00h` sector is scratch only
+  during raw I/O. An empty C: supplies 29 sectors. Outside 24x80 the
+  bottom 16 bitmap rows hold eight more with ink equal to paper and
+  the clock suspended. Clear pixels before restoring colours and clock
+  on success and error. Without fills or RSXs a standard pass holds
+  17 tracks with C: empty or 14 otherwise (16 or 13 in 24x80).
+  The display labels the media separately from the physical units. Row 1
+  shows the source layout, row 3 shows cylinder, side (DS only), operation
+  and overall progress, and row 5 prompts for disk changes. Update progress
+  after each sector and each track format. Show the one-based sector number
+  only on a read, write or verification failure during a sector transfer.
+- `src/tools/ram7.inc` checks the RAM7 descriptor, free blocks and every
+  directory slot for PIP and DISKCOPY and provides their XMOVE/MOVE helper.
 - `src/tools/format.asm` — `FORMAT.COM`, the disc formatter (XBIOS `DD_L_XDPB`,
   `DD_FORMAT`, `DD_CHECK_SECTOR`, `DD_WRITE`): `FORMAT A:`/`FORMAT B:`;
   180K SS/40, 720K DS/80, CPC System, CPC Data, HiForm 203 (42T/10),

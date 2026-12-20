@@ -362,10 +362,59 @@ time. Making the result bootable is `SYSGEN B:` afterwards.
 
 ### DISKCOPY
 
-`DISKCOPY A: B:` copies a whole disc, track by track, and checks every track
-it writes. With a single drive, `DISKCOPY A: A:` reads as much as fits in
-memory and asks you to swap discs. The target does not need formatting first:
-each track is formatted to match the source as it is copied.
+`DISKCOPY A: B:` copies a whole disc between two physical drives. With
+one drive, use `DISKCOPY A: A:` and follow the prompts to swap discs.
+DISKCOPY formats each target track to match the source, writes it and
+reads it back to check the data. **This overwrites the target disc.**
+
+In `DISKCOPY A: A:`, disk A: is the source and disk B: is the target.
+Insert both in turn in **drive A:**. For `DISKCOPY B: B:` the source is
+disk B: and the target is disk A:, both in drive B:.
+
+After you insert the source and confirm the warning, DISKCOPY displays
+the detected format. The progress line shows the physical track, side
+(on double-sided disks only), current operation and overall percentage.
+Each sector read, written or verified counts towards progress, as does
+each track formatted. Track and side numbers start at zero.
+
+A failed sector transfer reports the sector number, starting at one.
+An error during the track ID scan or formatting applies to the whole
+track, so the message omits the sector number.
+
+```text
+Copying A: (180K SS 40T 9 * 512 bytes) to B:
+
+Disk B:  Track 16                               42%
+
+Insert disk A: and press any key.
+```
+
+On one drive, DISKCOPY can use the bottom 16 screen rows as a hidden
+4 KiB buffer. It temporarily sets ink to match paper and pauses the
+status clock while those rows hold data. It clears the pixels before
+restoring the colours and clock, including on a disc error. In 24x80
+mode the screen stays available for the virtual display.
+
+When all 512 bytes of a sector match, DISKCOPY saves the fill byte in
+the sector table. It reconstructs the full sector for both writing and
+verification. This works for any byte value, including `E5h` on freshly
+formatted discs. A mostly blank disc can take just one swap.
+
+Each pass ends on a whole track. On double-sided media each side of a
+cylinder counts as a separate track. The table shows a standard 180 KiB
++3 disc with no repeated-byte sectors or resident extensions. Disc
+changes count from the first source insertion.
+
+| Display | C: | Data per full pass | Tracks per pass | Disc changes |
+|---|---|---:|---|---:|
+| 32, 51 or 64 columns | Empty | 76.5 KiB | 17, 17, 6 | 5 |
+| 32, 51 or 64 columns | In use or unavailable | 63 KiB | 14, 14, 12 | 5 |
+| 24x80 | Empty | 72 KiB | 16, 16, 8 | 5 |
+| 24x80 | In use or unavailable | 58.5 KiB | 13, 13, 13, 1 | 7 |
+
+Even an empty file in another user area keeps C: off limits. DISKCOPY
+uses whole tracks, so other disc formats and resident extensions can
+change the number of passes.
 
 ### SYSGEN
 
