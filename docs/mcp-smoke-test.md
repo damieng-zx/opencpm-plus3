@@ -134,26 +134,49 @@ each after reading it back, and leave the target's other files in place
 disc in A:, and writes it after the swap; its boot track must match too.
 The usage paths (`SYSGEN`, `SYSGEN C:`) are checked first.
 
-`DISKCOPY` is then checked three times.  `DISKCOPY A: B:` copies the source
-onto a scratch copy of the *720K* image - a different layout - so the copy
-has to format every target track as it goes; a sample of sectors across the
-disc (boot sector, directory, file data, last track) must match the source
-byte for byte, the target track must end up with the source's 9-sector
-layout, and the summary must report "Every track verified." (each written
-track is read back with DD_CHECK_SECTOR).  The usage errors for a missing argument and for `C:` are checked
-first.  `DISKCOPY A: A:` exercises the single-drive swapping: the 48K
-buffer takes ten tracks a pass, so the harness answers the "put the TARGET
-disc in A:" prompt by swapping the target image in and the "put the SOURCE
-disc back in A:" prompt by swapping the source back, four passes in all.
-The first pass is compared against the source while the target is still
-mounted; the remaining passes only have to reach "Copied 40 tracks." (the
-emulator discards a disk image's in-memory writes when it is ejected, so
-tracks from earlier passes cannot survive here).  Finally a HiForm disc
-(42 tracks, 10 sectors, interleave 3) is formatted on B: and copied to A:;
-the target's track 0 must have 10 sectors, gap 16h and the same sector
-cycle as the source (any rotation is accepted, since READ ID cannot see the
-index phase), which proves the layout was captured and re-applied instead
-of being re-chosen.
+The DISKCOPY tests check missing arguments and rejection of `C:`.
+`DISKCOPY A: B:` copies the 180K source to a 720K target. The harness
+checks the resulting 9-sector layout, samples sectors across the disc
+and checks the verification report. A HiForm source on B: (42 tracks,
+10 sectors, interleave 3) is copied to A:. The target's first track must
+have 10 sectors, gap 16h and the same sector cycle, allowing any rotation.
+
+For single-drive copies the harness swaps images at each prompt, checks
+all 512 bytes of every sector and saves the target between passes because
+zx84 discards writes on eject. It checks that the next track is untouched
+and the controller reads back the final track of each pass.
+
+The harness compares the warning, detected format, physical disk position,
+swap prompt and completion screen. At each swap it checks the right-aligned
+percentage against the number of sectors read, written and verified plus
+one format per logical track. It samples all four actions in 51 columns
+without a sector field and checks the change from 0% to 1% while reading
+track 01. The action disappears during a swap and the prompt clears
+afterwards. A missing sector on cylinder 1, side 1 must report sector 7.
+An invalid ID on the same track must leave the sector number out.
+The occupied C: test uses bright colours in 32 columns. The ejected
+target test checks a sector 1 verification error in 64 columns with
+the clock enabled. The missing driver test uses 64 physical columns
+in virtual 80-column mode.
+
+- With no uniform sectors, `DISKCOPY A: A:` with C: empty takes 17, 17
+  and 6 tracks. Bank 7 must contain only the expected overflow data.
+  A file in user 7 on C: gives 14, 14 and 12 tracks with bank 7 intact.
+- Three fills per track give 25 and 15 tracks with C: empty. Near
+  misses differ at byte 0, 255, 256 or 511. A filled tail starting
+  after 15 full tracks fits in one pass, as does a disc exercising
+  every fill byte with a valid boot sector and deleted directory.
+- `DISKCOPY B: B:` copies a 720K double-sided image with a resident RSX.
+  Nine passes of 17 logical tracks and one of 7 put successive swaps
+  on alternate heads. The fill case takes all 160 tracks in one pass.
+  RSXNEXT checks that the extension still runs.
+- The harness compares all 4096 hidden bytes and all 512 attributes
+  at swaps and checks that the bitmap is clear after writing. Ejecting
+  the target with the clock enabled tests cleanup and clock restoration
+  on error.
+- In virtual 80-column mode the bitmap stays clear. Empty C: gives 16,
+  16 and 8 tracks. A missing RAMDISK.FID gives 13, 13, 13 and 1
+  with raw data or 18, 18 and 4 with three fills per track.
 
 ```text
 python3 tools/zx84_smoke.py
