@@ -1707,21 +1707,107 @@ class Smoke:
                 except OSError:
                     pass
 
-    def run_diskcopy(self) -> None:
-        """DISKCOPY: A:->B:, a same-drive A:->A:, and a 10-sector layout copy.
+    def diskcopy_swaps(self, drive: str, passes: tuple[int, ...],
+                       tpa_sectors: int, src: Path, dst: Path,
+                       fmt: str = "180k") -> None:
+        """Check each prompt, bank 7 and every sector of a single-drive copy.
 
-        The A:->B: target is a 720K image (a different layout), so the copy
-        has to format each target track as it goes; a sample of sectors must
-        match the source byte for byte.  The same-drive run uses the 48K
-        track buffer, so it takes four passes: the first pass is checked
-        against the source, and the remaining passes only have to complete
-        (the emulator drops a disc image's in-memory writes when it is
-        ejected, so the target cannot keep tracks across passes here).
-        Finally a HiForm disc (42 tracks, 10 sectors, interleave 3) is
-        copied B:->A: and the target's track 0 must have the same sector
-        cycle and gap, proving the layout was captured and re-applied
-        rather than re-chosen.
+        tpa_sectors is the spill boundary, or zero when C: must stay intact.
+        zx84 discards writes on eject, so persist each completed target pass.
         """
+        import mkdsk
+
+        def insert(path: Path) -> None:
+            self.mcp.call("eject", {"target": "disk", "drive": drive})
+            self.mcp.call("load", {"file": str(path), "drive": drive})
+            self.key("enter", 300)
+
+        def wait_for_prompt(suffix: str) -> None:
+            # Previous swap prompts can still be visible above the cursor.
+            for _ in range(40):
+                self.mcp.call("run", {"frames": 500})
+                if self.text().rstrip().endswith(suffix):
+                    return
+            raise SmokeError(f"DISKCOPY expected {suffix!r}:\n{self.text()}")
+
+        def read(track: int, sector: int) -> bytes:
+            cyl, side = divmod(track, source.sides)
+            dump = self.mcp.call("sector_read", {
+                "track": cyl, "sector": sector + 1, "side": side,
+                "drive": ord(drive) - ord("A")})
+            rows = re.findall(r"^[0-9A-F]{4}\s+((?:[0-9A-F]{2} ){16})", dump, re.M)
+            return bytes.fromhex("".join(rows))
+
+        self.log(f"DISKCOPY {drive}: {drive}:  tracks per pass {passes}")
+        source = mkdsk.DSKImage(fmt)
+        target = mkdsk.DSKImage(fmt)
+        directory_sectors = source.dir_blocks * source.block_size // 512
+        # Distinguish every record, including the second half of each sector.
+        # Leave the directory empty for the warm boot after the final pass.
+        for t, track in enumerate(source.tracks):
+            for i, data in enumerate(track):
+                if t != source.reserved or i >= directory_sectors:
+                    data[:] = b"".join(bytes((t, i, r, n)) for r in range(4)
+                                       for n in range(0, 256, 8))
+                target.tracks[t][i][:] = b"\xA5" * 512
+        source.set_disc_spec()
+        source.save(src)
+        target.save(dst)
+        expected = bytearray(self.memory(7, 0x4000, 16384))
+        if len(expected) != 16384:
+            raise SmokeError("short bank 7 read")
+        self.command(f"DISKCOPY {drive}: {drive}:", 400)
+        wait_for_prompt(f"Put the SOURCE disc in {drive}: and press any key.")
+        start = 0
+        for count in passes:
+            end = start + count
+            insert(src)
+            wait_for_prompt(f"put the TARGET disc in {drive}:,\nthen press any key.")
+            payload = b"".join(data for track in source.tracks[start:end]
+                               for data in track)
+            if tpa_sectors:
+                tail = payload[tpa_sectors * 512:]
+                expected[1024:1024 + len(tail)] = tail
+            elif count == 13 and self.memory(0, 0x0100, 1024) != payload[-1024:]:
+                raise SmokeError("last two sectors missing from startup space")
+            if self.memory(7, 0x4000, 16384) != expected:
+                raise SmokeError(f"unexpected bank 7 contents after reading tracks {start}-{end-1}")
+            self.check_fdc()
+            self.mcp.call("fdc_log", {"clear": True})
+            insert(dst)
+            if end < source.logical_tracks:
+                wait_for_prompt(f"Put the SOURCE disc back in {drive}: and press any key.")
+                if read(end, 0) != target.tracks[end][0]:
+                    raise SmokeError(f"DISKCOPY wrote past track {end-1}")
+            else:
+                wait_for_prompt("A>")
+                self.expect("DISKCOPY finished", f"Copied {end} tracks.",
+                            "100%", "Every track verified.")
+            self.check_fdc()
+            # The controller log is bounded. Check readback on the final
+            # track of each pass, including both kinds of overflow.
+            log = self.mcp.call("fdc_log", {})
+            cyl, side = divmod(end - 1, source.sides)
+            reads = re.findall(rf"CMD: READ_DATA.*\n.*?C={cyl} H={side} R=(\d+)", log)
+            if not set(range(1, source.sectors + 1)).issubset(map(int, reads)):
+                raise SmokeError(f"missing readback on track {end-1}: {reads}")
+            for t in range(start, end):
+                for i, data in enumerate(source.tracks[t]):
+                    actual = read(t, i)
+                    if actual != data:
+                        raise SmokeError(f"DISKCOPY mismatch at track {t} sector {i+1}")
+                    target.tracks[t][i][:] = actual
+            target.save(dst)
+            if self.memory(7, 0x4000, 16384) != expected:
+                raise SmokeError(f"bank 7 changed writing tracks {start}-{end-1}")
+            start = end
+        if start != source.logical_tracks:
+            raise SmokeError("incomplete DISKCOPY test")
+
+    def run_diskcopy(self) -> None:
+        """Test single-drive batches and two-drive format and layout capture."""
+        import mkdsk
+
         def wait_for_copy(tracks: int, attempts: int) -> None:
             # DISKCOPY prints its summary before F_RESET and warm boot.
             # Wait for a new prompt before changing media or typing again.
@@ -1740,7 +1826,6 @@ class Smoke:
         # image: the test image is a 720K DS disc now, and this check is
         # about copying a single-sided 180K layout onto a 720K target.
         shutil.copyfile(ROOT / "build" / "cpm3.dsk", src)
-        shutil.copyfile(ROOT / "build" / "cpm3.dsk", dst)
         shutil.copyfile(ROOT / "build" / "cpm3_720.dsk", foreign)
         old_dsk = self.dsk
         self.dsk = src
@@ -1781,50 +1866,6 @@ class Smoke:
             # 180K layout (9 sectors, gap 52h).
             if "Sectors: 9" not in self.track_info(0, drive=1):
                 raise SmokeError("DISKCOPY did not reformat the target track")
-
-            # Same drive: read a chunk, swap, write, swap back, ...
-            self.log("DISKCOPY A: A:")
-            source_sectors = {}
-            for track, sector in ((0, 1), (1, 1), (5, 5), (9, 9)):
-                source_sectors[(track, sector)] = self.mcp.call(
-                    "sector_read", {"track": track, "sector": sector,
-                                    "side": 0, "drive": 0,
-                                    "length": 128}).split("\n", 1)[1]
-
-            self.mcp.call("eject", {"target": "disk", "drive": "B"})
-            self.mcp.call("load", {"file": str(src), "drive": "A"})
-            self.command("DISKCOPY A: A:", 400)
-            self.wait_for(["DISKCOPY A: -> A:", "Put the SOURCE disc in A:"],
-                          frames=50, attempts=4)
-            self.key("enter", 300)
-
-            passes = 4               # 40 tracks, 10 per 48K pass
-            for i in range(passes):
-                self.wait_for(["put the TARGET disc in A:"], frames=500,
-                              attempts=40)
-                self.mcp.call("eject", {"target": "disk", "drive": "A"})
-                self.mcp.call("load", {"file": str(dst), "drive": "A"})
-                self.key("enter", 300)
-                if i == passes - 1:
-                    break
-                self.wait_for(["Put the SOURCE disc back in A:"],
-                              frames=500, attempts=40)
-                if i == 0:
-                    # The target is mounted: its first pass must match.
-                    for (track, sector), data in source_sectors.items():
-                        now = self.mcp.call(
-                            "sector_read", {"track": track, "sector": sector,
-                                            "side": 0, "drive": 0,
-                                            "length": 128}).split("\n", 1)[1]
-                        if now != data:
-                            raise SmokeError(
-                                "DISKCOPY same-drive pass 1 mismatch at "
-                                f"track {track} sector {sector}")
-                self.mcp.call("eject", {"target": "disk", "drive": "A"})
-                self.mcp.call("load", {"file": str(src), "drive": "A"})
-                self.key("enter", 300)
-            wait_for_copy(40, attempts=40)
-            self.expect("DISKCOPY A: A:", "100%", "Every track verified.")
 
             # --- Layout capture: copy a 10-sector HiForm disc ---
             self.log("FORMAT B: HiForm 203 (copy source)")
@@ -1869,6 +1910,34 @@ class Smoke:
                 if a != b:
                     raise SmokeError(
                         f"HiForm copy differs at track {track} sector {sector}")
+            # Real swaps on A: with and without scratch space. An occupied
+            # C: must survive even when the only file belongs to another user.
+            self.dsk = ROOT / "build" / "cpm3.dsk"
+            self.boot()
+            self.diskcopy_swaps("A", (16, 16, 8), 115, src, dst)
+            self.boot()
+            self.command("PIP C:KEEP.COM[G7]=A:DISKCOPY.COM[V]", 1200)
+            if self.memory(7, 0x4000, 1) != b"\x07":
+                raise SmokeError("could not populate C: for DISKCOPY")
+            self.diskcopy_swaps("A", (13, 13, 13, 1), 0, src, dst)
+
+            # A resident RSX takes two pages. Losing one sector costs a
+            # whole track in each full pass. Keep the test programs in A:.
+            self.dsk = ROOT / "build" / "cpm3-test.dsk"
+            self.boot()
+            self.command("RSXTEST", 1200)
+            self.expect("DISKCOPY RSX setup", "RSX dispatch PASS")
+            # Odd-sized passes put alternate swaps on opposite heads.
+            self.diskcopy_swaps("B", (15,) * 10 + (10,), 114, src, dst, "720k")
+            self.command("RSXNEXT", 1200)
+            self.expect("DISKCOPY RSX intact", "RSX removal PASS")
+
+            image = mkdsk.DSKImage().load(ROOT / "build" / "cpm3.dsk")
+            image.delete_cpm_file("RAMDISK.FID")
+            image.save(foreign)
+            self.dsk = foreign
+            self.boot()
+            self.diskcopy_swaps("A", (13, 13, 13, 1), 0, src, dst)
         finally:
             self.dsk = old_dsk
             for path in (src, dst, foreign):

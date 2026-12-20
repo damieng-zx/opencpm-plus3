@@ -5,12 +5,10 @@
 ;
 ; The source layout is detected with DD_LOGIN (the login probe reads the
 ; boot sector's AMSDOS spec, or the sector-ID group for CPC discs), and the
-; copy uses the source's XDPB for both drives, so the target must be
-; formatted with the same layout.  DISKCOPY copies sectors; it does not
-; format.
+; copy uses the source's XDPB for both drives.
 ;
-; Each pass reads as many logical tracks as fit in the track buffer
-; (1000h-D000h, 48K), then writes them back.  When both roles are on one
+; Each pass reads whole logical tracks into the available TPA, with up
+; to 29 extra sectors in an empty RAM disc. When both roles are on one
 ; drive the user is asked to swap the discs between the two halves of the
 ; pass; with two drives each track is read and written straight away.
 ;
@@ -58,16 +56,18 @@ DD_READ_ID      equ 0x009B
 
 SECTOR_SIZE    equ 512
 
-; Track buffer and XDPB.  The XDPB has to sit at C000+ (the window that is
-; valid in both TPA and system mode); the buffer stops below it and leaves
-; the stack at F600 alone.
-BUF            equ 0x1000
-BUF_END        equ 0xD000
-BUFSIZE        equ BUF_END - BUF
-XDPB           equ 0xD200
-; One 4-byte (C, H, R, N) entry per sector, for every track in a pass:
-; at most BUFSIZE/128 = 384 bytes.
-LAYOUT         equ 0xD240
+; Reserve the last page below BDOS/RSXs for the common XDPB and stack.
+; Each captured CHRN takes four bytes, including sectors held in bank 7.
+; The first 1K of startup code can hold two extra sectors without C:.
+; With C: the first 512 bytes stage bank moves instead.
+sector         equ 0x0100
+LOCAL_SECTORS  equ 2
+BUF            equ 0x0F00
+TPA_MAX        equ (0xF500 - BUF) / SECTOR_SIZE
+RAM_SECTORS    equ (RAM_END - RAM_START) / SECTOR_SIZE
+LAYOUT         equ BUF - (TPA_MAX + RAM_SECTORS) * 4
+    assert BUF + TPA_MAX * SECTOR_SIZE == 0xF500
+    assert (TPA_MAX + RAM_SECTORS) * SECTOR_SIZE == 72 * 1024
 
 ; XDPB field offsets
 XDPB_PSH       equ 15
@@ -79,7 +79,7 @@ XDPB_SSIZE     equ 21
 ; ==========================================================================
 ; Entry
 ; ==========================================================================
-WORK_END equ LAYOUT + BUFSIZE / 128
+WORK_END equ 0xC000             ; XDPB must be in bank 3 (C000 or above)
 start:
     include "tpa.inc"
     ; USERF address, from the WBOOT vector in page zero.
@@ -138,39 +138,56 @@ start:
     call prompt_for_source
     call disk_changed
 
+    ld a, (7)                    ; high byte of BDOS entry or first RSX
+    cp 0xF6                      ; cap at the size of the CHRN table
+    jr c, .ceiling
+    ld a, 0xF6
+.ceiling:
+    dec a
+    ld h, a
+    ld l, 0
+    ld (xdpb_ptr), hl
+    sub BUF >> 8
+    srl a                        ; whole sectors, rounded down
+    ld (tpa_sectors), a
+    add a, a
+    add a, BUF >> 8
+    ld (buf_limit), a            ; high byte of first byte past TPA data
+
     ld hl, DD_LOGIN
     ld (userf_dw), hl
     ld a, (src_unit)
     ld c, a
-    ld ix, XDPB
+    ld ix, (xdpb_ptr)
     call userf_call
     jp nc, bad_geometry
 
     ; ---- Geometry checks ----
-    ld a, (XDPB + XDPB_SSIZE)
+    ld ix, (xdpb_ptr)
+    ld a, (ix + XDPB_SSIZE)
     or a
     jp nz, bad_sector_size
-    ld a, (XDPB + XDPB_SSIZE + 1)
+    ld a, (ix + XDPB_SSIZE + 1)
     cp 2
     jp nz, bad_sector_size       ; 512 = 0x0200
 
-    ld a, (XDPB + XDPB_TRACKS)
+    ld a, (ix + XDPB_TRACKS)
     or a
     jp z, bad_geometry
     ld (tracks), a
-    ld a, (XDPB + XDPB_SIDES)
+    ld a, (ix + XDPB_SIDES)
     cp 2
     jp nc, bad_geometry
     ld (sides), a
 
-    ld a, (XDPB + XDPB_SECTS)
+    ld a, (ix + XDPB_SECTS)
     or a
     jp z, bad_geometry
     cp 33
     jp nc, bad_geometry
     ld (sectors), a
     ld b, a
-    ld a, (XDPB + XDPB_PSH)
+    ld a, (ix + XDPB_PSH)
     cp 4
     jp nc, bad_geometry
     ld (psh), a
@@ -223,23 +240,175 @@ start:
     ld de, msg_sectors_line
     call pstr
 
-    ; ---- Pass size ----
-    ; track_bytes = sectors * 512
-    ld a, (sectors)
-    ld l, a
-    ld h, 0
-    ld b, 9
-.byte_loop:
-    add hl, hl
-    djnz .byte_loop
-    ld (track_bytes), hl
+    jp plan_pass
 
-    ; With two drives each track is read and written straight away; only a
-    ; single drive needs a buffer big enough to bridge the disc swap.
+; ==========================================================================
+; Command tail
+; ==========================================================================
+; parse_unit - read "A:" / "B:" and return the unit number
+;   In:       HL = pointer into the tail
+;   Out:      A = 0 or 1, HL advanced; carry set on a bad or missing unit
+;   Clobbers: AF, B, HL
+parse_unit:
+    ld a, (hl)
+    or a
+    jr z, .bad
+    cp 0x0D
+    jr z, .bad
+    and 0xDF
+    cp 'A'
+    jr c, .bad
+    cp 'B' + 1
+    jr nc, .bad
+    sub 'A'
+    ld b, a
+    inc hl
+    ld a, (hl)
+    cp ':'
+    jr nz, .done
+    inc hl
+.done:
+    ld a, b
+    and a                        ; clear carry
+    ret
+.bad:
+    scf
+    ret
+
+; skip_spaces - advance HL past spaces and tabs
+;   Clobbers: AF, HL
+skip_spaces:
+    ld a, (hl)
+    cp ' '
+    jr z, .next
+    cp 9
+    ret nz
+.next:
+    inc hl
+    jr skip_spaces
+
+; tail_end_ok - Z set when only spaces remain
+;   In:       HL = tail pointer
+;   Clobbers: AF, HL
+tail_end_ok:
+    ld a, (hl)
+    or a
+    ret z
+    cp 0x0D
+    ret z
+    cp ' '
+    jr nz, .junk
+    inc hl
+    jr tail_end_ok
+.junk:
+    or a
+    ret
+
+prompt_for_source:
+    ld a, (same_drive)
+    or a
+    jr z, .two
+    ld de, msg_put_source
+    call pstr
+    ld a, (src_unit)
+    call print_unit
+    ld de, msg_and_key
+    call pstr
+    jr .wait
+.two:
+    ld de, msg_put_source
+    call pstr
+    ld a, (src_unit)
+    call print_unit
+    ld de, msg_comma_nl
+    call pstr
+    ld de, msg_target_in
+    call pstr
+    ld a, (dst_unit)
+    call print_unit
+    ld de, msg_then_key
+    call pstr
+.wait:
+    jp wait_key
+
+; ==========================================================================
+; Failures
+; ==========================================================================
+bad_geometry:
+    ld de, msg_bad_geometry
+    call pstr
+    ld c, F_RESET
+    call BDOS
+    rst 0
+
+bad_sector_size:
+    ld de, msg_bad_sector_size
+    call pstr
+    rst 0
+
+usage:
+    ld de, msg_usage
+    call pstr
+    rst 0
+
+msg_geometry:  db 0x0D, 0x0A, "Source: ", '$'
+msg_ss:        db "SS, ", '$'
+msg_ds:        db "DS, ", '$'
+msg_tracks_line:  db " tracks, ", '$'
+msg_sectors_line: db " sectors of 512 bytes.", 0x0D, 0x0A, '$'
+
+msg_put_source:   db 0x0D, 0x0A, "Put the SOURCE disc in ", '$'
+msg_comma_nl:     db ",", 0x0D, 0x0A, '$'
+msg_target_in:    db "the TARGET disc in ", '$'
+
+msg_bad_geometry:
+    db 0x0D, 0x0A, "Cannot read the SOURCE disc, or its layout is", 0x0D, 0x0A
+    db "not supported.", 0x0D, 0x0A, '$'
+msg_bad_sector_size:
+    db 0x0D, 0x0A, "Only 512-byte sectors are supported.", 0x0D, 0x0A, '$'
+
+; The copy loop never returns to the startup routines and messages.
+msg_title:     db "DISKCOPY ", '$'
+msg_arrow:     db " -> ", '$'
+msg_target_wiped:
+    db "The TARGET disc is reformatted,", 0x0D, 0x0A
+    db "overwritten and checked.", 0x0D, 0x0A, '$'
+msg_usage:
+    db "DISKCOPY source: target:", 0x0D, 0x0A
+    db "  e.g. DISKCOPY A: B:", 0x0D, 0x0A
+    db "  A: A: and B: B: work too - you swap the discs.", 0x0D, 0x0A
+    db "  The target is formatted and verified as it is copied.", 0x0D, 0x0A, '$'
+
+    assert $ >= sector + SECTOR_SIZE, "startup scratch overlaps live code"
+
+    include "ram7.inc"
+    ; A TPA-only copy can also overwrite the RAM disc checks.
+    assert $ >= sector + LOCAL_SECTORS * SECTOR_SIZE, "local sectors overlap copy loop"
+
+; plan_pass - compute capacity in sectors without a 16-bit byte overflow.
+;   In: validated geometry and available TPA
+;   Out: per_pass in whole tracks, falls through to the copy loop
+;   Clobbers: AF, BC, DE, HL, IX, IY ; lint: ignore
+plan_pass:
     ld a, (same_drive)
     or a
     jr z, .per_pass_one
-    call div_buffer
+    call ram7_empty
+    ld hl, BUF                   ; bank 7 drains into the start of BUF
+    ld b, RAM_SECTORS
+    jr z, .capacity
+    ld hl, sector                ; local overflow lives in startup itself
+    ld b, LOCAL_SECTORS
+.capacity:
+    ld (wrap_to), hl
+    ld a, (tpa_sectors)
+    add a, b
+    ld l, a
+    ld h, 0
+    ld a, (sectors)
+    ld c, a
+    call div_hl_c
+    ld a, l
     jr .per_pass_ready
 .per_pass_one:
     ld a, 1
@@ -259,6 +428,8 @@ start:
     ld hl, 0
     ld (ops_done), hl
 .pass_loop:
+    ld hl, RAM_START
+    ld (ram_ptr), hl
     ; chunk = min(per_pass, total - cur_track)
     ld a, (per_pass)
     ld b, a
@@ -444,7 +615,7 @@ collect_ids:
     ld c, a
     ld a, (t_track)
     ld d, a
-    ld ix, XDPB
+    ld ix, (xdpb_ptr)
     call userf_call
     jr nc, .fail
     ; HL = dd_results: count, ST0, ST1, ST2, C, H, R, N
@@ -494,7 +665,7 @@ format_track:
     ld a, (dst_unit)
     ld c, a
     ld hl, (layout_ptr)
-    ld ix, XDPB
+    ld ix, (xdpb_ptr)
     call userf_call
     ret nc
     ; Advance to the next track's table: sectors * 4 bytes.
@@ -517,6 +688,25 @@ transfer_sectors:
     xor a
     ld (s_idx), a
 .loop:
+    ; At the limit, switch to the two local sectors, or stage each
+    ; read for bank 7 and unpack that tail at BUF once on the way out.
+    ld hl, (buf_ptr)
+    ld a, (buf_limit)
+    cp h
+    jr nz, .ready
+    ld hl, (wrap_to)
+    ld a, h
+    cp sector >> 8
+    jr nz, .banked
+    ld (buf_ptr), hl
+    jr .ready
+.banked:
+    ld a, (xfer_op)
+    or a
+    ld hl, sector
+    call nz, restore_tail
+.ready:
+    push hl
     ; E = sector index << PSH
     ld a, (s_idx)
     ld b, a
@@ -546,26 +736,56 @@ transfer_sectors:
     ld a, (t_track)
     ld d, a
     ld b, 1                       ; CP/M bank 1 (TPA)
-    ld hl, (buf_ptr)
-    ld ix, XDPB
+    pop hl
+    ld ix, (xdpb_ptr)
     call userf_call
-    jr nc, .failed                ; A = error, carry clear
+    ret nc
     ld hl, (buf_ptr)
-    ld de, SECTOR_SIZE
-    add hl, de
+    ld a, (buf_limit)
+    cp h
+    jr nz, .advance
+    ; Keep buf_ptr at the limit while staging source sectors in bank 7.
+    ld hl, (ram_ptr)
+    ld de, sector
+    ld bc, SECTOR_SIZE
+    ld a, 1
+    call bank_move
+    ld hl, (ram_ptr)
+    inc h
+    inc h
+    ld (ram_ptr), hl
+    jr .next
+.advance:
+    inc h
+    inc h
     ld (buf_ptr), hl
-
+.next:
     ld a, (s_idx)
     inc a
     ld (s_idx), a
     ld b, a
     ld a, (sectors)
     cp b
-    jr nz, .loop
+    jp nz, .loop
     scf
     ret
-.failed:
+
+; restore_tail - copy the bank-7 sectors over the start of the drained TPA.
+;   In: ram_ptr past at least one saved sector
+;   Out: HL and buf_ptr reset to BUF
+;   Clobbers: AF, BC, DE
+restore_tail:
+    ld hl, (ram_ptr)
+    ld de, RAM_START
     or a
+    sbc hl, de
+    ld b, h
+    ld c, l
+    ld hl, BUF
+    xor a
+    call bank_move
+    ld hl, BUF
+    ld (buf_ptr), hl
     ret
 
 ; verify_track - read the target track back and compare it with the buffer
@@ -600,8 +820,16 @@ verify_track:
     ld a, (t_track)
     ld d, a
     ld b, 1                       ; CP/M bank 1 (TPA)
+    ; A track can straddle the two buffers. Follow the same wrap as the
+    ; write, keeping the unverified end of the TPA intact.
     ld hl, (cmp_ptr)
-    ld ix, XDPB
+    ld a, (buf_limit)
+    cp h
+    jr nz, .compare
+    ld hl, (wrap_to)
+    ld (cmp_ptr), hl
+.compare:
+    ld ix, (xdpb_ptr)
     call userf_call
     jr nc, .error
     jr nz, .different
@@ -723,65 +951,9 @@ progress:
     ld de, (status_ptr)
     jp pstr
 
-; div_buffer - how many tracks fit in the buffer
-;   In:       track_bytes
-;   Out:      A = BUFSIZE / track_bytes
-;   Clobbers: AF, B, DE, HL
-div_buffer:
-    ld hl, BUFSIZE
-    ld de, (track_bytes)
-    ld b, 0
-.loop:
-    ld a, h
-    cp d
-    jr c, .done
-    jr nz, .sub
-    ld a, l
-    cp e
-    jr c, .done
-.sub:
-    ld a, l
-    sub e
-    ld l, a
-    ld a, h
-    sbc a, d
-    ld h, a
-    inc b
-    jr .loop
-.done:
-    ld a, b
-    ret
-
 ; ==========================================================================
 ; Prompts
 ; ==========================================================================
-prompt_for_source:
-    ld a, (same_drive)
-    or a
-    jr z, .two
-    ld de, msg_put_source
-    call pstr
-    ld a, (src_unit)
-    call print_unit
-    ld de, msg_and_key
-    call pstr
-    jr .wait
-.two:
-    ld de, msg_put_source
-    call pstr
-    ld a, (src_unit)
-    call print_unit
-    ld de, msg_comma_nl
-    call pstr
-    ld de, msg_target_in
-    call pstr
-    ld a, (dst_unit)
-    call print_unit
-    ld de, msg_then_key
-    call pstr
-.wait:
-    jp wait_key
-
 prompt_for_target:
     ld de, msg_swap_target
     call pstr
@@ -806,68 +978,6 @@ disk_changed:
     ld hl, DD_INIT
     ld (userf_dw), hl
     jp userf_call
-
-; ==========================================================================
-; Command tail
-; ==========================================================================
-; parse_unit - read "A:" / "B:" and return the unit number
-;   In:       HL = pointer into the tail
-;   Out:      A = 0 or 1, HL advanced; carry set on a bad or missing unit
-;   Clobbers: AF, B, HL
-parse_unit:
-    ld a, (hl)
-    or a
-    jr z, .bad
-    cp 0x0D
-    jr z, .bad
-    and 0xDF
-    cp 'A'
-    jr c, .bad
-    cp 'B' + 1
-    jr nc, .bad
-    sub 'A'
-    ld b, a
-    inc hl
-    ld a, (hl)
-    cp ':'
-    jr nz, .done
-    inc hl
-.done:
-    ld a, b
-    and a                        ; clear carry
-    ret
-.bad:
-    scf
-    ret
-
-; skip_spaces - advance HL past spaces and tabs
-;   Clobbers: AF, HL
-skip_spaces:
-    ld a, (hl)
-    cp ' '
-    jr z, .next
-    cp 9
-    ret nz
-.next:
-    inc hl
-    jr skip_spaces
-
-; tail_end_ok - Z set when only spaces remain
-;   In:       HL = tail pointer
-;   Clobbers: AF, HL
-tail_end_ok:
-    ld a, (hl)
-    or a
-    ret z
-    cp 0x0D
-    ret z
-    cp ' '
-    jr nz, .junk
-    inc hl
-    jr tail_end_ok
-.junk:
-    or a
-    ret
 
 ; ==========================================================================
 ; Console and numbers
@@ -1099,26 +1209,6 @@ div_hl_c:
     ret
 
 ; ==========================================================================
-; Failures
-; ==========================================================================
-bad_geometry:
-    ld de, msg_bad_geometry
-    call pstr
-    ld c, F_RESET
-    call BDOS
-    rst 0
-
-bad_sector_size:
-    ld de, msg_bad_sector_size
-    call pstr
-    rst 0
-
-usage:
-    ld de, msg_usage
-    call pstr
-    rst 0
-
-; ==========================================================================
 ; USERF trampoline (patched at start)
 ; ==========================================================================
 userf_call:
@@ -1138,7 +1228,11 @@ sides:         db 0
 sectors:       db 0
 psh:           db 0
 total_tracks:  db 0
-track_bytes:   dw 0
+xdpb_ptr:      dw 0
+tpa_sectors:   db 0
+buf_limit:     db 0
+wrap_to:       dw 0
+ram_ptr:       dw 0
 per_pass:      db 0
 chunk:         db 0
 cur_track:     db 0
@@ -1169,20 +1263,6 @@ st_format:     db "FORMAT", '$'
 st_write:      db "WRITE ", '$'
 st_verify:     db "VERIFY", '$'
 
-msg_title:     db "DISKCOPY ", '$'
-msg_arrow:     db " -> ", '$'
-msg_target_wiped:
-    db "The TARGET disc is reformatted,", 0x0D, 0x0A
-    db "overwritten and checked.", 0x0D, 0x0A, '$'
-msg_geometry:  db 0x0D, 0x0A, "Source: ", '$'
-msg_ss:        db "SS, ", '$'
-msg_ds:        db "DS, ", '$'
-msg_tracks_line:  db " tracks, ", '$'
-msg_sectors_line: db " sectors of 512 bytes.", 0x0D, 0x0A, '$'
-
-msg_put_source:   db 0x0D, 0x0A, "Put the SOURCE disc in ", '$'
-msg_comma_nl:     db ",", 0x0D, 0x0A, '$'
-msg_target_in:    db "the TARGET disc in ", '$'
 msg_then_key:     db ",", 0x0D, 0x0A, "then press any key.", '$'
 msg_and_key:      db " and press any key.", '$'
 msg_swap_target:  db 0x0D, 0x0A, "Take the SOURCE disc out,", 0x0D, 0x0A
@@ -1206,15 +1286,4 @@ msg_side_line:    db " side ", '$'
 msg_write_protect: db " - the TARGET disc is write-protected.", 0x0D, 0x0A, '$'
 msg_verify_mismatch: db " - the data read back does not match.", 0x0D, 0x0A, '$'
 msg_check_target: db " - the TARGET disc may be damaged.", 0x0D, 0x0A, '$'
-
-msg_bad_geometry:
-    db 0x0D, 0x0A, "Cannot read the SOURCE disc, or its layout is", 0x0D, 0x0A
-    db "not supported.", 0x0D, 0x0A, '$'
-msg_bad_sector_size:
-    db 0x0D, 0x0A, "Only 512-byte sectors are supported.", 0x0D, 0x0A, '$'
-
-msg_usage:
-    db "DISKCOPY source: target:", 0x0D, 0x0A
-    db "  e.g. DISKCOPY A: B:", 0x0D, 0x0A
-    db "  A: A: and B: B: work too - you swap the discs.", 0x0D, 0x0A
-    db "  The target is formatted and verified as it is copied.", 0x0D, 0x0A, '$'
+    assert $ <= LAYOUT, "DISKCOPY overlaps CHRN tables"

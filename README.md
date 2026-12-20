@@ -349,10 +349,22 @@ time. Making the result bootable is `SYSGEN B:` afterwards.
 
 ### DISKCOPY
 
-`DISKCOPY A: B:` copies a whole disc, track by track, and checks every track
-it writes. With a single drive, `DISKCOPY A: A:` reads as much as fits in
-memory and asks you to swap discs. The target does not need formatting first:
-each track is formatted to match the source as it is copied.
+`DISKCOPY A: B:` copies a whole disc between two physical drives. With
+one drive, use `DISKCOPY A: A:` and follow the prompts to swap discs.
+DISKCOPY formats each target track to match the source, writes it and
+reads it back to check the data. **This overwrites the target disc.**
+
+On a standard 180 KiB +3 disc, with no resident extensions, the number
+of passes depends on the C: RAM disc.
+
+| C: | Buffer | Tracks per pass | Disc changes after inserting the source |
+|---|---:|---|---:|
+| Empty | 72 KiB | 16, 16, 8 | 5 |
+| In use or unavailable | 58.5 KiB | 13, 13, 13, 1 | 7 |
+
+Even an empty file in another user area keeps C: off limits. DISKCOPY
+uses whole tracks, so other disc formats and resident extensions can
+change the number of passes.
 
 ### SYSGEN
 

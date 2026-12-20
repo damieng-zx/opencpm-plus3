@@ -432,14 +432,26 @@ leaves the directory block and final record containing the initialisation
 signature untouched. The descriptor lives in the driver because a file
 using the last block can overwrite the signature on the medium.
 
-PIP requires this exact descriptor, all 120 data records free (F46) and
+PIP and DISKCOPY require this descriptor, 120 free records (F46) and
 all 32 directory entries deleted. Selecting C: for F46 retires the boot
-directory copy before PIP uses XMOVE/MOVE. With no resident extensions,
-a verified single-file copy has 457 records in the TPA (`1100h–F57Fh`)
-and can borrow 119 more, for 576 records or 72 KiB. Without readback or
+directory copy before either utility uses XMOVE/MOVE.
+
+With no resident extensions, a verified PIP copy of one file has
+457 records in the TPA (`1100h–F57Fh`) and can borrow 119 more, for
+576 records or 72 KiB. Without readback or
 bank moves the 512-byte sector buffer at `0F00h` can hold four extra
 records of a single file. PIP leaves the final 128 bytes below the first
 reserved page for the stack.
+
+DISKCOPY keeps the sector IDs (CHRN) at `0CC0h–0EFFh` and reserves
+the page below BDOS or the first RSX for the XDPB and stack. The XDPB
+must be visible in both banks, so that page must be at or above `C000h`.
+Normally `0F00h–F4FFh` holds 115 sectors. With an empty C: the next 29
+sectors pass through `0100h–02FFh` into bank 7, giving 144 sectors
+(72 KiB). After writing the first 115 sectors, DISKCOPY brings the rest
+back to `0F00h`. Verification follows the same wrap even within a track.
+Without C: scratch, the spent startup code at `0100h–04FFh` holds two
+extra sectors directly. Both paths round down to whole logical tracks.
 
 The floppy data sector stays visible in both TPA and system mode.
 `deliver_fdc_data` pages the TPA in once for a 128-byte record or an aligned

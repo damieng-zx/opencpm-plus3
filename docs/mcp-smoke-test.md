@@ -134,26 +134,26 @@ each after reading it back, and leave the target's other files in place
 disc in A:, and writes it after the swap; its boot track must match too.
 The usage paths (`SYSGEN`, `SYSGEN C:`) are checked first.
 
-`DISKCOPY` is then checked three times.  `DISKCOPY A: B:` copies the source
-onto a scratch copy of the *720K* image - a different layout - so the copy
-has to format every target track as it goes; a sample of sectors across the
-disc (boot sector, directory, file data, last track) must match the source
-byte for byte, the target track must end up with the source's 9-sector
-layout, and the summary must report "Every track verified." (each written
-track is read back with DD_CHECK_SECTOR).  The usage errors for a missing argument and for `C:` are checked
-first.  `DISKCOPY A: A:` exercises the single-drive swapping: the 48K
-buffer takes ten tracks a pass, so the harness answers the "put the TARGET
-disc in A:" prompt by swapping the target image in and the "put the SOURCE
-disc back in A:" prompt by swapping the source back, four passes in all.
-The first pass is compared against the source while the target is still
-mounted; the remaining passes only have to reach "Copied 40 tracks." (the
-emulator discards a disk image's in-memory writes when it is ejected, so
-tracks from earlier passes cannot survive here).  Finally a HiForm disc
-(42 tracks, 10 sectors, interleave 3) is formatted on B: and copied to A:;
-the target's track 0 must have 10 sectors, gap 16h and the same sector
-cycle as the source (any rotation is accepted, since READ ID cannot see the
-index phase), which proves the layout was captured and re-applied instead
-of being re-chosen.
+The DISKCOPY tests check missing arguments and rejection of `C:`.
+`DISKCOPY A: B:` copies the 180K source to a 720K target. The harness
+checks the resulting 9-sector layout, samples sectors across the disc
+and checks the verification report. A HiForm source on B: (42 tracks,
+10 sectors, interleave 3) is copied to A:. The target's first track must
+have 10 sectors, gap 16h and the same sector cycle, allowing any rotation.
+
+For single-drive copies the harness swaps images at each prompt, checks
+all 512 bytes of every sector and saves the target between passes because
+zx84 discards writes on eject. It checks that the next track is untouched
+and the controller reads back the final track of each pass.
+
+- `DISKCOPY A: A:` with C: empty takes 16, 16 and 8 tracks. Bank 7 must
+  contain exactly the expected overflow data with all other bytes intact.
+- A file in user 7 on C: or a missing RAMDISK.FID gives 13, 13, 13 and 1
+  tracks. The last two sectors of each full pass occupy startup space
+  and bank 7 stays unchanged.
+- `DISKCOPY B: B:` copies a 720K double-sided image with a resident RSX.
+  Ten passes of 15 logical tracks and one of 10 put successive swaps
+  on alternate heads. RSXNEXT checks that the extension still runs.
 
 ```text
 python3 tools/zx84_smoke.py

@@ -422,7 +422,11 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   `DD_READ_SECTOR`/`DD_WRITE` copy track by track (formatting each target
   track just before its data, so the target needs no pre-format and the
   interleave/skew are preserved) and `DD_CHECK_SECTOR` reads every written
-  track back; a 48K TPA buffer bridges the disc swaps for a single drive
+  track back. With one drive, 115 sectors fit below the XDPB and stack.
+  Add 29 sectors from an empty C: or two from the startup code for
+  16 or 13 standard tracks per pass. Active RSXs lower the TPA limit.
+- `src/tools/ram7.inc` checks the RAM7 descriptor, free blocks and every
+  directory slot for PIP and DISKCOPY and provides their XMOVE/MOVE helper.
 - `src/tools/format.asm` — `FORMAT.COM`, the disc formatter (XBIOS `DD_L_XDPB`,
   `DD_FORMAT`, `DD_CHECK_SECTOR`, `DD_WRITE`): `FORMAT A:`/`FORMAT B:`;
   180K SS/40, 720K DS/80, CPC System, CPC Data, HiForm 203 (42T/10),

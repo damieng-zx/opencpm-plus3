@@ -42,8 +42,6 @@ checkbuf    equ 6000h
 WORK_END    equ 7000h
 RECORDS     equ 32                 ; stream batch, divides a 16K extent
 SWAP_DRIVE  equ 0F60Eh             ; Open CP/M SCB, 0 on a two-drive machine
-RAM_START   equ 4400h              ; bank 7 above the 1K directory
-RAM_END     equ 7F80h              ; leave final record with FID signature
 RAM_RECORDS equ (RAM_END - RAM_START) / 128
     assert sector + 512 == names
     assert AFTER_NAMES + RAM_RECORDS*128 <= WORK_END
@@ -1128,64 +1126,12 @@ advance:
     ret
 
 ; In: validated file endpoints, source larger than the TPA buffer.
-; Out: Z only for an empty C:.
-; F46 both selects the FID (retiring the loader directory) and checks
-; free blocks. Check all directory slots for zero-length files too.
+; Out: Z only for a single-drive copy with an empty C:.
 ; Clobbers: AF, BC, DE, HL
 ram_available:
     call swapping
     ret nz
-    ld de,dir_dma
-    call dma
-    ld e,2
-    ld c,46
-    call BDOS
-    or a
-    ret nz
-    ld hl,(dir_dma)
-    ld de,120
-    sbc hl,de
-    ret nz
-    ; The resident FID must explicitly offer this exact scratch range.
-    ; An older driver or different memory layout gets a TPA-only copy.
-    ld de,9000h+51                 ; RAMDISK.FID header in system bank
-    ld bc,8
-    call .fetch
-    ld de,.magic
-    ld b,8
-.magic_byte:
-    ld a,(de)
-    cp (hl)
-    ret nz
-    inc hl
-    inc de
-    djnz .magic_byte
-    ld de,4000h
-    call .half
-    ret nz
-    ld de,4200h
-.half:
-    ld bc,512
-    call .fetch
-    ld de,32
-    ld b,16
-.slot:
-    ld a,(hl)
-    cp 0E5h
-    ret nz
-    add hl,de
-    djnz .slot
-    xor a
-    ret
-.fetch:
-    ld hl,sector
-    xor a
-    call bank_move
-    ld hl,sector
-    ret
-.magic:
-    db "RAM7"
-    dw RAM_START,RAM_END
+    jp ram7_empty
 
 ; In: parsed file endpoints.
 ; Out: Z for a copy between the two logical floppies on one drive.
@@ -1209,23 +1155,6 @@ swapping:
     ld a,1
     or a
     ret
-
-; In: A = source bank (0 system, 1 TPA), BC length, DE source, HL target.
-; Out: bytes transferred via BIOS XMOVE and MOVE.
-; Clobbers: AF, BC, DE, HL
-bank_move:
-    ld (move_len),bc
-    ld (move_src),de
-    ld (move_dst),hl
-    ld (xmove_pb+2),a
-    xor 1
-    ld (xmove_pb+3),a
-    ld de,xmove_pb
-    ld c,50
-    call BDOS
-    ld de,move_pb
-    ld c,50
-    jp BDOS
 
 ; In: IX source.
 ; Out: stream appended.
@@ -1787,9 +1716,5 @@ span:        dw 0
 chunk:       db 0
 cursor:      dw 0
 verify_dma:  dw 0
-xmove_pb:    db 29,0,0,0,0,0,0,0
-move_pb:     db 25,0
-move_len:    dw 0
-move_src:    dw 0
-move_dst:    dw 0
+    include "ram7.inc"
     assert $ <= input
