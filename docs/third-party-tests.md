@@ -45,8 +45,8 @@ DSK images or a release.
 
 ## PIP
 
-`PIP` is Copyright Digital Research.  Like DISCKIT it is not included or
-redistributed; the harness reads your own copy from
+The Digital Research version of `PIP` is Copyright Digital Research. It is
+not included or redistributed. The harness reads your own copy from
 `references/binaries/PIP.COM` (git-ignored) or `--bin DIR`.  Then run:
 
 ```text
@@ -54,8 +54,8 @@ python tools/zx84_pip.py
 python tools/zx84_pip.py --bin /path/to/your/cpm/tools
 ```
 
-The tool copies the built image to `build/pip-test.dsk`, adds your
-`PIP.COM`, boots it, runs the interactive copy
+The tool copies the built image to `build/pip-test.dsk`, replaces the
+source-built `PIP.COM` there with your DRI copy, boots it, runs the interactive copy
 `A:COPY.TXT=A:SMOKE.TXT`, exits with a blank line and types the copy back,
 requiring `SMOKE OK`.  PIP is a real F44 multi-sector caller, so this also
 checks the BDOS read/write path with a third-party program.  Without a

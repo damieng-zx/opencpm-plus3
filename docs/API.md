@@ -216,11 +216,11 @@ BDOS function 124 (private, used by the CCP only):
 
 #### F4 — Auxiliary Output
 - **In**: E=character
-- **Note**: Stub — discarded.
+- **Note**: Routed through the BIOS auxiliary output vector.
 
 #### F5 — List Output
 - **In**: E=character
-- **Note**: Stub — discarded (no printer).
+- **Note**: Routed through the BIOS list vector. `DEVICE LST:=CRT` sends output to the screen and `DEVICE LST:=NULL` discards it.
 
 #### F6 - Direct Console I/O
 - **In**: C=6, E=command
@@ -290,7 +290,9 @@ BDOS function 124 (private, used by the CCP only):
 - **Effect**: Resets to drive A, clears login/RO vectors, sets DMA=0080h.
 - **Note**: Also forgets the detected format of A: and B:, so the next
   login probes the disc again (the media may have been swapped, and a
-  formatted disc may have a different geometry).
+  formatted disc may have a different geometry). F13 normally logs A: in
+  immediately. With virtual B: mounted, the login waits for a request
+  for A: so a warm boot can leave B: in the drive.
 
 #### F14 — Select Disk
 - **In**: E=drive (0=A, 1=B, ...)
@@ -327,8 +329,10 @@ BDOS function 124 (private, used by the CCP only):
   specified drives and makes the next login probe their format again.
 
 #### F48 — Flush Buffers
-- **Out**: A=0
-- **Note**: Writes any dirty deblock buffer to disk.
+- **Out**: A=0 on success, 0xFF on a write error.
+- **Note**: Flushes dirty floppy data. On success the BIOS drops both
+  cached sectors and the directory cache so a verification read reaches
+  the disc.
 
 ### File Operations
 
@@ -417,6 +421,7 @@ BDOS restores the requested unit even when its drive parameters are cached.
 - **Note**: At the end of an extent the next one is used if the file
   already has it (rewriting a file in place), otherwise a new directory
   entry is made.  Extents past 31 carry into S2 (files over 512K).
+- Each written extent has its archive bit cleared, even for an in-place rewrite.
 - On floppies, F21 updates the record count and allocation map once per
   changed extent per call, including partial sectors. A data write failure
   or full disk commits the records already written. Only records whose
@@ -447,7 +452,10 @@ BDOS restores the requested unit even when its drive parameters are cached.
 
 #### F30 — Set File Attributes
 - **In**: DE=FCB address
-- **Note**: Copies attribute bits (bit 7 of name/type bytes) to directory.
+- **Out**: A=0 on success, 0xFF if the file is missing, the drive refuses
+  the operation or a directory write fails.
+- **Note**: Sets the high bits of T1–T3 (read-only, system and archive)
+  on every matching extent of this user. F1–F8 are preserved.
 
 #### F33 — Read Random
 - **In**: DE=FCB address (R0/R1/R2 = record number)
@@ -462,7 +470,8 @@ BDOS restores the requested unit even when its drive parameters are cached.
 - **Out**: A=0 (OK), 2 (disk full or write-protected), 5 (no directory
   space), 6 (random record overflow), 0xFF (I/O error)
 - **Note**: Writes 128 bytes from DMA to arbitrary record position.  As
-  with F33, CR is left on that record. F34 and F40 check the drive and
+  with F33, CR is left on that record. F34 and F40 clear the archive bit on
+  the extent they write. Both check the drive and
   the open FCB's R/O attribute before creating a missing extent. A
   read-only refusal leaves the directory unchanged. F45 selects whether
   the call returns 2 or reports the error and warm boots.
@@ -500,12 +509,15 @@ BDOS restores the requested unit even when its drive parameters are cached.
   field, so it is 0 on success; only when the call stops early does it hold
   the number of records moved (as in CP/M 3).  A count of 1 keeps the CP/M
   2.2 fixed-buffer behaviour.  A read stops early at EOF with A=1, `H` =
-  the records moved and `L` = 1, since callers such as PIP read `L` as the status (`dcnt`) and
+  the records moved and `L` = 1, since callers such as DRI PIP read `L` as the status (`dcnt`) and
   treat 1 as end of file.  The count applies only to sequential I/O; the
   random functions always move one record.  The valid range is 1..128, 128
-  being a full 16K buffer and the count PIP asks for.  An invalid count
-  resets it to 1 rather than leaving a stale larger value; Z80ASM asks for 8
-  and gets its whole source block in one read.
+  being the full 16K buffer DRI PIP requests. Open CP/M PIP fills its
+  copy buffer with requests of up to 128 records. Writes stop at each
+  extent boundary so verification can rewind CR and read back up to four
+  records at a time. Streaming transfers use 32-record buffers.
+  An invalid count resets it to 1. Z80ASM asks for 8 and gets its whole
+  source block in one read.
 
 #### F45 — Set BDOS Error Mode
 - **In**: E=mode: 0FFh returns the error code to the program without a
@@ -545,6 +557,10 @@ BDOS restores the requested unit even when its drive parameters are cached.
 - The Open CP/M field `scb_datefmt` at offset 0x0D controls DATE's input
   and display order. Values 0, 1 (default) and 2 select month/day/year,
   day/month/year and year-month-day respectively.
+- Open CP/M reserves offset 0x0E for the CCP. It holds the floppy that
+  requires a swap (1 for A:, 2 for B:, 0 for neither). The CCP skips
+  an idle check for `$$$.SUB` on that disc. A running submit still reads
+  its saved drive and user. Writing the hint cannot change the BIOS mapping.
 
 #### F50 — Direct BIOS Call
 - **In**: DE=PB (parameter block address)
@@ -581,7 +597,8 @@ BDOS restores the requested unit even when its drive parameters are cached.
   the current size (it would extend the file), the drive is invalid, the
   file is read-only, or R2 is non-zero (this filesystem never exceeds
   65535 records).
-- **Effect**: Extents past the new length are removed from the directory
+- **Effect**: Shortening the file clears the archive bit on extent zero.
+  Extents past the new length are removed from the directory
   and their blocks returned to the allocation vector. The extent holding
   the cut keeps only the blocks that hold the records up to R and
   gets `RC = (R + 1) - extent_base`. A file cannot be truncated to
@@ -788,6 +805,21 @@ jump table directly.  The table starts on a page boundary (`F700h`, so
 | 31 | — | — | — | Reserved (JP 0). |
 | 32 | SCRMODE | A=32, 51 or 64 | — | Set screen column count (clears screen). |
 
+### Single-drive selection
+
+Cold boot checks for a second drive. On a one-drive machine `SELDSK` maps
+both A: and B: to physical unit 0, starting with A:. Selecting the other
+letter flushes pending writes and stops the motor. A flush error returns
+HL=0 without changing the assignment. Insert the requested disc and press
+a key. The BIOS waits for a fresh physical keypress even in a submit file.
+It preserves the bottom row and the two drives' separate DPHs, geometry
+and allocation vectors. The sector caches and head position are invalidated.
+The login bit in E suppresses a new format probe but never a required swap.
+
+Selecting C: leaves the mounted floppy alone. F14 changes the default
+drive, and the first file operation selects the disc. Raw XBIOS `DD_*`
+calls always take physical unit numbers.
+
 ### The DPH
 
 `SELDSK` and the `DRVTBL` entries point at a 25-byte CP/M 3 Disk
@@ -990,7 +1022,8 @@ boot; `ESC 1` enables it from the prompt.
 The status row is outside the viewport, so scrolling, erase and the fast
 scroll path leave it alone.  With the line enabled the row shows the time
 as `HH:MM`, right-aligned and stopping one cell short of the edge so the
-`<`/`>` page markers keep the first and last columns in 24×80.  The flag
+`<`/`>` page markers keep the first and last columns in 24×80. On a single-drive machine the left
+side shows `Drive is A:` or `Drive is B:`. The flag
 lives in bank 6 (`A8C0h`), outside the image, and so does the clock's state
 (`A8E0h`).
 
@@ -1001,8 +1034,8 @@ sets it — `DATE.COM` uses `F104`, and `scb_date`/`scb_minute`/`scb_sec` are
 the only source.  The row is re-rendered when the minute changes, and the
 check costs a 16-bit compare on the console paths that poll the keyboard
 (`_kbd_scan`, reached from both `kbd_status` and `kbd_getchar`), so the
-clock also advances while a program sits waiting for a key.  Nothing is
-drawn while the status line is off.
+clock also advances while a program sits waiting for a key.  The clock and drive label are hidden when the status line is off. A disc
+swap prompt still temporarily occupies row 23.
 
 #### 24×80 mode — `ESC x`, `ESC y`, `ESC 3 2`, `ESC 5 n`
 
