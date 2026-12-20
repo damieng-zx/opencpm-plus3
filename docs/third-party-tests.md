@@ -103,11 +103,9 @@ Three DRI behaviours this harness depends on, all provided by the system:
 * **The CCP pushes a warm-boot return address.**  A program that ends with
   `RET` returns to the CCP, so the entry stack is `SP = TPA_TOP - 2` with
   `(SP) = 0000h`.
-* **The CCP performs the CP/M 3 COM header move.**  SET is a GENCOM "COM file
-  with header" (first byte `RET`, module at `0200h`, `comsize` at `0101h`),
-  so the CCP moves the module from `0200h` down to `0100h`.  Attached RSX
-  modules are not installed (this system has no RSX chain), and SET runs
-  without its RSX.
+* **SET uses the CP/M 3 COM header.** The CCP loads the declared module
+  from file offset `0100h` to address `0100h`. The DIRLBL descriptor is
+  marked nonbanked-only, so the +3 skips it.
 
 Without the binaries the tool prints the notice and exits 0, so CI never
 needs them.

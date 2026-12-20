@@ -606,7 +606,8 @@ class Smoke:
         the file byte for byte for the whole run: a difference means
         something wrote into it (or the loader staged it wrongly)."""
         base = label_address("SCREEN5_BASE")
-        size = label_address("screen5_end") - base
+        # The immutable helper follows the screen code in the same file.
+        size = label_address("screen5_end") - base + (ROOT / "build" / "rsx.bin").stat().st_size
         want = (ROOT / "build" / "CPM3C.SYS").read_bytes()[:size]
         got = self.memory(5, base, size)
         if got != want:
@@ -2361,6 +2362,102 @@ class Smoke:
         if reads != [ops[data[-1]][1:]]:
             raise SmokeError(f"unexpected T27 read targets during write: {reads}")
 
+    def run_rsxtest(self) -> None:
+        """Check dispatch, failed installation, warm removal and recovery."""
+        for cmd, message, entry, limit in (
+            ("RSXTEST", "RSX dispatch PASS", 0xF406, 0xF400),
+            ("RSXBAD", "Invalid COM/RSX", 0xF406, 0xF400),
+            ("RSXNEXT", "RSX removal PASS", 0xF600, 0xF600),
+        ):
+            self.command(cmd, 1200)
+            self.expect(cmd, message, "A>")
+            vector = int.from_bytes(self.memory(0, 6, 2), "little")
+            top = int.from_bytes(self.memory(3, label_address("scb_tpa"), 2), "little")
+            if (vector, top) != (entry, limit):
+                raise SmokeError(f"{cmd}: BDOS {vector:04X}, TPA {top:04X}")
+        self.check_bank5_code("after RSX removal")
+
+    def run_rsx_lifetime(self) -> None:
+        """Vary GENCOM headers on a scratch disk without shipping extra COMs."""
+        import mkdsk
+
+        image = mkdsk.DSKImage().load(self.dsk)
+        fixture = (ROOT / "build" / "rsxtest.com").read_bytes()
+        first = int.from_bytes(fixture[16:18], "little")
+        second = int.from_bytes(fixture[128:130], "little")
+
+        def header(host: bytes, loader: bool = False) -> bytearray:
+            data = bytearray(256)
+            data[0] = data[3] = 0xC9
+            data[1:3] = len(host).to_bytes(2, "little")
+            data[13] = 0xFF if loader else 0
+            return data + host
+
+        # Install only the removable hook with no host. The first warm
+        # boot must defer removal until a subsequent program terminates.
+        hold = header(b"")
+        hold[15] = 1
+        hold[16:32] = fixture[128:144]
+        hold[16:18] = (256).to_bytes(2, "little")
+        hold.extend(fixture[second:])
+
+        # Remove an older module underneath a surviving newer one. Do
+        # not move the survivor or leave a link into the discarded page.
+        gap = bytearray(fixture)
+        gap[3] = gap[256] = 0xC9
+        gap[first + 14], gap[second + 14] = 0xFF, 0
+        for name, data in (
+            ("HOLD.COM", hold),
+            ("GAP.COM", gap),
+            ("PLAIN.COM", b"\xC9"),
+            ("STRIPPED.COM", header(b"\xC9\0\0\xC9")),
+            # LD HL,(6) / LD (0050h),HL / RET
+            ("TAIL.COM", header(bytes.fromhex("2A 06 00 22 50 00 C9"), True)),
+            # Mark the surviving hook removable, then JP 0.
+            ("DROP.COM", bytes.fromhex("3E FF 32 0E F3 C3 00 00")),
+        ):
+            if not image.add_cpm_file(name, data):
+                raise SmokeError(f"cannot stage {name} for RSX tests")
+
+        # Would fit with no chain. At F306 it consumes the stack record.
+        if image.block_bits == 16:
+            if not image.add_cpm_file("LIMIT.COM", b"\xC9".ljust(0xF300 - 0x100, b"\0")):
+                raise SmokeError("cannot stage the COM limit test")
+
+        def run(cmd: str, entry: int) -> None:
+            self.command(cmd, 800)
+            if (self.memory(0, 6, 2) != entry.to_bytes(2, "little")
+                    or "Invalid COM/RSX" in self.text()
+                    or not self.prompt_line().startswith("A>")):
+                raise SmokeError(f"{cmd}: expected {entry:04X} at prompt\n{self.text()}")
+
+        old = self.dsk
+        try:
+            self.dsk = ROOT / "build" / "rsx-lifetime.dsk"
+            image.save(self.dsk)
+            self.boot()
+            run("STRIPPED", 0xF600)
+            run("TAIL", 0xF600)
+            if self.memory(0, 0x50, 2) != bytes.fromhex("06 F5"):
+                raise SmokeError("missing LOADER-only entry")
+            run("HOLD", 0xF406)
+            run("PLAIN", 0xF600)
+            run("HOLD", 0xF406)
+            self.command("INPTEST EDIT2", 700)
+            self.key("shift+sym+c", 600)
+            self.expect("RSX Ctrl-C", "^C", "A>")
+            if self.memory(0, 6, 2) != bytes.fromhex("00 F6"):
+                raise SmokeError("Ctrl-C leaked an RSX")
+            run("GAP", 0xF306)
+            if self.memory(3, 0xF309, 5) != bytes.fromhex("C3 06 F5 00 00"):
+                raise SmokeError("RSX still points at removed module")
+            if image.block_bits == 16:
+                run("LIMIT", 0xF306)
+                self.expect("RSX stack reserve", "Program too big")
+            run("DROP", 0xF600)
+        finally:
+            self.dsk = old
+
     def run_fixtest(self) -> None:
         self.log("FIXTEST")
         self.mcp.call("type", {"text": "FIXTEST"})
@@ -2587,16 +2684,16 @@ class Smoke:
             self.command("SUBMIT SMOKE.SUB", 2000)
             # SMOKE.SUB runs HELP then DIR; check the last help line rather
             # than the header, which can scroll off above the listing.
-            self.expect("SUBMIT file", "of the same name.", "CPM3     SYS", "A>")
+            self.expect("SUBMIT file", "cmd1!cmd2 runs cmd1 then cmd2.", "CPM3     SYS", "A>")
             self.command("SMOKE", 2000)
-            self.expect("SUBMIT chain", "of the same name.", "CPM3     SYS", "A>")
+            self.expect("SUBMIT chain", "cmd1!cmd2 runs cmd1 then cmd2.", "CPM3     SYS", "A>")
             # Chained from another drive: the search path finds it on A: and
             # the CCP puts "A:" in front of the name; leading spaces are fine.
             self.command("SETDEF A:,*", 600)
             self.command("C:", 600)
             self.command("  SMOKE", 2500)
             # The submit file is on A:, the listing it runs is of C:.
-            self.expect("SUBMIT chain from another drive", "of the same name.",
+            self.expect("SUBMIT chain from another drive", "cmd1!cmd2 runs cmd1 then cmd2.",
                         "C: ", "C>")
             self.command("A:", 600)
             self.command("SETDEF *", 600)
@@ -3743,6 +3840,7 @@ class Smoke:
         self.expect("DIR after SYSTEST", "CPM3     SYS", "A>")
         self.run_disktest()
         self.run_fixtest()
+        self.run_rsxtest()
         self.run_bdostest()
         self.run_biostest()
         self.run_chaintest()
@@ -3770,6 +3868,7 @@ class Smoke:
         # Check before the scratch-image format test reboots the machine.
         self.check_bank6_sentinels()
         self.check_bank5_code("after the app tests")
+        self.run_rsx_lifetime()
         self.run_ren_replace()
         self.run_profile()
         self.run_submit_input()

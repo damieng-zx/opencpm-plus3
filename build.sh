@@ -25,6 +25,7 @@ python3 tools/z80lint.py --gate-annotations
 # Stage 1: Assemble components
 echo "  Assembling CCP..."
 "$SJASMPLUS" --raw=build/CCP.COM build/zpa/miniccp.asm
+"$SJASMPLUS" --raw=build/rsx.bin --lst=build/rsx.lst build/zpa/rsx.asm
 
 echo "  Assembling BIOS..."
 "$SJASMPLUS" --raw=build/bios.bin --lst=build/bios.lst -i build/zpa -i src/bios/ -i src/bdos/ -i build/ -DBUILD_NUM="$BUILD_NUM" build/zpa/bios.asm
@@ -61,6 +62,9 @@ echo "  Assembling test programs..."
 "$SJASMPLUS" --raw=build/chaintst.com src/test/chaintest.asm
 "$SJASMPLUS" --raw=build/fonttest.com src/test/fonttest.asm
 "$SJASMPLUS" --raw=build/fixtest.com src/test/fixtest.asm
+"$SJASMPLUS" --raw=build/rsxtest.com src/test/rsxtest.asm
+"$SJASMPLUS" -DNEXT --raw=build/rsxnext.com src/test/rsxtest.asm
+"$SJASMPLUS" -DBAD --raw=build/rsxbad.com src/test/rsxtest.asm
 # SCREENBM is the screen benchmark; tools/screen_bench.py reads the phase
 # addresses from its listing, so the --lst is not optional.
 "$SJASMPLUS" --raw=build/screenbm.com --lst=build/screenbm.lst src/test/screenbm.asm
@@ -173,7 +177,7 @@ python3 tools/mkdsk.py create build/cpm3-test.dsk \
     build/undelete.com \
     build/crc.com \
     build/bdostest.com build/xtetest.com \
-    build/disktest.com build/fixtest.com build/termtest.com build/systest.com build/regtest.com \
+    build/disktest.com build/fixtest.com build/rsxtest.com build/rsxnext.com build/rsxbad.com build/termtest.com build/systest.com build/regtest.com \
     build/inptest.com build/biostest.com build/chaintst.com \
     build/fonttest.com \
     build/screenbm.com \

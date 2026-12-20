@@ -2338,7 +2338,8 @@
       "archive": "file",
       "save_as": "P3GIFSEA.COM",
       "fixtures": [
-        "P3TEST.GIF"
+        "P3TEST.GIF",
+        "P3LINE.GIF"
       ],
       "command": "P3GIFSEA",
       "expect": [
@@ -2357,10 +2358,21 @@
         },
         {
           "text": "P3GIF P3TEST",
-          "frames": 5000,
+          "frames": 5000
+        },
+        {
+          "wait": true,
+          "frames": 1800,
           "expect_attrs": {
-            "42": 8
-          }
+            "4A": 16,
+            "4C": 72,
+            "4E": 120
+          },
+          "expect_bitmap": {
+            "0040": "ffff0000000000007fff",
+            "0880": "ffffffffffffffff00000000"
+          },
+          "expect_bdos": "F306"
         },
         {
           "key": "enter",
@@ -2368,10 +2380,48 @@
           "expect": [
             "You used the NOLDAS GIF Viewer v 1.5 1996.",
             "A>"
+          ],
+          "expect_bdos": "F600"
+        },
+        {
+          "text": "P3GIF P3LINE",
+          "frames": 5000
+        },
+        {
+          "wait": true,
+          "frames": 1800,
+          "expect_attrs": {
+            "4A": 24,
+            "4C": 88,
+            "4E": 144
+          },
+          "expect_bitmap": {
+            "0040": "ffffffffffffffff00000000",
+            "0880": "ffff0000000000007fff",
+            "10C0": "ffffffffffffffff"
+          },
+          "expect_bdos": "F306",
+          "screenshot": true
+        },
+        {
+          "key": "enter",
+          "frames": 1000,
+          "expect": [
+            "You used the NOLDAS GIF Viewer v 1.5 1996.",
+            "A>"
+          ],
+          "expect_bdos": "F600"
+        },
+        {
+          "shell": "DIR P3GIF.COM",
+          "frames": 800,
+          "expect": [
+            "P3GIF    COM",
+            "A>"
           ]
         }
       ],
-      "known_issue": "P3GIF.COM is a GENCOM COM file with the P3GRAF RSX attached; the CCP performs the header move but does not install attached RSXs, so the RSX's private BDOS functions (51, 52, 61: set colour, clear, plot) reach the BDOS and do nothing. The screen clears, no picture is drawn, and a key returns to A> with the sign-off message."
+      "notes": "P3GRAF draws both images. P3GIF displays interlaced P3TEST.GIF in bands. P3LINE.GIF has identical pixels in row order."
     },
     {
       "id": "p3bmp",
@@ -2400,9 +2450,19 @@
         {
           "text": "P3BMP P3TEST",
           "frames": 5000,
+          "fixed": true,
           "expect_attrs": {
-            "42": 8
-          }
+            "4A": 8,
+            "4B": 8,
+            "4C": 24,
+            "4E": 40
+          },
+          "expect_bitmap": {
+            "1060": "fffffffffff000000fffffffffffffff",
+            "0880": "ffffffffffffffffffc00fffffffffff"
+          },
+          "expect_bdos": "F306",
+          "screenshot": true
         },
         {
           "key": "enter",
@@ -2410,10 +2470,19 @@
           "expect": [
             "This program is based on the NOLDAS GIF viewer.",
             "A>"
+          ],
+          "expect_bdos": "F600"
+        },
+        {
+          "shell": "DIR P3BMP.COM",
+          "frames": 800,
+          "expect": [
+            "P3BMP    COM",
+            "A>"
           ]
         }
       ],
-      "known_issue": "Same as p3gif: P3BMP.COM carries the attached P3GRAF RSX, which is not installed, so nothing is plotted."
+      "notes": "P3GRAF draws the 128x96 BMP at the lower left."
     },
     {
       "id": "crtplus",

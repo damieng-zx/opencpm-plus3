@@ -79,7 +79,9 @@ XDPB_SSIZE     equ 21
 ; ==========================================================================
 ; Entry
 ; ==========================================================================
+WORK_END equ LAYOUT + BUFSIZE / 128
 start:
+    include "tpa.inc"
     ; USERF address, from the WBOOT vector in page zero.
     ld hl, (0x0001)
     dec hl

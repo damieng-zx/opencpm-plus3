@@ -1,0 +1,534 @@
+; CP/M 3 GENCOM loader. The BIOS stages this immutable image in bank 5
+; and copies it above the CCP workspace at each warm start. Everything
+; here executes with the TPA mapped, including relocation and chain repair.
+    org 0x1800
+    jp rx_warm
+    jp rx_load
+
+RX_BDOS     equ 0xF600          ; always bypass hooks during internal I/O
+RX_SCB_TOP  equ RX_BDOS + 0x62
+RX_MAIN     equ 0xFB21          ; common CCP FCB
+RX_LIVE     equ 0xFCA7          ; count, lowest page (common.zpa)
+RX_PENDING  equ 0xFCA9
+RX_HOLD     equ 0xFCAB
+RX_HEADER   equ 0x2000
+RX_FCB      equ 0x2100
+RX_DMA      equ 0x2180
+RX_LOW      equ 0x23            ; leave scratch and one page for the stack
+RX_TAIL     equ 0xF500          ; last page below common, only when needed
+RX_PAGES    equ RX_TAIL + 32    ; oldest first, one page number per hook
+    assert RX_PAGES + (0xF5 - RX_LOW) <= RX_BDOS
+
+; Rebuild links from the bounded page list, never by following user JPs.
+; New hooks are below older ones, so holes above a survivor stay reserved.
+;   In: CCP stack active. Out: 0006 and SCB point to the surviving chain.
+; @proc rx_warm
+; @clobbers af,bc,de,hl,ix
+; @end
+rx_warm:
+    ld hl, RX_TAIL
+    ld (RX_PENDING), hl
+    ld a, (RX_LIVE)
+    or a
+    jr z, .clear
+    cp 0xF5 - RX_LOW + 1
+    jr nc, .clear
+    ld b, a
+    ld c, 0xF5
+    ld ix, RX_PAGES
+.next:
+    ld a, (ix+0)
+    inc ix
+    cp c
+    jr nc, .clear
+    cp RX_LOW
+    jr c, .clear
+    ld c, a
+    ld h, a
+    ld l, 6
+    ld a, (hl)
+    cp 0xC3
+    jr nz, .clear
+    ld a, (RX_HOLD)            ; empty host: defer new hooks for one command
+    cp b
+    jr nc, .keep
+    ld l, 14
+    ld a, (hl)
+    inc a
+    jr z, .skip
+.keep:
+    call rx_link
+.skip:
+    djnz .next
+    ld hl, (RX_PENDING)
+    ld a, l
+    or a
+    jr nz, .commit
+.clear:
+    ld hl, RX_BDOS
+.commit:
+    xor a
+    ld (RX_HOLD), a
+    ld (RX_LIVE), hl
+    ld l, 0
+    ld (RX_SCB_TOP), hl
+    ld a, h
+    cp 0xF6
+    ret z                       ; start_tpa already installed F600
+    ld l, 6
+    ld (6), hl
+    ret
+
+; Link a validated page in front of the pending chain. Both jump operands
+; name entry points. The first prefix's backwards link is zero.
+;   In: H = module page. Out: pending head/count and both links updated.
+; @proc rx_link
+; @clobbers af,de,hl
+; @end
+rx_link:
+    ld de, (RX_PENDING)
+    ld a, e
+    add a, LOW RX_PAGES
+    ld l, a
+    ld a, h
+    ld h, HIGH RX_PAGES
+    ld (hl), a
+    ld h, a
+    inc e
+    ld (RX_PENDING), de
+    ld (RX_PENDING+1), a
+    ld l, 9
+    ld (hl), 0xC3
+    inc l
+    ld (hl), 6
+    inc l
+    ld (hl), d
+    inc l
+    xor a
+    ld (hl), a
+    inc l
+    ld (hl), a
+    ld l, 24
+    ld (hl), a
+    ld e, 12
+    ld a, 6
+    ld (de), a
+    inc e
+    ld a, h
+    ld (de), a
+    ret
+
+;   In: RX_MAIN opened, F35 size, page-zero stub, arguments and tail ready.
+;   Out: no return. Either enter the stub with a bounded record count or
+;   warm boot with the old live count (a failed load cannot publish hooks).
+; @proc rx_load
+; @clobbers af,bc,de,hl,ix,iy
+; @end
+rx_load:
+    ; lint-exempt: stack
+    ld hl, (RX_LIVE)
+    ld (RX_PENDING), hl
+    ld a, (RX_MAIN+35)
+    or a
+    jp nz, rx_big
+    ld hl, (RX_MAIN+33)
+    ld a, h
+    or l
+    jp z, rx_bad
+    ld (rx_records), hl
+    xor a
+    ld (rx_pad), a
+    ld hl, RX_MAIN
+    ld de, RX_FCB
+    ld bc, 36
+    ldir
+    ld de, RX_HEADER
+    call rx_read
+    ld a, (RX_HEADER)
+    cp 0xC9
+    jp nz, rx_start
+    ld a, (RX_HEADER+3)
+    cp 0xC9
+    jr z, .header
+    cp 0xC3
+    jp nz, rx_start            ; a plain RET is still a plain COM
+    ld a, (RX_HEADER+5)
+    cp 1                       ; init jump must stay within the header
+    jp nz, rx_bad
+.header:
+    ld de, RX_HEADER+128
+    call rx_read
+    ld a, 2
+    ld (RX_MAIN+32), a
+    ld hl, (RX_HEADER+1)
+    ld a, l
+    neg
+    and 127
+    ld (rx_pad), a
+    inc h
+    jp z, rx_big
+    ld (rx_end), hl             ; first legal attachment offset
+    call rx_check_end
+    dec hl
+    dec hl
+    ld (rx_records), hl
+    ld a, (RX_HEADER+13)
+    or a
+    jr z, .descriptors
+    inc a
+    jp nz, rx_bad
+    call rx_tail
+.descriptors:
+    ld a, (RX_HEADER+15)
+    cp 16
+    jp nc, rx_bad
+    or a
+    jr z, .init
+    ld ix, RX_HEADER+16
+    ld (rx_left), a
+    ld de, RX_DMA
+    ld c, 26
+    call RX_BDOS
+.next:
+    call rx_descriptor
+    ld de, 16
+    add ix, de
+    ld hl, rx_left
+    dec (hl)
+    jr nz, .next
+.init:
+    ld a, (RX_HEADER+3)
+    cp 0xC3
+    jr nz, .host
+    ld hl, RX_HEADER
+    ld de, 0x0100
+    ld bc, 256
+    ldir
+    call 0x0103
+.host:
+    ld hl, (rx_records)
+    ld a, h
+    or l
+    jr nz, rx_start
+    ld hl, (RX_PENDING)
+    ld a, (RX_LIVE)
+    ld b, a
+    ld a, l
+    sub b
+    jp z, rx_bad
+    ld (RX_HOLD), a
+    ld (RX_LIVE), hl
+    jp 0
+
+; Reserve the last 128 bytes below the lowest page for calls and IM 1.
+;   In: rx_records, rx_pad and RX_PENDING ready. Out: tail jump to 0008.
+; @proc rx_start
+; @clobbers af,bc,de,hl
+; @end
+rx_start:
+    ; lint-exempt: stack
+    ld a, (RX_PENDING+1)
+    ld h, a
+    ld l, 0
+    push hl
+    dec h
+    ld l, h
+    ld h, 0
+    add hl, hl                  ; records between 0100 and first reserved page
+    ld bc, (rx_records)
+    or a
+    sbc hl, bc
+    pop hl
+    jp c, rx_big
+    jp z, rx_big
+    ld sp, hl
+    ld a, (rx_pad)
+    push af
+    jp 0x0008
+
+;   In: DE = DMA. Out: one sequential header record, or warm boot.
+; @proc rx_read
+; @clobbers af,bc,de,hl
+; @end
+rx_read:
+    ld c, 26
+    call RX_BDOS
+    ld de, RX_FCB
+    ld c, 20
+    call RX_BDOS
+    or a
+    ret z
+    jp rx_bad
+
+;   In: HL = exclusive file end (nonzero). Out: HL = ceil(end/128).
+; @proc rx_check_end
+; @out hl
+; @clobbers af,de
+; @end
+rx_check_end:
+    dec hl
+    add hl, hl
+    ld l, h
+    ld h, 0
+    rl h
+    inc hl
+    ld de, (RX_MAIN+33)
+    ex de, hl
+    or a
+    sbc hl, de
+    jp c, rx_bad
+    ex de, hl
+    ret
+
+;   In: IX -> GENCOM descriptor. Out: validated, optionally installed hook.
+; @proc rx_descriptor
+; @clobbers af,bc,de,hl,iy
+; @end
+rx_descriptor:
+    ld l, (ix+0)
+    ld h, (ix+1)
+    ld de, (rx_end)
+    or a
+    sbc hl, de
+    jp c, rx_bad                ; GENCOM records in ascending file order
+    ld c, (ix+2)
+    ld b, (ix+3)
+    ld a, b
+    or a
+    jr nz, .length
+    ld a, c
+    cp 27
+    jp c, rx_bad
+.length:
+    ld h, b
+    ld l, c
+    dec hl
+    srl h
+    rr l
+    srl h
+    rr l
+    srl h
+    rr l
+    inc hl                      ; ceil(code bytes/8) bitmap bytes
+    add hl, bc
+    jp c, rx_bad
+    ld e, (ix+0)
+    ld d, (ix+1)
+    add hl, de
+    jp c, rx_bad
+    ld (rx_end), hl
+    call rx_check_end
+    ld a, (ix+4)
+    inc a
+    ret z                       ; nonbanked only
+    dec a
+    jp nz, rx_bad
+    call rx_tail
+    ld c, (ix+2)
+    ld b, (ix+3)
+    ld hl, (RX_PENDING)
+    ld l, 0
+    xor a
+    sbc hl, bc
+    jp c, rx_big
+    ld a, h
+    cp RX_LOW
+    jp c, rx_big
+    ld l, 0
+    push hl
+    pop iy
+    ld l, (ix+0)
+    ld h, (ix+1)
+    ld a, l
+    and 127
+    or 128
+    ld (rx_pos), a
+    add hl, hl
+    ld l, h
+    ld h, 0
+    rl h
+    ld (RX_FCB+33), hl
+    call rx_fill
+    push iy
+    pop hl
+.copy:
+    call rx_byte
+    ld (hl), a
+    inc hl
+    dec bc
+    ld a, b
+    or c
+    jr nz, .copy
+
+    push iy
+    pop hl
+    ld e, h
+    dec e                        ; PRL origin = 0100h
+    ld c, (ix+2)
+    ld b, (ix+3)
+    ld d, 0x80                   ; sentinel triggers first bitmap fetch
+.relocate:
+    sla d
+    jr nz, .bit
+    call rx_byte
+    scf
+    rla
+    ld d, a
+.bit:
+    jr nc, .advance
+    ld a, (hl)
+    add a, e
+    ld (hl), a
+.advance:
+    inc hl
+    dec bc
+    ld a, b
+    or c
+    jr nz, .relocate
+
+    ld a, (iy+6)
+    cp 0xC3
+    jp nz, rx_bad
+    ld a, (iy+15)
+    or a
+    jp nz, rx_bad
+    ld a, (iy+14)
+    or a
+    jr z, .entry
+    inc a
+    jp nz, rx_bad
+.entry:
+    ld l, (iy+7)
+    ld h, (iy+8)
+    push iy
+    pop de
+    or a
+    sbc hl, de
+    jp c, rx_bad
+    ld a, h
+    or a
+    jr nz, .inside
+    ld a, l
+    cp 27
+    jp c, rx_bad                ; cannot jump into the patched prefix
+.inside:
+    ld c, (ix+2)
+    ld b, (ix+3)
+    sbc hl, bc
+    jp nc, rx_bad
+    push iy
+    pop hl
+    ld l, 16
+    push ix
+    pop de
+    ld a, e
+    add a, 6
+    ld e, a
+    ld a, (de)
+    cp 33
+    jp c, rx_bad
+    ld b, 8
+.name:
+    ld a, (de)
+    cp 32
+    jp c, rx_bad
+    cp 127
+    jp nc, rx_bad
+    ld (hl), a
+    inc hl
+    inc de
+    djnz .name
+    jp rx_link
+
+;   In: pending state. Out: install the LOADER terminator once.
+; @proc rx_tail
+; @clobbers af,bc,de,hl
+; @end
+rx_tail:
+    ld a, (RX_PENDING+1)
+    cp 0xF6
+    ret nz
+    ld hl, rx_prefix
+    ld de, RX_TAIL
+    ld bc, 27
+    ldir
+    ld a, 0xF5
+    ld (RX_PENDING+1), a
+    ret
+
+;   In: stream positioned. Out: A = next byte, crossing records as needed.
+; @proc rx_byte
+; @out a
+; @clobbers f
+; @end
+rx_byte:
+    push hl
+    ld a, (rx_pos)
+    or a
+    jr nz, .ready
+    call rx_fill
+    ld a, 128
+.ready:
+    ld l, a
+    ld h, HIGH RX_DMA
+    inc a
+    ld (rx_pos), a
+    ld a, (hl)
+    pop hl
+    ret
+
+;   In: RX_FCB random record. Out: buffered record, advance the cursor.
+; @proc rx_fill
+; @clobbers af,hl
+; @end
+rx_fill:
+    push bc
+    push de
+    ld de, RX_FCB
+    ld c, 33
+    call RX_BDOS
+    pop de
+    pop bc
+    or a
+    jp nz, rx_bad
+    ld hl, (RX_FCB+33)
+    inc hl
+    ld (RX_FCB+33), hl
+    ret
+
+;   In: invalid file or insufficient room. Out: diagnostic and warm boot.
+; @proc rx_big
+; @clobbers af,bc,de,hl
+; @end
+rx_big:
+    ld de, rx_large
+    jr rx_error
+;   In: malformed header or read error. Out: warm boot.
+; @proc rx_bad
+; @clobbers af,bc,de,hl
+; @end
+rx_bad:
+    ld de, rx_invalid
+;   In: DE = diagnostic. Out: warm boot.
+; @proc rx_error
+; @clobbers af,bc,de,hl
+; @end
+rx_error:
+    ld c, 9
+    call RX_BDOS
+    jp 0
+
+rx_large:   db "Program too big",13,10,'$'
+rx_invalid: db "Invalid COM/RSX",13,10,'$'
+rx_prefix:
+    ds 6, 0
+    jp RX_BDOS
+    jp RX_BDOS
+    dw 0
+    db 0,0,"LOADER  ",0xFF,0,0
+rx_records: dw 0
+rx_end:     dw 0
+rx_pad:     db 0
+rx_left:    db 0
+rx_pos:     db 0
+    assert $ <= RX_HEADER, "GENCOM helper overlaps header"

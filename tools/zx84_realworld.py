@@ -607,6 +607,18 @@ class RealWorld:
             self.wait_for(step["expect"], label="step")
         if step.get("expect_attrs"):
             self.expect_attrs(step["expect_attrs"], label="step attrs")
+        for offset, pattern in step.get("expect_bitmap", {}).items():
+            addr = 0x4000 + int(offset, 16)
+            want = bytes.fromhex(pattern)
+            if not want or not 0x4000 <= addr <= 0x5800 - len(want):
+                raise RunError(f"invalid bitmap sample at {offset}")
+            got = self.memory(5, addr, len(want))
+            if got != want:
+                raise RunError(f"bitmap {addr:04X}: {got.hex()}, expected {pattern}")
+        if "expect_bdos" in step:
+            vector = int.from_bytes(self.memory(0, 6, 2), "little")
+            if vector != int(step["expect_bdos"], 16):
+                raise RunError(f"BDOS vector {vector:04X}, expected {step['expect_bdos']}")
         if self.shots and step.get("screenshot"):
             self.screenshot()
 

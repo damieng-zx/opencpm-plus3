@@ -83,6 +83,19 @@ and 1. With F45 set to FFh, F34 at record 256 and F40 at record 384 must
 each return 2. F17 then checks that neither extent 2 nor extent 3 exists,
 including empty entries that would leave the allocated size unchanged.
 
+`RSXTEST` checks a GENCOM initialisation jump, a partial host record,
+six skipped nonbanked descriptors and a second hook in header record two.
+Two relocated hooks handle F60 in sequence and call F12 through the next
+link. An unclaimed F60 returns FFh. F59 accepts a final complete record
+and rejects a one-byte overrun. RET removes only the temporary hook.
+`RSXBAD` exercises rollback of a truncated second installation.
+`RSXNEXT` calls the survivor from a plain COM, marks it for removal and
+exits via F0. The runner checks 0006h, SCB+62h and the bank-5 helper.
+A scratch disk also covers a plain RET, a header whose host starts with RET,
+a LOADER-only request, an empty host that defers removal through one warm
+start, Ctrl-C, a gap above a survivor, refusal of a COM that would consume
+the entry stack and final reclamation via JP 0.
+
 `FIXTEST` X1 creates two files and deletes the first. F22 must still find
 the second name beyond the free slot and return FFh with H=8.
 

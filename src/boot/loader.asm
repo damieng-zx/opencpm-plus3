@@ -512,7 +512,7 @@ LF_CCP_LEN  equ 0xA861         ; word: bytes staged at B000 (0 = no CCP)
 LF_DIR_TRK  equ 0xA863         ; logical track of the directory copy in bank 7
 LF_DIR_SEC  equ 0xA864         ; its first sector ID
 LF_DIR_CNT  equ 0xA865         ; its sectors (must match bios.zpa)
-; Bank-5 staging for CPM3C.SYS (the bank-5 screen code, then the common
+; Bank-5 staging for CPM3C.SYS (screen code, GENCOM helper and common
 ; stub).  Must match SYS2_STAGE in bios.zpa: the screen code runs where it
 ; lands, just above the 24x80 buffer (5B00-62BF), and the budget runs to
 ; the top of bank 5 (mapped at 4000-7FFF in this mode).
