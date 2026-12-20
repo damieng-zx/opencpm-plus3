@@ -140,7 +140,8 @@
         {
           "key": "shift+sym+enter",
           "frames": 1800,
-          "expect": ["Insert Lock Move"]
+          "expect": ["Insert Lock Move"],
+          "screenshot_right": true
         }
       ],
       "notes": "24x80 variant: the command bar and grid span 80 columns and EXTEND+Enter shows the right half. Terminal escapes still leave artifacts at the line starts."
@@ -220,7 +221,8 @@
         {
           "key": "shift+sym+enter",
           "frames": 1800,
-          "expect": ["serial # WZ3994AS"]
+          "expect": ["serial # WZ3994AS"],
+          "screenshot_right": true
         },
         {
           "key": "shift+sym+enter",
@@ -299,7 +301,8 @@
         {
           "key": "shift+sym+enter",
           "frames": 1800,
-          "expect": ["compiler"]
+          "expect": ["compiler"],
+          "screenshot_right": true
         }
       ],
       "notes": "24x80 variant: the IDE now fits 80 columns; Kaypro terminal escapes still leave stray '1' characters in the buffer."
@@ -2543,11 +2546,20 @@
         {
           "text": "FSWP",
           "frames": 4000,
-          "screenshot": true,
           "expect": [
             "Trying with 0A:FS_CPM.PRL",
             "files on the disc."
           ]
+        },
+        {
+          "text": "?",
+          "frames": 600,
+          "expect": [
+            "files on the disc.",
+            "Show free space",
+            "View file"
+          ],
+          "screenshot": true
         }
       ],
       "base": {
@@ -2608,6 +2620,20 @@
           "screenshot": true
         },
         {
+          "key": "shift+sym+enter",
+          "frames": 100,
+          "expect": [
+            "John Elliott",
+            "5=Verify",
+            "Which drive?"
+          ],
+          "screenshot_right": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100
+        },
+        {
           "key": "shift+space",
           "frames": 800
         },
@@ -2651,15 +2677,27 @@
       "steps": [
         {
           "key": "1",
-          "frames": 1500,
+          "frames": 500,
           "expect": [
             "+-------------------+   +   +-------------------+",
             "Player     1       2"
           ],
-          "screenshot": true
+          "screenshot": true,
+          "fixed": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "hold_frames": 20,
+          "frames": 100,
+          "expect": [
+            "Player     1       2",
+            "Score",
+            "Cats"
+          ],
+          "screenshot_right": true
         }
       ],
-      "notes": "Pac-Man-style game, pre-configured for a Microbee (ADM-3A-style ESC = cursor addressing, ^Z clear) in CATCHUM.DAT; CATCONF.COM is not in the archive. It reads CATCHUM.DAT through F152 and calls the BIOS through the page-aligned jump table. The console has no ^Z clear, so the title screen's right-hand side stays behind the maze."
+      "notes": "Pac-Man-style game, pre-configured for a Microbee (ADM-3A-style ESC = cursor addressing, ^Z clear) in CATCHUM.DAT; CATCONF.COM is not in the archive. It reads CATCHUM.DAT through F152 and calls the BIOS through the page-aligned jump table. Hold EXTEND+Enter across game input polls, below the 25-frame repeat delay. The console has no ^Z clear, so the title screen's right-hand side stays behind the maze."
     },
     {
       "id": "sargon21",
@@ -3303,6 +3341,19 @@
           "screenshot": true
         },
         {
+          "key": "shift+sym+enter",
+          "frames": 100,
+          "expect": [
+            "bicarbonate of soda",
+            "mixed spice"
+          ],
+          "screenshot_right": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100
+        },
+        {
           "text": "X",
           "frames": 1500,
           "expect": [
@@ -3673,6 +3724,19 @@
             "LONDON"
           ],
           "screenshot": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100,
+          "expect": [
+            "View Record:     1",
+            ">-Forward"
+          ],
+          "screenshot_right": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100
         },
         {
           "key": "shift+m",
@@ -4053,6 +4117,19 @@
           "screenshot": true
         },
         {
+          "key": "shift+sym+enter",
+          "frames": 100,
+          "expect": [
+            "|  BAR  |",
+            "< END >"
+          ],
+          "screenshot_right": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100
+        },
+        {
           "text": "END",
           "frames": 2000,
           "expect": [
@@ -4296,7 +4373,7 @@
         "Version  1.1",
         "Enter today's date"
       ],
-      "known_issue": "After the date is entered the program's p-code interpreter (PC 03F4h) stores 33h,36h at F6C6h-F6C7h, above the TPA top (0006h = F600h), which overwrites the BIOS trampoline's 'call bv_shim' at F6C7h.  The next BIOS CONST call then executes 36h 24h F7h (RST 30h) into the CCP loader stub left in page zero, which calls BDOS F253 and warm-boots; only 'W' is printed.  The archive's MAESTRO.CPM is the program (staged as MAESTRO.COM).",
+      "known_issue": "After the date, MAESTRO prints 'reading your payee list...' and stops at 'Error #'. Its interpreter writes 33h and 36h at F6C6h and F6C7h above the TPA, corrupting the LD DE instruction in the common BIOS shim. The main menu never appears.",
       "notes": "InnoSys Money Maestro (1981): MAESTRO.CPM renamed to MAESTRO.COM by the setup REN."
     },
     {
@@ -4340,6 +4417,19 @@
             "HELLO WORLD"
           ],
           "screenshot": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100,
+          "expect": [
+            "^K Block",
+            "^P Print"
+          ],
+          "screenshot_right": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100
         },
         {
           "key": "shift+sym+k",
@@ -4452,8 +4542,7 @@
           "expect": [
             "WordStar, CP/M Edition, Release 4",
             "O P E N I N G   M E N U"
-          ],
-          "screenshot": true
+          ]
         },
         {
           "key": "d",
@@ -4482,7 +4571,21 @@
           "frames": 1500,
           "expect": [
             "HELLO WORLD"
-          ]
+          ],
+          "screenshot": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100,
+          "expect": [
+            "^K block & save",
+            "^Q quick functions"
+          ],
+          "screenshot_right": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100
         },
         {
           "key": "shift+sym+k",
@@ -4634,6 +4737,14 @@
             "This is boldface."
           ],
           "screenshot": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100,
+          "expect": [
+            "super- and sub-scripting"
+          ],
+          "screenshot_right": true
         }
       ],
       "setup": [
@@ -4719,6 +4830,15 @@
             "Date (M/D/Y): 12/31/85"
           ],
           "screenshot": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100,
+          "expect": [
+            "^F=next field",
+            "^J=help on/off"
+          ],
+          "screenshot_right": true
         }
       ],
       "setup": [
@@ -4828,6 +4948,18 @@
           "screenshot": true
         },
         {
+          "key": "shift+sym+enter",
+          "frames": 100,
+          "expect": [
+            "?=AnswerKey"
+          ],
+          "screenshot_right": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100
+        },
+        {
           "key": "enter",
           "frames": 2000
         },
@@ -4932,6 +5064,18 @@
       "command": "PT",
       "frames": 3000,
       "steps": [
+        {
+          "key": "shift+sym+enter",
+          "frames": 100,
+          "expect": [
+            "Spelling Proofreader"
+          ],
+          "screenshot_right": true
+        },
+        {
+          "key": "shift+sym+enter",
+          "frames": 100
+        },
         {
           "text": "ED",
           "frames": 3000,

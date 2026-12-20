@@ -84,18 +84,26 @@ class RealWorld24x80(unittest.TestCase):
             self.assertTrue(any(s.get("expect") for s in flips), pid)
 
     def test_gallery_pairs_start_on_the_left_and_flip_right(self):
-        for pid in ("supercalc1", "supercalc2_80", "hitchhiker",
-                    "planetfall", "starcross"):
+        gallery = source("docs/compatibility.md")
+        for pid, pkg in self.packages.items():
+            # DU54 enters 24x80 itself. Other programs use SET24X80.
+            if pid != "du54" and "SET24X80" not in pkg.get("setup", []):
+                continue
             with self.subTest(package=pid):
-                pkg = self.packages[pid]
-                self.assertEqual(pkg["setup"], ["SET24X80"])
                 steps = pkg["steps"]
-                left, = [i for i, step in enumerate(steps) if step.get("screenshot")]
+                # The start command supplies the default left capture.
+                left = max((i for i, step in enumerate(steps)
+                            if step.get("screenshot")), default=-1)
                 right = steps[left + 1]
                 self.assertTrue(right["screenshot_right"])
                 self.assertEqual(right["key"], "shift+sym+enter")
                 self.assertTrue(right["expect"])
-                self.assertEqual(steps[left + 2]["key"], "shift+sym+enter")
+                if left + 2 < len(steps):
+                    self.assertEqual(steps[left + 2]["key"], "shift+sym+enter")
+                for suffix in ("", "-right"):
+                    path = f"images/compat/{pid}{suffix}.png"
+                    self.assertIn(path, gallery)
+                    self.assertTrue((ROOT / "docs" / path).is_file(), path)
 
     def test_supercalc_installs_vt52_on_the_105_executable(self):
         pkg = self.packages["supercalc1"]
@@ -338,7 +346,9 @@ class ScreenReaderModes(unittest.TestCase):
         with self.assertRaisesRegex(self.rw.RunError, "expected the right page"):
             r.step(step)
         self._bank(cells, 6, addr["lg_off"], [29])
-        r.step(step)
+        r.mcp.call.assert_any_call("key", {"name": "shift+sym+enter"})
+        r.step(dict(step, hold_frames=20))
+        r.mcp.call.assert_any_call("key", {"name": "shift+sym+enter", "frames": 20})
         with self.assertRaisesRegex(self.rw.RunError, "missing"):
             r.step(dict(step, expect=["Left"]))
 

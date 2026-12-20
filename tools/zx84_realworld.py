@@ -593,7 +593,10 @@ class RealWorld:
             self.mcp.call("type", {"text": step["shell"]})
             self.mcp.call("key", {"name": "enter"})
         elif "key" in step:
-            self.mcp.call("key", {"name": step["key"]})
+            key = {"name": step["key"]}
+            if "hold_frames" in step:
+                key["frames"] = int(step["hold_frames"])
+            self.mcp.call("key", key)
         elif "text" in step:
             self.mcp.call("type", {"text": step["text"]})
             self.mcp.call("key", {"name": "enter"})

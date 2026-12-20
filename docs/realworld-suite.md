@@ -60,10 +60,13 @@ marked `"screenshot_right": true` also produces `DIR/<id>-right.png`.
 Both images show the 256x192 screen with an 8-pixel border, pixel-doubled
 to 544x416.
 
-To refresh both pages of the spreadsheets and Infocom games, run
+To refresh the 24x80 pairs and FSWP command screen, run
 
 ```bash
+python3 tools/zx84_realworld.py --package catchum513 du54 fswp wordstar40 --screenshots docs/images/compat
 python3 tools/zx84_realworld.py --package supercalc1 supercalc2_80 hitchhiker planetfall starcross --screenshots docs/images/compat
+python3 tools/zx84_realworld.py --package multiplan_80 wordstar30_80 turbo3_80 cardfile friday tmaker --screenshots docs/images/compat
+python3 tools/zx84_realworld.py --package wordstar33 perfectwriter datastar superwriter peachtext --screenshots docs/images/compat
 ```
 
 The emulator checkout is found through `--zx84`, `ZX84_DIR`, a sibling
@@ -133,9 +136,9 @@ separate, explicitly triggered workflow.
 | `p3gif` | P3GIF 1.5 | GIF view through the attached P3GRAF RSX | Known issue (RSXs are not installed) |
 | `p3bmp` | P3BMP 1.5 | BMP view through the attached P3GRAF RSX | Known issue (RSXs are not installed) |
 | `crtplus` | CRT+ 1.00 | Self-extract, `ISCRTP` | Pass (FID not loaded) |
-| `fswp` | FSWP 0.1 | Disc identification through `DRVTBL` and the DPH | Pass |
-| `du54` | DU 5.04 | `PMEXT`, main screen, drive picker (720K image) | Pass |
-| `catchum513` | CatChum 5.13 | Data file opened through F152, BIOS calls through the page-aligned jump table, a game started in 24x80 | Pass |
+| `fswp` | FSWP 0.1 | Identify A: through `DRVTBL` and the DPH, display file counts and open command help | Pass |
+| `du54` | DU 5.04 (24x80) | `PMEXT`, main screen, both pages of the drive picker, exit (720K image) | Pass (no selection highlight) |
+| `catchum513` | CatChum 5.13 (24x80) | Open `CATCHUM.DAT` through F152, start a game through the page-aligned BIOS and check the maze and scoreboard | Pass (title remnants) |
 | `sargon21` | Sargon 2.1 | Board, a move and the reply | Pass |
 | `adventur80` | Adventure (Manygame `ADVENTUR.COM`) | On-target `USQ`, then play (720K image) | Pass |
 | `zchess` | ZCHESS (Manygame) | Board and a move | Known issue (bit-7 output) |
@@ -148,7 +151,7 @@ separate, explicitly triggered workflow.
 | `condorjr` | Condor Jr 2.09 | `DEFINE` chaining to `FORMAT.DBM` (720K image) | Pass |
 | `tmaker` | T/Maker 4.03 (24x80) | `TMODIFY` install, HELP menu (720K image) | Pass |
 | `microstat` | MicroStat 3.0 | Program chaining, a calculation (720K image) | Pass |
-| `moneymaestro` | Money Maestro 1.1 | Date prompt, main menu | Known issue (writes common memory) |
+| `moneymaestro` | Money Maestro 1.1 | Date prompt, main menu | Known issue (overwrites `bv_shim`, stops at `Error #`) |
 | `wordstar33` | WordStar 3.3 (Kaypro, 24x80) | Edit, ^KD save, `TYPE` | Pass (Kaypro display codes scramble the screen) |
 | `wordstar40` | WordStar 4.0 (24x80) | `WINSTALL` DEC VT52 install, edit, ^KD save, `TYPE` | Pass |
 | `perfectwriter` | Perfect Writer 1.03 (24x80) | `PWCONFIG` VT-52 install, open a file | Pass |
@@ -159,6 +162,19 @@ separate, explicitly triggered workflow.
 Notes on individual packages (failures are described in
 [compatibility.md](compatibility.md#-doesnt-work-yet)):
 
+- **CatChum 5.13** uses a fixed frame count after selecting difficulty
+  `1`. The runner holds EXTEND+Enter for 20 frames to span an input
+  poll without reaching the 25-frame repeat delay.
+  The right page shows the player scores and the remaining cats. The
+  Microbee `^Z` clear leaves title text on that page.
+- **DU 5.04** needs `references/binaries/PMAUTOAE.COM` to extract `PMEXT`.
+  DU enters 24x80 from 64 columns itself. The test opens the format drive
+  picker, checks the menu on both pages and cancels without writing a track.
+- **FSWP 0.1** reads the CP/M 3 DPB address at DPH+12. The screenshot shows
+  the file counts and the `?` command list on the 720K disk.
+- **WordStar 4.0** uses the page-aligned BIOS jump table at `F700h`.
+  `WINSTALL` selects DEC VT52. The two screenshots show `TEST.DOC` after
+  typing `HELLO WORLD`, before `^KD` saves it and `TYPE` checks the file.
 - **ccgames_mb** stages MBASIC through the package `files` list
   (`references/realworld/mbasic/Mbasic.com`), because a package has one
   download URL; run the `mbasic` package once first to fetch it.
@@ -380,7 +396,7 @@ the shared `base` list for that package only - the Infocom games add
 `build/DIR.COM` so a step can report the size of a save file.
 
 `columns` is the screen width `SCREEN` sets after the boot: 64 by default,
-or 32/51.  Programs that need 80 columns run in 24x80 mode: `setup` is
+or 32/51.  For programs that enter 24x80 through the runner, `setup` is
 `["SET24X80"]` and `columns` is 51, where one EXTEND+Enter flip reaches every
 column (`tests/test_realworld_manifest.py` enforces the pairing).
 `supercalc2` also stays at 51, because its attribute check counts the cells
@@ -409,6 +425,9 @@ program is still busy and is lost.  A tool's banner is not enough:
   show that the program has answered, so the step runs its whole budget.
 - `"fixed": true` runs the whole budget anyway, for a program that draws its
   screen and only then starts reading keys (`sargon21`'s title screen).
+
+On a `key` step, `hold_frames` sets how long zx84 holds the key down
+(default five frames). The `frames` budget starts after release.
 
 Use `"screenshot_right": true` on a flip step to require the rightmost
 24x80 page. The runner checks that the window reaches column 80 and that
