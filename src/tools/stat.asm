@@ -32,6 +32,8 @@ FCB1            equ 0x005C
 ; Entry
 ; ==========================================================================
 start:
+WORK_END equ name_table + MAX_NAMES * SLOT_LEN
+    include "tpa.inc"
     ld c, F_CURDRV
     call BDOS
     ld (saved_drive), a
@@ -164,12 +166,16 @@ drive_summary:
 ; ==========================================================================
 ; File listing
 ; ==========================================================================
+; Another file's entries can lie between two extents of the same file, so the
+; whole directory is collected into name_table before anything is printed.
+; A slot is the 11 name bytes, attributes included, then its record count.
+SLOT_LEN        equ 13
+MAX_NAMES       equ 255
+
 list_files:
     ld de, dma_buf
     ld c, F_SETDMA
     call BDOS
-    xor a
-    ld (have_prev), a
     ld hl, 0
     ld (total_recs), hl
     ld (file_count), hl
@@ -178,107 +184,35 @@ list_files:
     ld (FCB1 + 12), a          ; every extent: the sizes add them up
     ld de, FCB1
     ld c, F_SEARCH_FIRST
-    call BDOS
 .next:
+    call BDOS
     cp 0xFF
-    jp z, .done
-
-    ; A = index of the entry within the 128-byte dir sector.
-    ld l, a
-    ld h, 0
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    ld de, dma_buf
-    add hl, de
-    ld (entry_ptr), hl
-
-    ld a, (have_prev)
-    or a
-    jr z, .is_new
-
-    ; Same name as the previous entry?  Then it is another extent.
-    ld hl, (entry_ptr)
-    inc hl
-    ld de, prev
-    ld b, 11
-.cmp:
-    ld a, (hl)
-    and 0x7F
-    ld c, a
-    ld a, (de)
-    cp c
-    jr nz, .is_new
-    inc hl
-    inc de
-    djnz .cmp
-    ld hl, (entry_ptr)
-    ld de, 15
-    add hl, de
-    ld a, (hl)
-    ld l, a
-    ld h, 0
-    ex de, hl
-    ld hl, (cur_recs)
-    add hl, de
-    ld (cur_recs), hl
-    jr .advance
-
-.is_new:
-    ld a, (have_prev)
-    or a
-    call nz, flush_file
-    ; Remember the name, size and attributes of this file.
-    ld hl, (entry_ptr)
-    inc hl
-    ld de, prev
-    ld bc, 11
-    ldir
-    ld a, 1
-    ld (have_prev), a
-    ld hl, (entry_ptr)
-    ld de, 15
-    add hl, de
-    ld a, (hl)
-    ld l, a
-    ld h, 0
-    ld (cur_recs), hl
-    ld hl, (entry_ptr)
-    ld de, 9
-    add hl, de
-    ld a, (hl)
-    and 0x80
-    ld (cur_ro), a
-    ld hl, (entry_ptr)
-    ld de, 10
-    add hl, de
-    ld a, (hl)
-    and 0x80
-    ld (cur_sys), a
-    ld hl, (file_count)
-    inc hl
-    ld (file_count), hl
-
-.advance:
+    jr z, .done
+    call add_entry
     ld de, FCB1
     ld c, F_SEARCH_NEXT
-    call BDOS
-    jp .next
+    jr .next
 
 .done:
-    ld a, (have_prev)
+    ld a, (file_count)
     or a
-    call nz, flush_file
-
-    ld hl, (file_count)
-    ld a, h
-    or l
-    jr nz, .totals
+    jr nz, .print
     ld de, msg_no_files
     call pstr
     jp finish
+.print:
+    ld b, a
+    ld hl, name_table
+.print_loop:
+    push bc
+    ld de, cur_file            ; name, attributes and cur_recs
+    ld bc, SLOT_LEN
+    ldir
+    push hl
+    call print_file
+    pop hl
+    pop bc
+    djnz .print_loop
 
 .totals:
     ld hl, (file_count)
@@ -294,11 +228,90 @@ list_files:
     call pstr
     jp finish
 
-; flush_file - print the accumulated file and add it to the totals
-;   In:       prev, cur_recs, cur_ro, cur_sys
+; add_entry - add a directory entry to name_table
+;   In:       A = index of the entry within the 128-byte directory record
+;   Clobbers: AF, BC, DE, HL
+add_entry:
+    call dma_entry
+    inc hl
+    ld (entry_ptr), hl         ; its name
+    ld hl, name_table
+    ld a, (file_count)
+    or a
+    jr z, .new
+    ld b, a
+.slot:
+    push bc
+    push hl
+    ld de, (entry_ptr)
+    ld b, 11
+.cmp:
+    ld a, (de)
+    xor (hl)
+    and 0x7F                   ; attributes are not part of the name
+    jr nz, .differs
+    inc hl
+    inc de
+    djnz .cmp
+    pop de
+    pop bc
+    jr .add                    ; HL = the slot's record count
+.differs:
+    pop hl
+    ld de, SLOT_LEN
+    add hl, de
+    pop bc
+    djnz .slot
+.new:
+    ld a, (file_count)
+    cp MAX_NAMES
+    ret z
+    inc a
+    ld (file_count), a
+    ld de, (entry_ptr)
+    ex de, hl
+    ld bc, 11
+    ldir
+    ex de, hl
+    ld (hl), 0
+    inc hl
+    ld (hl), 0
+    dec hl
+.add:
+    ex de, hl
+    ld hl, (entry_ptr)
+    ld bc, 14
+    add hl, bc
+    ld a, (hl)                 ; RC
+    ex de, hl
+    add a, (hl)
+    ld (hl), a
+    ret nc
+    inc hl
+    inc (hl)
+    ret
+
+; dma_entry - address of the directory entry a search returned
+;   In:       A = its index in dma_buf
+;   Out:      HL = the entry
+;   Clobbers: AF, DE
+dma_entry:
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    ld de, dma_buf
+    add hl, de
+    ret
+
+; print_file - print one file and add it to the totals
+;   In:       cur_file, cur_recs
 ;   Clobbers: everything
-flush_file:
-    ld de, prev
+print_file:
+    ld de, cur_file
     call print_name11
     call col_to14
     ld hl, (cur_recs)
@@ -307,14 +320,14 @@ flush_file:
     call print_de16
     ld a, 'K'
     call pc
-    ld a, (cur_ro)
-    or a
+    ld a, (cur_file + 8)       ; T1' = R/O
+    and 0x80
     jr z, .no_ro
     ld de, msg_ro
     call pstr
 .no_ro:
-    ld a, (cur_sys)
-    or a
+    ld a, (cur_file + 9)       ; T2' = SYS
+    and 0x80
     jr z, .no_sys
     ld de, msg_sys
     call pstr
@@ -325,8 +338,6 @@ flush_file:
     ld de, (cur_recs)
     add hl, de
     ld (total_recs), hl
-    xor a
-    ld (have_prev), a
     ret
 
 ; ==========================================================================
@@ -343,7 +354,21 @@ set_attribute:
     inc hl
     djnz .check_wild
 
-    ; Build a fresh FCB from FCB1 (name only) and set/clear the bit.
+    ; F30 writes every attribute in the FCB, so start from the ones the file
+    ; has and change only the bit asked for.
+    ld de, dma_buf
+    ld c, F_SETDMA
+    call BDOS
+    ld de, FCB1
+    ld c, F_SEARCH_FIRST
+    call BDOS
+    cp 0xFF
+    jr z, .not_found
+    call dma_entry
+    inc hl
+    ld de, FCB1 + 1
+    ld bc, 11
+    ldir
     ld hl, fcb
     ld b, 36
 .zero:
@@ -684,13 +709,9 @@ drv:           db 0
 bsh:           db 0
 attr_op:       db 0
 attr_msg:      dw 0
-have_prev:     db 0
-cur_ro:        db 0
-cur_sys:       db 0
 col:           db 0
 lead:          db 0
 digit:         db 0, 0
-cur_recs:      dw 0
 total_recs:    dw 0
 file_count:    dw 0
 found_any:     dw 0
@@ -698,7 +719,8 @@ dpb_ptr:       dw 0
 entry_ptr:     dw 0
 name_ptr:      dw 0
 name_left:     db 0
-prev:          ds 11
+cur_file:      ds 11             ; cur_recs must follow: a table slot
+cur_recs:      dw 0
 fcb:           ds 36
 freebuf:       ds 4
 dma_buf:       ds 128
@@ -722,3 +744,5 @@ msg_usage:
     db "STAT filespec $R/O   set read-only ($R/W clears)", 0x0D, 0x0A
     db "STAT filespec $SYS   set the system attribute", 0x0D, 0x0A, '$'
 msg_wild:      db "Attribute changes need a specific file name.", 0x0D, 0x0A, '$'
+
+name_table:                      ; MAX_NAMES slots, not part of the file

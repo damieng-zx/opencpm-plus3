@@ -63,7 +63,7 @@ class SearchBeforeHash(unittest.TestCase):
 
     def test_the_table_covers_a_whole_directory(self):
         body = source("src/tools/crc.asm")
-        self.assertIn("MAX_MATCHES     equ 64", body)
+        self.assertIn("MAX_MATCHES     equ 128", body)
         self.assertIn("match_table:", body)
 
 

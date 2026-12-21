@@ -156,9 +156,12 @@ parse_filespec:
     xor a
     ld (star_seen), a
     ld a, '?'
+    inc b                         ; the '*' may have been the last character,
+    jr .fill_name_next            ; which leaves nothing to fill
 .fill_name:
     ld (de), a
     inc de
+.fill_name_next:
     djnz .fill_name
 .no_star:
     call skip_name
@@ -184,9 +187,12 @@ parse_filespec:
     xor a
     ld (star_seen), a
     ld a, '?'
+    inc b
+    jr .fill_ext_next
 .fill_ext:
     ld (de), a
     inc de
+.fill_ext_next:
     djnz .fill_ext
 .no_star_ext:
     call skip_ext
@@ -382,9 +388,9 @@ crc32_shr1:
 ; the same entry, or stopped after one).  The matching names are therefore
 ; collected into a table first, and only then are the files hashed.
 ;
-; MAX_MATCHES is the largest CP/M directory (64 entries); 64 names of 11
-; bytes is 704 bytes, which the TPA has room for.
-MAX_MATCHES     equ 64
+; MAX_MATCHES is the largest directory here (the 720K layout's 128 entries).
+; The names sit in the TPA between the program and BUFFER.
+MAX_MATCHES     equ 128
 
 crc_matches:
     xor a
@@ -980,4 +986,5 @@ msg_usage:
 
     align 256
 CRC32_TAB:      ds 1024
-match_table:    ds MAX_MATCHES * 11
+match_table:                         ; MAX_MATCHES * 11, not part of the file
+    assert match_table + MAX_MATCHES * 11 <= BUFFER, "CRC name table overlaps its buffer"

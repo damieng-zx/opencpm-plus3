@@ -200,6 +200,8 @@ parse_options:
     call upper
     ld b, a
     ld a, (de)
+    or a
+    jr z, .mismatch            ; the whole word matched: check what ends it
     cp b
     jr nz, .mismatch
     inc hl

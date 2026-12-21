@@ -2034,23 +2034,8 @@ build_alv:
     ld a, 0xFF
     ld (last_dir_sec), a
     ld (last_dir_drv), a
-    ; Clear ALV.  Size = (DSM >> 3) + 1, computed in 16 bits so DSM>255
-    ; (PCW 720K, DSM=351) gets 44 bytes instead of the low byte's 12.
-    ld hl, (cached_dsm)
-    srl h
-    rr l
-    srl h
-    rr l
-    srl h
-    rr l
-    inc hl
-    ld b, l
-    ld hl, (cached_alv)
-    xor a
-.clr:
-    ld (hl), a
-    inc hl
-    djnz .clr
+    inc a                      ; A = 0: every block free
+    call .fill_alv
 
 .mark_dir:
     ; Mark directory blocks as used (AL0/AL1 from DPB)
@@ -2096,7 +2081,7 @@ build_alv:
     push de
     call read_dir_entry        ; Read entry DE into dir_buf, HL = entry addr
     pop de
-    jr c, .dir_done            ; Past end of directory
+    jr c, .dir_failed          ; the loop never passes DRM: a read error
 
     ; Only file entries (user 0-15) own blocks.  Deleted (E5h) entries,
     ; XFCBs (16-31), the disc label (20h), SFCB date stamps (21h) and
@@ -2145,8 +2130,32 @@ build_alv:
     or a                       ; lint: ignore — clear carry for sbc, A value irrelevant
     sbc hl, de
     jr nz, .dir_scan
+    ret
 
-.dir_done:
+.dir_failed:
+    ; Part of the directory is unreadable, so the blocks its files own are
+    ; unknown.  Report a full disc rather than allocate over them, and leave
+    ; directory searches unbounded.  The readable files stay readable.
+    ld hl, 0xFFFF
+    ld (dir_end), hl
+    ld a, l
+    ; Fill the ALV with A.  Size = (DSM >> 3) + 1, computed in 16 bits so
+    ; DSM>255 (PCW 720K, DSM=351) gets 44 bytes instead of the low byte's 12.
+.fill_alv:
+    ld hl, (cached_dsm)
+    srl h
+    rr l
+    srl h
+    rr l
+    srl h
+    rr l
+    inc hl
+    ld b, l
+    ld hl, (cached_alv)
+.fill:
+    ld (hl), a
+    inc hl
+    djnz .fill
     ret
 
 
@@ -2343,7 +2352,8 @@ clear_alloc_bit:
 
 ; F19: Delete File
 ;   In:  DE = FCB (filename may contain '?' wildcards in bytes 1-11)
-;   Out: HL = 0 (deleted ≥1 entry), 0xFF (not found)
+;   Out: HL = 0 (deleted ≥1 entry), 0xFF (not found), 0x01FF or 0x02FF
+;        (a directory write failed: disc error, write-protected)
 ;   Clobbers: AF, BC, DE, HL
 ; @proc bf_f19
 ; @param %fcb:u16   de
@@ -2428,8 +2438,10 @@ bf_f19:
     ld hl, (map_base)
     ld (hl), 0xE5              ; Mark entry as deleted
     call write_dir_entry
+    or a
     pop bc
     pop de
+    jr nz, dir_update_failed   ; still on the disc, and so are its blocks
 .del_counted:
     inc b                      ; B = found count++
 
@@ -2458,6 +2470,21 @@ bf_f19:
     ld a, 0xFF
     call ro_error
     jp bdos_ret_a
+
+
+; dir_update_failed — Leave F19/F99 when a directory write fails
+;   The blocks were released in the ALV before the write.  The entry on the
+;   disc still owns them, so forget the drive: the next select rebuilds the
+;   ALV from the directory and nothing can be allocated over the file.
+;   In:  A = write_dir_entry's result: 1 = disc error, 2 = write-protected
+;   Out: A = L = 0xFF, H = that result (CP/M 3's extended error codes)
+; lint-exempt: stack
+dir_update_failed:
+    ld h, a
+    ld a, 0xFF
+    ld l, a
+    ld (cached_drive), a
+    jp bdos_ret
 
 
 ; F20: Read Sequential
@@ -2508,11 +2535,13 @@ f20_body:
 
     ; Check if we've reached the end of this extent
     ld a, (ix + 32)            ; CR
-    ld b, a
-    ld a, (ix + 15)            ; RC (record count in extent)
-    cp b
-    jr z, .next_extent         ; CR == RC → try next extent
-    jr c, .next_extent
+    cp (ix + 15)               ; RC (record count in extent)
+    jr c, .do_read
+    ; Only a full extent continues in the next one.  A short extent ends
+    ; the file here, even when a random write left later extents behind it.
+    add a, a                   ; carry: CR >= 128
+    jr nc, .eof
+    jr .next_extent
 
 .do_read:
     ; Calculate which block within extent contains this record
@@ -2591,6 +2620,7 @@ f20_body:
     call next_extent
     call find_fcb_extent
     jr z, .do_read
+    jr c, .read_err            ; the directory could not be read
 
 .eof:
     ld a, 1
@@ -3395,6 +3425,7 @@ bf_f33:
     ; Load the target extent's RC and allocation map.  No extent: 4.  A
     ; record at or past its RC was never written: 1.
     call find_fcb_extent
+    jr c, .rdrand_read_err     ; the directory could not be read
     jr nz, .rdrand_unwritten
     ld a, (ix + 32)            ; CR
     cp (ix + 15)               ; RC
@@ -3881,7 +3912,8 @@ bf_f35:
     ; Equal is harmless (falls through and re-stores the same value).
     ld e, (ix + 33)
     ld d, (ix + 34)            ; DE = current max
-    ; (carry is clear: base + RC cannot overflow)
+    ; A file holding record 65535 carries out of base + RC (to 0); the
+    ; borrow then stores FFFFh, the largest size R0/R1 can report.
     sbc hl, de
     add hl, de                 ; restore HL
     jr c, .fsz_skip            ; HL < DE, keep current max
@@ -5508,8 +5540,7 @@ bf_f99:
     add hl, de
     xor a
     ld (hl), a                  ; RC = 0
-    call write_dir_entry
-    jr .p2_next
+    jr .p2_write
 .p2_below:
     ; Is the cut inside this extent?  base + 128 > target?
     push hl
@@ -5555,8 +5586,7 @@ bf_f99:
     add hl, de
     ld a, (f99_newrc)
     ld (hl), a                  ; RC = records left in this extent
-    call write_dir_entry
-    jr .p2_next
+    jr .p2_write
 .p2_keep:
     pop hl
     jr .p2_next
@@ -5567,7 +5597,10 @@ bf_f99:
     call f99_free_from
     ld hl, (f99_entry)
     ld (hl), 0xE5               ; delete the entry
+.p2_write:
     call write_dir_entry
+    or a
+    jp nz, dir_update_failed
 
 .p2_next:
     ld hl, (f99_pos)
@@ -5603,37 +5636,27 @@ bf_f99:
 ; @proc extent_base
 ; @param %entry:u16 de
 ; @out   hl
-; @out   de
-; @clobbers af,bc
+; @clobbers af
 ; @end
 ; extent_base — HL = first record of the extent whose directory entry (or
 ; FCB: EX and S2 sit at the same offsets) is DE: (S2 * 32 + EX) * 128.
+; S2 runs to 15 (65536 records); its flag bits shift out of the top.
 extent_base:
-    push de
-    ex de, hl
-    ld bc, 12
-    add hl, bc
+    ld hl, 12
+    add hl, de
     ld a, (hl)                  ; EX
     and 0x1F
-    ld e, a
+    add a, a
+    add a, a
+    add a, a
     inc hl
     inc hl                      ; +14 = S2
-    ld a, (hl)
-    and 0x07
-    rrca
-    rrca
-    rrca                        ; (S2 & 7) << 5
-    or e
-    ld l, a
-    ld h, 0
+    ld h, (hl)
+    ld l, a                     ; HL = S2 * 256 + EX * 8
     add hl, hl
     add hl, hl
     add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl                  ; * 128
-    pop de
+    add hl, hl                  ; * 16
     ret
 
 

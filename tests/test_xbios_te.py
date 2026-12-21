@@ -99,7 +99,8 @@ class TeReset(unittest.TestCase):
         self.assertIn("ld a, DEFAULT_ATTR", body)
         self.assertIn("ld (scr_wrap), a", body)
         self.assertIn("call _cancel_paging", body)
-        self.assertRegex(body, r"(?:call|j[pr]) scr_init\b")
+        self.assertRegex(body, r"(?:call|j[pr]) _scr_restart\b")
+        self.assertIn("_scr_restart:", text)
 
     def test_reset_keeps_screen_width(self):
         text = source("src/bios/screen.zpa")
@@ -374,7 +375,7 @@ class DiscPhase2(unittest.TestCase):
         self.assertIn("FDC_FORMAT", body)
         self.assertIn("fmt_sc", body)
         self.assertIn("fmt_left", body)
-        self.assertIn("bit 6, b", body)        # write protected
+        self.assertIn("bit 1, b", body)        # ST1.NW: write protected
         self.assertIn("0x3B", body)            # data/ID error bits
         self.assertIn("call fdc_read_result", body)   # A = ST0, B = ST1
 
@@ -872,7 +873,7 @@ class Bank6Scratch(unittest.TestCase):
 
     def test_smoke_sentinels_free_bank6_gaps(self):
         smoke = source("tools/zx84_smoke.py")
-        for token in ("BANK6_GAPS", "(0xA6FC, 4)", "(0xA83D, 3)",
+        for token in ("BANK6_GAPS", "(0xA6FD, 3)", "(0xA83D, 3)",
                       "(0xA870, 0x10)", "(0xA882, 0x0E)", "(0xA8E7, 0x19)",
                       "(0xADA4, 0x25C)",
                       "self.run_bank6_sentinels()",

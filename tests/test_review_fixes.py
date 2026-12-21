@@ -180,7 +180,7 @@ class Issue08AlvSize(unittest.TestCase):
 
     def test_alv_size_uses_16bit_dsm(self):
         text = source("src/bdos/bdos.zpa")
-        body = text[text.index("build_alv:"):text.index(".mark_dir:")]
+        body = text[text.index("build_alv:"):text.index("; Internal: Allocation vector")]
         self.assertIn("srl h", body)
         self.assertIn("rr l", body)
         # The old "mark every block used" fallback is gone.

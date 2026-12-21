@@ -718,6 +718,7 @@ transfer:
     call pad_text
     call flush
 .complete:
+    call dest_user                 ; a read may have been the last transfer
     call close_output
     call commit
     ld a,(sources+OPT_MASK)

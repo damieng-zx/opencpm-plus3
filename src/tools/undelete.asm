@@ -785,12 +785,7 @@ print_entry:
     ld hl, (cur_entry)
     ld de, DIR_RC
     add hl, de
-    ld a, (hl)
-    or a
-    jr nz, .rc
-    ld a, 128                     ; RC 0 means a full extent
-.rc:
-    ld l, a
+    ld l, (hl)                    ; 0 = an empty file, 128 = a full extent
     ld h, 0
     ld (recs), hl
 
@@ -853,8 +848,9 @@ collect_matches:
     scf
     ret
 
-; check_blocks - refuse if any block of any matching entry is in use
-;   Out:      carry set = a block is in use
+; check_blocks - refuse if any block of any matching entry is in use, or if
+;   the entries belong to more than one version of the file
+;   Out:      carry set = refuse; dup_found set in the second case
 ;   Clobbers: AF, BC, DE, HL
 check_blocks:
     ld hl, 0
@@ -871,6 +867,8 @@ check_blocks:
     ld (cur_entry), hl
     call entry_matches
     jr c, .cand_next
+    call duplicate_extent
+    jr c, .busy
     ; Each of the 16 block bytes.  entry_matches clobbers HL, so the entry
     ; address comes back from cur_entry.
     ld hl, (cur_entry)
@@ -908,6 +906,59 @@ check_blocks:
     scf
     ret
 
+; duplicate_extent - has an earlier candidate the same extent number?
+;   Saving a file again deletes the old entry and makes a new one, so one name
+;   can have several deleted versions.  Restoring them together would give the
+;   file two copies of the extent.
+;   In:       cur_entry, ent_idx = its index
+;   Out:      carry set = yes, and dup_found set
+;   Clobbers: AF, BC, DE, HL, use_ent, use_ptr
+duplicate_extent:
+    ld hl, 0
+    ld (use_ent), hl
+.entry:
+    ld hl, (use_ent)
+    ld de, (ent_idx)
+    or a
+    sbc hl, de
+    ret nc                        ; reached the candidate itself
+    add hl, de
+    call entry_at
+    ld (use_ptr), hl
+    ld a, (hl)
+    cp DELETED
+    jr nz, .next
+    call is_deleted_file
+    jr c, .next
+    call entry_matches
+    jr c, .next
+    ld hl, (use_ptr)
+    ld de, DIR_EXTENT
+    add hl, de
+    push hl
+    ld hl, (cur_entry)
+    add hl, de
+    pop de
+    ld a, (de)                    ; EX
+    cp (hl)
+    jr nz, .next
+    inc hl
+    inc hl
+    inc de
+    inc de
+    ld a, (de)                    ; S2
+    cp (hl)
+    jr nz, .next
+    ld a, 1
+    ld (dup_found), a
+    scf
+    ret
+.next:
+    ld hl, (use_ent)
+    inc hl
+    ld (use_ent), hl
+    jr .entry
+
 ; block_in_use - is blk_test claimed by any live directory entry?
 ;   Out:      carry set = yes
 ;   Clobbers: everything except ent_idx and blk_ptr/blk_idx, which
@@ -920,8 +971,9 @@ block_in_use:
     call entry_at
     jr c, .free
     ld a, (hl)
-    cp DELETED
-    jr z, .next                   ; a deleted entry claims nothing
+    cp 16
+    jr nc, .next                  ; deleted entries, labels and date stamps
+                                  ; claim nothing
     ; NOTE: user number 0 is the default user area and is a perfectly live
     ; entry.  0E5h is the only "slot never used" marker, so there must be no
     ; `or a` test here - it would skip every user-0 file, which is most of
@@ -1147,6 +1199,11 @@ name_in_use:
 
 blocks_in_use:
     ld de, msg_busy
+    ld a, (dup_found)
+    or a
+    jr z, .say
+    ld de, msg_versions
+.say:
     call pstr
     jp finish
 
@@ -1435,6 +1492,7 @@ sector_n:       db 0
 sector_dirty:   db 0
 cand_count:     db 0
 target_exists:  db 0
+dup_found:      db 0
 matches:        db 0
 blk_ptr:        dw 0
 blk_idx:        db 0
@@ -1481,6 +1539,10 @@ msg_exists:
 msg_busy:
     db 0x0D, 0x0A, "UNDELETE: refused - a block this file owned now belongs to"
     db 0x0D, 0x0A, "another file, so its data is not intact.", 0x0D, 0x0A, '$'
+msg_versions:
+    db 0x0D, 0x0A, "UNDELETE: refused - this file was deleted more"
+    db 0x0D, 0x0A, "than once, and nothing shows which is newest."
+    db 0x0D, 0x0A, '$'
 msg_write_failed:
     db 0x0D, 0x0A, "UNDELETE: the directory write did not verify.", 0x0D, 0x0A, '$'
 msg_cancelled:

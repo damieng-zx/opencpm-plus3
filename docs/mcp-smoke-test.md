@@ -97,7 +97,9 @@ start, Ctrl-C, a gap above a survivor, refusal of a COM that would consume
 the entry stack and final reclamation via JP 0.
 
 `FIXTEST` X1 creates two files and deletes the first. F22 must still find
-the second name beyond the free slot and return FFh with H=8.
+the second name beyond the free slot and return FFh with H=8. X13 to X15
+cover record numbers above 32767 (F33 to F36) and a sequential read of a
+sparse file.
 
 `STAT` is checked next: the drive summary (`A:`, `K free of`, `C:`), a file
 listing with sizes (`STAT *.TXT` reports `2 file(s)`), setting and clearing
@@ -231,6 +233,14 @@ implicit `SMOKE` -> `SUBMIT SMOKE.SUB` chain, the missing-file path,
 `$1`/`$2` substitution via `SUBMIT PARAM SMOKE.TXT *.TXT`, and the
 missing-parameter error. The C: PIP/DATE flow runs on every build. A local
 third-party `RENAME` is checked on a scratch copy with wildcard `DIR`.
+
+Run `python3 tools/zx84_edge_test.py` for cases that need crafted discs,
+simulated faults or key sequences. A patched write path makes `ERA` fail,
+and the file and its blocks must survive. A disc with an unreadable
+directory sector must take no new data. `SYSGEN` runs onto a target whose
+files occupy other blocks than the source's, and every file must read back
+unchanged. Terminal programs check that no escape sequence writes over
+bank-4 code. `EDIT` cases compare the saved file with the expected text.
 
 Run `python3 tools/zx84_pip_test.py` for PIP-specific checks. The runner
 reads live 180K and 720K sectors to compare file contents, extent counts,

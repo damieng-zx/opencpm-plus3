@@ -1540,6 +1540,7 @@ xbios_handler:
     dec a
     ld b, a
     ld a, (dd_xdpb_buf + 6)
+    or a                          ; DSM > 255?
     ld a, b
     jr z, .ddb_exm_store
     srl a
@@ -2039,7 +2040,7 @@ xbios_handler:
     jr z, .kget_none
     ld a, (kbd_mods)
     ld b, a
-    ld a, (kbd_last_raw)         ; +3 key number (0-39)
+    ld a, (kbd_key_raw)          ; +3 key number (0-39)
     ld c, a
     xor a
     ld (kbd_key_ready), a        ; consumed here: BDOS input must not see it

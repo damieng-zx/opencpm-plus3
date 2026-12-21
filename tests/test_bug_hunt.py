@@ -234,6 +234,25 @@ class BiosMemory(unittest.TestCase):
         self.assertLess(b.index("ld (motor_countdown), a"),
                         b.index("ld (motor_flag), a"))
 
+    def test_seek_timeout_is_an_error(self):
+        # Callers test Z, not carry; A is 0 when the count runs out.
+        b = body(read("src/bios/fdc765.zpa"), "fdc_wait_seek:", ".done:")
+        self.assertRegex(b, r"jr nz, \.poll\n    inc a[^\n]*\n    ret")
+
+
+class BiosDetails(unittest.TestCase):
+    def test_exm_is_halved_only_for_16bit_blocks(self):
+        # DEC does not set Z from the DSM byte loaded after it.
+        b = read("src/bios/bios.zpa")
+        end = b.index("jr z, .ddb_exm_store")
+        self.assertIn("ld a, (dd_xdpb_buf + 6)\n    or a", b[end - 120:end])
+
+    def test_key_token_matches_the_latched_character(self):
+        # A second key pressed before the call must not supply the number.
+        b = body(read("src/bios/bios.zpa"), "ld a, (kbd_mods)", ".kget_none")
+        self.assertIn("ld a, (kbd_key_raw)", b)
+        self.assertNotIn("kbd_last_raw", b)
+
 
 if __name__ == "__main__":
     unittest.main()

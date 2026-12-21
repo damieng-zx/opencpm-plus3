@@ -1274,7 +1274,7 @@ fdc_wait_seek:
     ld a, h
     or l
     jr nz, .poll
-    scf                        ; timeout — treat as seek error
+    inc a                      ; timeout (A was 0): NZ, a seek error
     ret
 
 .done:
@@ -1479,7 +1479,7 @@ fdc_format_track:
 .fmt_result:
     call fdc_read_result       ; A = ST0, B = ST1
 
-    bit 6, b                   ; ST1.WP
+    bit 1, b                   ; ST1.NW (not writable)
     jr nz, .fmt_wp
     and 0xC0
     cp 0x80

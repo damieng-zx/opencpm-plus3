@@ -145,7 +145,8 @@ If all ten names are taken, both files stay in place. If REN prints
 `Check backup`, inspect the named file before deleting it.
 
 Anything else runs the program of that name, so `EDIT LETTER.TXT` runs
-`EDIT.COM`. `DIR` and `ERA` take an option list too (`DIR [FULL]`,
+`EDIT.COM`. Type `NAME.SUB` to run a submit file when a program has the same
+name; other file types are not programs. `DIR` and `ERA` take an option list too (`DIR [FULL]`,
 `ERA *.BAK [CONFIRM]`), and several commands can go on one line separated by
 `!` (`DIR!TYPE README.TXT`).
 
@@ -305,7 +306,9 @@ file before replacing the old file, so a full disc leaves the original intact.
 EDIT holds up to 48 KiB (49,152 bytes) of text plus an optional final Ctrl-Z.
 If you see `File too large`, press a key to dismiss it. Open keeps your
 current document. If you started EDIT with that filename, you get an empty,
-unnamed page and Save asks for a filename.
+unnamed page and Save asks for a filename. If a save fails, for example
+because the file or disc is read-only, your text stays open so you can save
+it elsewhere.
 
 ### DIR
 
@@ -335,7 +338,8 @@ Several filespecs may be given: `DIR *.COM *.SUB [SIZE]`.
 
 `STAT` shows each drive's free space (`A: 59K free of 175K`). `STAT filespec`
 lists matching files with their size and attributes, and
-`STAT filespec $R/O`, `$R/W` or `$SYS` changes them.
+`STAT filespec $R/O`, `$R/W` or `$SYS` changes one attribute and keeps the
+others.
 
 ### FORMAT
 
@@ -432,7 +436,8 @@ UNDELETE refuses the restore. Use `UNDELETE LETTER.TXT R U=3` to recover
 the old copy separately if the name is free in user area 3.
 
 UNDELETE also refuses recovery if a live file uses any of the deleted
-file's blocks. Check the recovered contents before relying on them.
+file's blocks, or if the file was deleted more than once, because nothing
+on the disc shows which version is newest. Check the recovered contents before relying on them.
 UNDELETE works on A: and B: with standard +3 formats (not 720K discs).
 
 ### CRC
@@ -456,7 +461,8 @@ can check a file survived a copy to or from the +3.
 - `SETDEF` shows the settings; `SETDEF [PAGE]` / `[NOPAGE]` turn the
   screenful pause on and off, and `SETDEF A:,B:` sets where programs are
   looked for.
-- `SETKEYS [file]` loads a key-definition file (`SETKEYS.KEY` by default).
+- `SETKEYS [file]` loads a key-definition file of up to 16K (`SETKEYS.KEY` by
+  default). Expansion strings hold up to 31 characters.
 - `DEVICE` shows the devices; `DEVICE LST:=NULL` and similar reassign them,
   and `DEVICE CONSOLE [PAGE | LINES=n | COLUMNS=n]` sets up the screen.
 - `SHOWXDPB` shows the format of each drive's disc.

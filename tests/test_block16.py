@@ -86,7 +86,8 @@ class BlockAccessors(unittest.TestCase):
         text = source("src/bdos/bdos.zpa")
         body = text[text.index("build_alv:"):text.index(".mark_dir:")]
         self.assertNotIn("all_used", body)
-        self.assertIn("xor a", body)
+        self.assertIn("inc a                      ; A = 0: every block free\n"
+                      "    call .fill_alv", body)
 
 
 class MkDsk720k(unittest.TestCase):

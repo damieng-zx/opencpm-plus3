@@ -206,10 +206,7 @@ scr_init:
     ; status row when it is enabled.
     ld (vp_top), a
     ld (vp_left), a
-    ld a, (stl_on)
-    ld b, a
-    ld a, SCR_ROWS
-    sub b
+    call _text_rows
     ld (vp_height), a
     ld a, (scr_cols)
     ld (vp_width), a
@@ -236,7 +233,7 @@ scr_init:
     ld (cursor_col), a
     ld (cursor_row), a
 
-    ld a, BORDER_COL
+    ld a, (scr_border_v)
     out (PORT_ULA), a
 
     ; Clear char_buffer, the bitmap, the attributes and (in 24x80 mode)
@@ -279,7 +276,7 @@ scr_reset:
     ld (scr_wrap), a
 
     call _cancel_paging
-    jr scr_init
+    jp _scr_restart
 
 
 ; ==========================================================================
@@ -401,6 +398,7 @@ scr_putchar:
 
     ; --- Printable character ---
     ld b, a
+.put_b:
     ld a, (mode80)
     or a
     ld a, b
@@ -467,20 +465,7 @@ scr_putchar:
     ld a, b                    ; recover command char
     cp 0x20
     ret c                      ; skip non-printable unknowns
-    ; Treat as printable: write to buffer + render, advance cursor
-    push af
-    call _cursor_buf_addr
-    pop af
-    ld (hl), a
-    push af
-    call _page_in
-    pop af
-    ld b, a
-    call _abs_cursor
-    call _render_char
-    call _page_out
-    ; Advance cursor (wrap or clamp, per ESC v/w)
-    jp _adv_col
+    jr .put_b                  ; B = the character, in any screen mode
 
 ; Jump table: byte cmd, word target (little-endian)
 .esc_table:
@@ -1276,12 +1261,9 @@ scr_putchar:
     jp _lg_autoflip
 
 .esc_star:
-    ; ADM-3A / Kaypro: clear the screen and home the cursor
-    call _clear_screen
-    xor a
-    ld (cursor_col), a
-    ld (cursor_row), a
-    ret
+    ; ADM-3A / Kaypro: clear the viewport and home the cursor
+    call _clear_viewport
+    jr .esc_H
 
 .esc_I:
     ; Reverse index: cursor up; if already at row 0, scroll DOWN
@@ -1386,11 +1368,22 @@ scr_putchar:
     ret
 
 .esc_k:
-    ld a, (saved_row)
+    ; The viewport may have shrunk since ESC j, so clamp to it.
+    ld hl, (saved_row)         ; L = row, H = column
+
+; Move the cursor to row L, column H, clamped to the viewport.
+.goto_lh:
+    ld c, l
+    ld a, (vp_height)
+    dec a
+    call .csi_min
     ld (cursor_row), a
-    ld a, (saved_col)
+    ld c, h
+    call _lg_width
+    dec a
+    call .csi_min
     ld (cursor_col), a
-    ret
+    jp _lg_autoflip
 
 ; ------- ESC Y: absolute cursor position (2 params) -------
 .esc_Y_start:
@@ -1399,22 +1392,12 @@ scr_putchar:
     jr .esc_set_d
 
 .esc_y_row:
-    ; A still on stack from putchar entry; pop it, subtract 32, clamp
+    ; A still on stack from putchar entry; pop it, subtract 32
     pop af                     ; A = row param byte
     sub 0x20                   ; subtract offset
     jr nc, .yr_ok
     xor a
 .yr_ok:
-    ld b, a
-    ld a, (vp_height)
-    cp b                       ; carry set if height <= row (clamp needed)
-    jr z, .yr_clamp
-    jr c, .yr_clamp
-    ld a, b
-    jr .yr_store
-.yr_clamp:
-    dec a                      ; height - 1
-.yr_store:
     ld (esc_p1), a
     ld a, ESC_WAIT_Y_COL
     jr .esc_set_d
@@ -1425,22 +1408,12 @@ scr_putchar:
     jr nc, .yc_ok
     xor a
 .yc_ok:
-    ld b, a                    ; B = decoded col
-    call _lg_width
-    cp b                       ; carry set if width <= col (clamp needed)
-    jr z, .yc_clamp
-    jr c, .yc_clamp
-    ld a, b                    ; A = decoded col (valid)
-    jr .yc_store
-.yc_clamp:
-    dec a                      ; width - 1
-.yc_store:
-    ld (cursor_col), a
+    ld h, a
     ld a, (esc_p1)
-    ld (cursor_row), a
+    ld l, a
     xor a
     ld (esc_state), a
-    jp _lg_autoflip
+    jr .goto_lh
 
 ; ------- ESC X: set viewport (4 params) -------
 ; ESC X tr lc h w, all + 32.  tr/lc are absolute screen coordinates; h/w
@@ -1489,15 +1462,9 @@ scr_putchar:
     xor a
 .xh_ok:
     inc a                       ; height = h + 1
-    ld b, a
-    ld a, SCR_ROWS
-    cp b
-    jr c, .xh_clamp             ; height > SCR_ROWS
-    ld a, b                     ; height <= SCR_ROWS
-    jr .xh_have
-.xh_clamp:
-    ld a, SCR_ROWS
-.xh_have:
+    ld c, a
+    call _text_rows             ; the status row is not part of it
+    call .csi_min
     ld (vp_height), a
     ld a, ESC_WAIT_X_W
     jr .esc_set_d
@@ -1509,51 +1476,27 @@ scr_putchar:
     xor a
 .xw_ok:
     inc a                       ; width = w + 1
-    ld b, a
+    ld c, a
     ld a, (scr_cols)
-    cp b
-    jr c, .xw_clamp             ; width > scr_cols
-    ld a, b                     ; width <= scr_cols
-    jr .xw_have
-.xw_clamp:
-    ld a, (scr_cols)
-.xw_have:
+    call .csi_min
     ld (vp_width), a
 
-    ; top = min(tr, SCR_ROWS - height)
+    ; top = min(tr, text rows - height)
     ld a, (esc_p1)
-    ld b, a
-    ld a, SCR_ROWS
     ld c, a
-    ld a, (vp_height)
-    ld e, a
-    ld a, c
-    sub e                       ; SCR_ROWS - height
-    ld c, a
-    ld a, b
-    cp c
-    jr c, .xt_store
-    jr z, .xt_store
-    ld a, c
-.xt_store:
+    call _text_rows
+    ld hl, vp_height
+    sub (hl)
+    call .csi_min
     ld (vp_top), a
 
     ; left = min(lc, scr_cols - width)
     ld a, (esc_p2)
-    ld b, a
+    ld c, a
     ld a, (scr_cols)
-    ld c, a
-    ld a, (vp_width)
-    ld e, a
-    ld a, c
-    sub e
-    ld c, a
-    ld a, b
-    cp c
-    jr c, .xl_store
-    jr z, .xl_store
-    ld a, c
-.xl_store:
+    ld hl, vp_width
+    sub (hl)
+    call .csi_min
     ld (vp_left), a
 
     ; --- move the cursor into the new viewport if necessary ---
@@ -1672,9 +1615,14 @@ _do_cr:
 ; @clobbers af,bc,de,hl,ix
 ; @end
 _do_tab:
+    ld a, (cursor_col)
+    push af
     ld a, ' '
     call scr_putchar
+    pop bc
     ld a, (cursor_col)
+    cp b
+    ret z                      ; ESC w holds the cursor in the last column
     and 0x07
     jr nz, _do_tab
     ret
@@ -1692,16 +1640,12 @@ _do_tab:
 _do_lf:
     ld a, (cursor_row)
     inc a
-    ld b, a
-    ld a, (vp_height)
-    cp b
-    jr nz, .lf_inside
+    ld hl, vp_height
+    cp (hl)
+    jr c, .lf_store            ; new row is inside the viewport
     call _scroll_up            ; Clobbers AF, BC, DE, HL, IX, IY
     ld a, (vp_height)
     dec a
-    jr .lf_store
-.lf_inside:
-    ld a, b                    ; new row is inside the viewport
 .lf_store:
     ld (cursor_row), a
     ret
@@ -1842,10 +1786,27 @@ _abs_cursor:
 
 
 ; ==========================================================================
+; _text_rows - Rows available to a viewport
+;   Out:     A = 24, or 23 while the status line is on
+;   Clobbers: F, B
+; ==========================================================================
+; @proc _text_rows
+; @out   a
+; @clobbers af,b
+; @end
+_text_rows:
+    ld a, (stl_on)
+    ld b, a
+    ld a, SCR_ROWS
+    sub b
+    ret
+
+
+; ==========================================================================
 ; _stl_apply - Enable or disable the status line
 ;   In:  A = 0 (off, 24 text rows) / 1 (on, 23 text rows + status row)
-;   Enabling clears the bottom row and clamps the cursor into the 23-row
-;   viewport; disabling hands the row back to the CRT without clearing it.
+;   A change makes the viewport every text row and clears the bottom row;
+;   enabling also clamps the cursor into the 23 rows.  No change, no effect.
 ;   Clobbers: AF, BC, DE, HL, IX
 ; ==========================================================================
 ; @proc _stl_apply
@@ -1854,10 +1815,13 @@ _abs_cursor:
 ; @end
 _stl_apply:
     and 1
+    ld hl, stl_on
+    cp (hl)
+    ret z
     ld (stl_on), a
-    ld b, a
-    ld a, SCR_ROWS
-    sub b
+    xor a
+    ld (vp_top), a             ; the new height counts from the top row
+    call _text_rows
     ld (vp_height), a
     dec a
     ld b, a
@@ -2448,6 +2412,7 @@ scr_set_cols:
     ; change would be stored at an offset that no longer matches the window.
     ; Both 24x80 entry paths zero lg_off as well, so doing it unconditionally
     ; costs nothing outside 24x80 and keeps this to 7 bytes.
+_scr_restart:
     xor a
     ld (lg_off), a
     call _lg_step_for_cols

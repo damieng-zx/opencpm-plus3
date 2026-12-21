@@ -705,7 +705,10 @@ parse_cmd:
     call BDOS
     inc a                      ; A = 0xFF (nothing matched) -> Z
     ret nz
-    jr .no_file
+    or h                       ; H = 0 unless the disc refused the write
+    jr z, .no_file
+    ld de, msg_write_error
+    jp pstr
 
 
 ; ==========================================================================
@@ -1133,6 +1136,20 @@ parse_cmd:
     ld (ccp_force_com), a
     jp .com_order_c
 .com_read_order:
+    ; A typed file type is part of the name: FOO.SUB never runs FOO.COM, and
+    ; no other type is a command.
+    ld hl, type_fcb + 9
+    ld a, (hl)
+    cp ' '
+    jr z, .com_get_order
+    ld de, str_type_com
+    call match_type
+    jr z, .com_order_c
+    ld de, str_type_sub
+    call match_type
+    jr z, .com_order_s
+    jp .com_unknown
+.com_get_order:
     ld c, F_GET_ORD
     call BDOS                  ; A = bdos_order
     cp ORDER_SUB_COM
@@ -1308,12 +1325,12 @@ parse_cmd:
     ld a, (hl)
     or a
     jr z, .com_no_tail
-    cp ' '
+    call is_delim              ; "DIR[SIZE]": the '[' starts the tail
     jr z, .com_found_space
     inc hl
     jr .com_skip_name
 .com_found_space:
-    ; HL points to space after command. Copy rest to 0081h+
+    ; HL points to the delimiter after the command. Copy it on to 0081h+
     ld de, 0x0081
     ld b, 0                    ; Length counter
 .com_copy_tail:
@@ -1414,7 +1431,34 @@ parse_cmd:
 ; Helpers shared by the built-in commands
 ; ==========================================================================
 
+; match_type — compare a file type
+;   In:  HL = three characters, DE = the type to compare with
+;   Out: Z set if they match; HL unchanged
+; @proc match_type
+; @param %name:u16 hl
+; @param %type:u16 de
+; @out   zero
+; @clobbers af,b,de
+; @end
+match_type:
+    push hl
+    ld b, 3
+.next:
+    ld a, (de)
+    cp (hl)
+    jr nz, .done
+    inc hl
+    inc de
+    djnz .next
+.done:
+    pop hl
+    ret
+
+str_type_com: db "COM"
+str_type_sub: db "SUB"
+
 ; skip_arg — find the argument that follows the command word
+;   The word ends at any file-name delimiter, so "ERA[CONFIRM] X" has one.
 ;   Out: HL = argument text; Z set if there is none
 ; @proc skip_arg
 ; @out   hl
@@ -1427,9 +1471,10 @@ skip_arg:
     ld a, (hl)
     or a
     ret z                      ; no argument
+    call is_delim
+    jr z, .spaces
     inc hl
-    cp ' '
-    jr nz, .word
+    jr .word
 .spaces:
     ld a, (hl)
     cp ' '
@@ -1924,6 +1969,7 @@ try_sub:
     ; Mark this record consumed, keeping the record index for the
     ; collection below.
     call sub_consume
+    jr nz, .abort              ; it would be read, and run, again
 
     ; CP/M Plus feeds a program with the '<' lines that follow its command.
     ; Collect them now (the program cannot read the file itself) and queue
@@ -1958,6 +2004,8 @@ try_sub:
     ld c, F_SUBIN
     call BDOS
     pop hl
+    or a
+    jr nz, .input_full
     call sub_consume
 .collect_next:
     ld a, h
@@ -1974,6 +2022,13 @@ try_sub:
     xor a                      ; CF=0 → cmd_buf is loaded (.prompt echoes it)
     ret
 
+.input_full:
+    ; The program must not run on part of its input.
+    ld de, 0
+    ld c, F_SUBIN
+    call BDOS                  ; drop what was queued
+    ld de, msg_input_full
+    call pstr
 .all_done:
 .abort:
     ld de, sub_fcb
@@ -2062,8 +2117,10 @@ sub_read:
 ; sub_consume — mark the record just read as used (byte 0 = 0xFF) and write
 ;   it back
 ;   In:  HL = record index (kept)
+;   Out: Z set if it was written
 ; @proc sub_consume
 ; @param %rec:u16 hl
+; @out   zero
 ; @clobbers af,bc,de
 ; @end
 sub_consume:
@@ -2074,6 +2131,7 @@ sub_consume:
     ld c, 34                   ; F34: Write Random
     call BDOS
     pop hl
+    or a
     ret
 
 ; ------------------------------------------------------------------
@@ -2128,6 +2186,12 @@ dir_sep:
 
 msg_no_file:
     db "No File", 0x0D, 0x0A, '$'
+
+msg_write_error:
+    db "Write error", 0x0D, 0x0A, '$'
+
+msg_input_full:
+    db "SUBMIT input too long", 0x0D, 0x0A, '$'
 
 msg_sys_exist:
     db "SYSTEM FILE(S) EXIST", 0x0D, 0x0A, '$'

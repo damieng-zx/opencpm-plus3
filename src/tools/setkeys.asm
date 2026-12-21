@@ -57,12 +57,15 @@ TE_KM_SET_KEY    equ 0x00D7
 TE_KM_SET_EXPAND equ 0x00D4
 
 MAXKEY          equ 39
-BUF_SIZE        equ 1024
+BUF_SIZE        equ 16384       ; largest key file
+LEX_SIZE        equ 64
 QUOTE           equ 0x22
 APOS            equ 0x27
 BSLASH          equ 0x5C
 
 start:
+WORK_END equ buffer + BUF_SIZE + 1
+    include "tpa.inc"
     ; USERF is BIOS jump-table entry 30 (three bytes per entry).
     ld hl, (0x0001)
     dec hl
@@ -118,21 +121,20 @@ start:
     or a
     jr nz, .loaded
 
-    ld hl, DMA_BUF
     ld de, (buf_end)
+    ld hl, buffer + BUF_SIZE
+    sbc hl, de                  ; carry is clear after the or
+    jr z, .too_big
+    ld hl, DMA_BUF
     ld bc, 128
     ldir
     ld (buf_end), de
-
-    ld hl, (buf_end)
-    ld de, buffer + BUF_SIZE
-    ld a, h
-    cp d
-    jr c, .read
-    jr nz, .loaded
-    ld a, l
-    cp e
-    jr c, .read
+    jr .read
+.too_big:
+    ld de, m_toobig
+    ld c, F_PSTR
+    call BDOS
+    rst 0
 
 .loaded:
     ld de, FCB
@@ -142,6 +144,8 @@ start:
     ld hl, buffer
     ld de, (buf_end)
     ld (data_end), de
+    xor a
+    ld (de), a                  ; ends a last line that has no CR
     call run_lines
     rst 0
 
@@ -259,6 +263,7 @@ do_line:
     ld c, a                     ; C = length (zero is allowed)
     ld hl, xlat_buf
     call set_expand
+    jr nc, .bad_str             ; over 31 characters
     jr .eol
 
 .bad_key:
@@ -330,6 +335,11 @@ read_string:
     cp 0x0D
     jp z, .unterminated
 .store:
+    ld b, a
+    ld a, e
+    cp (lex_buf + LEX_SIZE) & 0xFF
+    jp z, .unterminated         ; longer than any key or expansion takes
+    ld a, b
     ld (de), a
     inc de
     inc hl
@@ -604,8 +614,8 @@ build_fcb:
     jr z, .empty
 
     ld (name_start), hl
-    ld a, (hl)
     inc hl
+    ld a, (hl)
     cp ':'
     jr nz, .no_drive
     ld hl, (name_start)
@@ -721,6 +731,7 @@ tramp_dw:
 
 dflt_name:  db "SETKEYS.KEY", 0
 m_nofile:   db "No key file found.$"
+m_toobig:   db "Key file too large.$"
 m_badline:  db "Bad line.$"
 m_badkey:   db "Bad key number.$"
 m_badtok:   db "Bad token number.$"
@@ -739,6 +750,6 @@ hib:        db 0
 exp_clen:   db 0
 lex_left:   db 0
 str_len:    db 0
-lex_buf:    ds 64
-xlat_buf:   ds 64
-buffer:     ds BUF_SIZE
+lex_buf:    ds LEX_SIZE
+xlat_buf:   ds LEX_SIZE
+buffer:                         ; BUF_SIZE bytes, not part of the file
