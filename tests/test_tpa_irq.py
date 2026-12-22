@@ -19,11 +19,12 @@ class TpaInterrupts(unittest.TestCase):
         text = common()
         for name, end in (("read_user_byte:", "; write_user_byte"),
                           ("write_user_byte:", "; copy_from_user"),
-                          ("copy_xfer:", "_cfu_src:")):
+                          ("copy_xfer:", "; tpa_in / tpa_out")):
             b = body(text, name, end)
             self.assertIn("call tpa_in", b, name)
-            self.assertIn("jp tpa_out", b, name)
-            self.assertNotIn("BANK0_1FFD", b, name)
+            self.assertRegex(b, r"jp (?:z, )?tpa_out", name)
+            self.assertNotIn("| BANK0_1FFD", b, name)
+            self.assertNotIn("or BANK0_1FFD", b, name)
 
     def test_floppy_data_copy_is_bracketed_by_one_bank_switch_pair(self):
         text = common()
@@ -37,7 +38,7 @@ class TpaInterrupts(unittest.TestCase):
         self.assertIn("ld (tpa_ie), a", b)
 
     def test_tpa_out_restores(self):
-        b = body(common(), "tpa_out:", "tpa_ie:")
+        b = body(common(), "tpa_out:", "; bank_sel_cpm")
         self.assertIn("ld a, (tpa_ie)", b)
         self.assertIn("ei", b)
 

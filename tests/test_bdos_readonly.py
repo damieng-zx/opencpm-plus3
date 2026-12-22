@@ -21,7 +21,7 @@ class ErrorMode(unittest.TestCase):
         self.assertIn("inc a", ro)            # error_mode == FFh
         self.assertIn("cp 0xFE", ro)          # error_mode == FEh
         self.assertIn("call print_str", ro)
-        self.assertIn("jp warm_boot", ro)
+        self.assertIn("jp nz, warm_boot", ro)
         # The old rule treated any odd value as "return".
         self.assertNotIn("and 1", ro)
 
@@ -55,15 +55,15 @@ class ReadOnlyDelete(unittest.TestCase):
         self.assertIn("ld de, 9", f23)
         self.assertIn("bit 7, a", f23)
         self.assertRegex(f23, r"j[pr] nz, \.ren_ro_err")
-        self.assertIn(".ren_ro_err:", f23)
-        self.assertIn("call ro_error", f23)
+        # The refusal is F19's, which goes through ro_error.
+        self.assertRegex(f23, r"\.ren_ro_err:\s+jp bf_f19\.del_ro_err")
 
     def test_the_error_path_goes_through_ro_error(self):
         text = source("src/bdos/bdos.zpa")
         ro = body(text, "ro_error:", "msg_ro:")
         self.assertIn("error_mode", ro)
         self.assertIn("call print_str", ro)
-        self.assertIn("jp warm_boot", ro)
+        self.assertIn("jp nz, warm_boot", ro)
 
     def test_writes_refuse_the_file_attribute(self):
         text = source("src/bdos/bdos.zpa")

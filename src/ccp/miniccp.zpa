@@ -115,26 +115,20 @@ ccp_start:
     cp 126
     jr c, .chain_copy          ; the longest line cmd_buf takes
 .chain_end:
-    xor a
-    ld (de), a                 ; keep cmd_buf NUL-terminated
     ld a, b
-    ld (cmd_buf + 1), a
+    ld (cmd_buf + 1), a        ; end_line adds the NUL
     or a
-    jr z, .no_chain            ; empty line: nothing to chain to
-    jp .got_line
+    jp nz, .got_line           ; an empty line has nothing to chain to
 
 .no_chain:
     ; A transient may leave the DMA pointer somewhere else.  DIR, TYPE
     ; and the command search all deliver through the DMA, so restore the
     ; default 0080h buffer before every command.
-    ld de, DMA
-    ld c, 26                   ; F26: Set DMA
-    call BDOS
+    call restore_dma
 
     ; A new command from the console: clear the program return code.
-    xor a
-    ld (CCP_RC_ADDR), a
-    ld (CCP_RC_ADDR + 1), a
+    ld hl, 0
+    ld (CCP_RC_ADDR), hl
 
 .prompt:
     ; Program input left over from the last program is dropped.
@@ -151,11 +145,6 @@ ccp_start:
     or a
     jr z, .no_pending
     ld (cmd_buf + 1), a
-    ld l, a
-    ld h, 0
-    ld de, cmd_buf + 2
-    add hl, de
-    ld (hl), 0
     call print_prompt
     call echo_sub_line
     jr .got_line
@@ -197,8 +186,7 @@ print_prompt:
     push af
     call print_crlf
     ld e, 0xFF
-    ld c, 32                   ; F32: Get User
-    call BDOS
+    call f_user                ; get the user
     pop de                     ; D = drive
     ld b, a                    ; B = user
     add a, a
@@ -228,20 +216,11 @@ print_prompt:
 ; @clobbers af,bc,de,hl,ix
 ; @end
 parse_cmd:
-    ld a, (cmd_buf + 1)        ; Characters read
-    or a
+    call end_line
     ret z                      ; Empty line — just re-prompt
-
-    ; Null-terminate the command for easier parsing
-    ld l, a
-    ld h, 0
-    ld de, cmd_buf + 2
-    add hl, de
-    ld (hl), 0                 ; Null terminate
 
     ; "cmd1!cmd2": run cmd1 now and hand the rest to the BDOS, which keeps
     ; it until the next prompt (a program may run in between).
-    ld hl, cmd_buf + 2
 .bang:
     ld a, (hl)
     or a
@@ -274,20 +253,9 @@ parse_cmd:
     ld a, l
     ld (cmd_buf + 1), a        ; new length
 .no_bang:
-    ld a, (cmd_buf + 1)
-    or a
+    call end_line              ; HL = start of the command text
     ret z                      ; nothing before the '!': just re-prompt
-
-    ; Point to start of command text
-    ld hl, cmd_buf + 2
-
-    ; Skip leading spaces
-.skip_space:
-    ld a, (hl)
-    cp ' '
-    jr nz, .got_cmd
-    inc hl
-    jr .skip_space
+    call skip_spaces
 
 .got_cmd:
     ld (ccp_cmdp), hl          ; the built-ins find their argument from here
@@ -432,11 +400,8 @@ parse_cmd:
     ld (dir_shown), hl         ; dir_shown = dir_other = 0
     call find_opt
     jp c, .opt_com
-    call skip_arg
-    jr nz, .dir_arg
-    ld hl, nul_str             ; no argument: parse fails, FCB is cleared
-.dir_arg:
-    call parse_filename
+    call skip_arg              ; no argument: HL = the NUL, the parse
+    call parse_filename        ; fails and the FCB is cleared
     jr nc, .dir_search
     ld hl, type_fcb + 1        ; no name ("DIR", "DIR B:"): every file
     ld b, 11
@@ -478,9 +443,8 @@ parse_cmd:
     ld (dir_maxcols), a
 
     ; Search first
-    ld de, type_fcb
     ld c, 17                   ; F17: Search First
-    call BDOS
+    call f_type
     cp 0xFF
     jp z, .dir_end
 
@@ -560,10 +524,7 @@ parse_cmd:
     ld a, (dir_maxcols)
     cp b                       ; Reached max columns?
     jr nz, .dir_next           ; Not yet — separator printed before next entry
-    push bc
-    ld de, msg_crlf
-    call pstr
-    pop bc
+    call print_crlf            ; loses B, which starts again
     ld b, 0                    ; Reset column
     jr .dir_next
 
@@ -581,8 +542,7 @@ parse_cmd:
     ld a, (dir_shown)
     or a
     jr z, .dir_none
-    ld de, msg_crlf            ; final newline
-    call pstr
+    call print_crlf            ; final newline
 .dir_none:
     ld a, (dir_other)
     or a
@@ -590,15 +550,16 @@ parse_cmd:
     ld a, (dir_shown)
     or a
     ret nz
+.no_file:
     ld de, msg_no_file
-    jp pstr
+    jp pline
 .dir_exist:
     ld de, msg_sys_exist       ; DIR found SYS files ...
     ld a, (dir_mode)
     or a
-    jp z, pstr
+    jp z, pline
     ld de, msg_dir_exist       ; ... DIRSYS found non-SYS files
-    jp pstr
+    jp pline
 
 ; ==========================================================================
 ; TYPE [d:]filename [[PAGE] | [NO PAGE]]
@@ -609,10 +570,9 @@ parse_cmd:
     call parse_filename        ; HL = filename string -> type_fcb
     jr c, .no_file
 
-    ld de, type_fcb
     ld c, 15                   ; F15: Open File
-    call BDOS
-    cp 0xFF
+    call f_type
+    inc a
     jr z, .no_file
 
     ; "[NO PAGE]" (any option starting with N) turns the page pause off
@@ -635,12 +595,9 @@ parse_cmd:
 
     ; Read and print records until EOF
 .type_loop:
-    ld de, DMA
-    ld c, 26                   ; F26: Set DMA
-    call BDOS
-    ld de, type_fcb
+    call restore_dma
     ld c, 20                   ; F20: Read Sequential
-    call BDOS
+    call f_type
     or a
     jr nz, .type_eof           ; Non-zero = EOF or error
 
@@ -662,10 +619,6 @@ parse_cmd:
     ld c, F_CONMODE
     jp BDOS
 
-.no_file:
-    ld de, msg_no_file
-    jp pstr
-
 .do_help:
     ld de, msg_help
     jp pstr
@@ -685,7 +638,7 @@ parse_cmd:
     push hl
     call parse_filename        ; optional "X:" prefix, wildcards
     pop hl                     ; HL = the spec as typed
-    jr c, .no_file
+    jp c, .no_file
     push hl
     call _fcb_wild             ; Z if there is a wildcard (clobbers HL)
     pop hl
@@ -700,15 +653,14 @@ parse_cmd:
     call ask_yes
     ret nz                     ; anything but Y: nothing is erased
 .era_delete:
-    ld de, type_fcb
     ld c, 19                   ; F19: Delete File (wildcards allowed)
-    call BDOS
+    call f_type
     inc a                      ; A = 0xFF (nothing matched) -> Z
     ret nz
     or h                       ; H = 0 unless the disc refused the write
-    jr z, .no_file
+    jp z, .no_file
     ld de, msg_write_error
-    jp pstr
+    jp pline
 
 
 ; ==========================================================================
@@ -813,9 +765,8 @@ parse_cmd:
 .ren_restart:
     ld a, (ren_skip)
     ld (ren_seen), a
-    ld de, type_fcb
     ld c, 17                   ; F17: Search First for the old name(s)
-    call BDOS
+    call f_type
 .ren_scan:
     cp 0xFF
     jp z, .ren_end
@@ -886,8 +837,7 @@ parse_cmd:
     ; Does the new name already exist?
     ld hl, ren_fcb + 17
     ld de, ren_chk + 1
-    ld bc, 11
-    ldir
+    call copy11
     ld de, ren_chk
     ld c, 17                   ; F17: Search First for the new name
     call BDOS
@@ -915,8 +865,7 @@ parse_cmd:
     ; F23 refuses existing names (H=8), including the source itself.
     ld hl, ren_temp
     ld de, ren_chk + 17
-    ld bc, 11
-    ldir
+    call copy11
 .ren_stage:
     ld de, ren_chk
     ld c, 23
@@ -941,12 +890,10 @@ parse_cmd:
     ; takes its name from the first half, so it can only delete the backup.
     ld hl, ren_chk + 17
     ld de, ren_chk + 1
-    ld bc, 11
-    ldir
+    call copy11
     ld hl, ren_fcb + 17
     ld de, ren_chk + 17
-    ld bc, 11
-    ldir
+    call copy11
     ; Return errors to the CCP while the backup needs attention.
     ld a, (CCP_ERR_ADDR)
     push af
@@ -978,7 +925,7 @@ parse_cmd:
     jr z, .ren_success
 .ren_failed:
     ld de, msg_ren_failed
-    call pstr
+    call pline
     jr .ren_left
 .ren_backup_error:
     ld hl, ren_chk + 1
@@ -1014,11 +961,11 @@ parse_cmd:
 
 .ren_wild:
     ld de, msg_ren_wild
-    jp pstr
+    jp pline
 
 .ren_usage:
     ld de, msg_ren_usage
-    jp pstr
+    jp pline
 
 
 ; ==========================================================================
@@ -1033,12 +980,7 @@ parse_cmd:
     call prompt_line
     ret z                      ; just Return: leave the user alone
 .user_num:
-    ld a, (hl)
-    cp ' '
-    jr nz, .user_digit
-    inc hl                     ; "Enter User# : 3": skip the spaces
-    jr .user_num
-.user_digit:
+    call skip_spaces           ; "Enter User# : 3"
     ; First digit
     cp '0'
     jr c, .user_usage
@@ -1076,12 +1018,11 @@ parse_cmd:
     cp 16
     jr nc, .user_usage
     ld e, a
-    ld c, 32                   ; F32: Set User
-    jp BDOS
+    jp f_user
 
 .user_usage:
     ld de, msg_user_usage
-    jp pstr
+    jp pline
 
 
 ; ==========================================================================
@@ -1095,16 +1036,8 @@ parse_cmd:
     call parse_filename        ; Fills type_fcb from (HL)
     jp c, .com_unknown         ; Parse error
     ; A wildcard is not a command name: Open would take the first match.
-    push hl
-    ld hl, type_fcb + 1
-    ld b, 11
-    ld a, '?'
-.com_wild:
-    cp (hl)
-    jp z, .com_wild_bad
-    inc hl
-    djnz .com_wild
-    pop hl
+    call _fcb_wild
+    jp z, .com_unknown
 
     ; --- Build the working search-path list ---
     ; Explicit drive in the command (e.g. "B:FOO") uses just that drive.
@@ -1113,11 +1046,11 @@ parse_cmd:
     ld a, (type_fcb)
     or a
     jr z, .com_use_setdef_path
-    ld (ccp_search_buf), a
-    xor a
-    ld (ccp_search_buf + 1), a
-    ld (ccp_search_buf + 2), a
-    ld (ccp_search_buf + 3), a
+    ld l, a
+    ld h, 0
+    ld (ccp_search_buf), hl
+    ld l, h
+    ld (ccp_search_buf + 2), hl
     jr .com_path_ready
 .com_use_setdef_path:
     ld de, ccp_search_buf
@@ -1160,16 +1093,12 @@ parse_cmd:
     jr z, .com_order_s
     ; default / ORDER_COM_SUB
     call .com_try_com
-    call .com_try_sub
-    jp .com_unknown
-.com_order_c:
-    call .com_try_com
-    jp .com_unknown
 .com_order_s:
     call .com_try_sub
     jp .com_unknown
 .com_order_sc:
     call .com_try_sub
+.com_order_c:
     call .com_try_com
     jp .com_unknown
 
@@ -1177,25 +1106,13 @@ parse_cmd:
 ;   On success: tail-jumps to .com_opened (COM) or .com_chain_submit (SUB).
 ;   On miss: returns to caller so the next extension can be tried.
 .com_try_com:
-    ld a, 'C'
-    ld (type_fcb + 9), a
-    ld a, 'O'
-    ld (type_fcb + 10), a
-    ld a, 'M'
-    ld (type_fcb + 11), a
-    call .com_clear_fcb_tail
+    ld hl, str_type_com
     call .com_walk_path
     ret nc
     jp .com_opened
 
 .com_try_sub:
-    ld a, 'S'
-    ld (type_fcb + 9), a
-    ld a, 'U'
-    ld (type_fcb + 10), a
-    ld a, 'B'
-    ld (type_fcb + 11), a
-    call .com_clear_fcb_tail
+    ld hl, str_type_sub
     call .com_walk_path
     ret nc
     ; Found a .SUB hit. Rewrite cmd_buf as "SUBMIT <orig>" and re-enter
@@ -1228,21 +1145,21 @@ parse_cmd:
     ld (ccp_force_com), a      ; load SUBMIT.COM regardless of ORDER
     jp parse_cmd
 
-.com_clear_fcb_tail:
-    ld hl, type_fcb + 12
+; .com_walk_path — Walk ccp_search_buf attempting F15 with the extension at
+;   HL on each non-empty drive slot.
+;   Out: CF=1 if a hit was found (type_fcb left holding the matched drive),
+;        CF=0 otherwise.
+.com_walk_path:
+    ld de, type_fcb + 9
+    ld bc, 3
+    ldir
+    ex de, hl                  ; clear the rest of the FCB
     ld b, 24
     xor a
 .cft_loop:
     ld (hl), a
     inc hl
     djnz .cft_loop
-    ret
-
-; .com_walk_path — Walk ccp_search_buf attempting F15 with the current
-;   extension on each non-empty drive slot.
-;   Out: CF=1 if a hit was found (type_fcb left holding the matched drive),
-;        CF=0 otherwise.
-.com_walk_path:
     ld hl, ccp_search_buf
     ld b, 4
 .wp_loop:
@@ -1283,8 +1200,7 @@ parse_cmd:
 
     ; --- Parse arguments into FCB1 (005Ch) and FCB2 (006Ch) ---
     ; Find the first argument after the command word.
-    call skip_arg
-    jr z, .com_args_done       ; No args at all
+    call skip_arg              ; none: HL = the NUL, which clears an FCB
 
     ; Parse first argument into FCB1 at 005Ch
     ld de, 0x005C
@@ -1294,7 +1210,7 @@ parse_cmd:
 .com_skip_space2:
     ld a, (hl)
     or a
-    jr z, .com_clear_fcb2
+    jr z, .com_parse_arg2
     call is_delim
     jr nz, .com_parse_arg2
     inc hl
@@ -1304,35 +1220,24 @@ parse_cmd:
     ; Parse second argument into FCB2 at 006Ch
     ld de, 0x006C
     call parse_fcb
-    jr .com_load_file
-
-.com_args_done:
-    ; No arguments — clear FCB1 at 005Ch
-    ld de, 0x005C
-    call .clear_fcb_de
-
-.com_clear_fcb2:
-    ; Clear FCB2 at 006Ch
-    ld de, 0x006C
-    call .clear_fcb_de
 
 .com_load_file:
     ; --- Set up command tail at 0080h ---
-    ; Done here (after FCB parsing) so clear_fcb_de on FCB2 at 006Ch
+    ; Done here (after FCB parsing) so clearing FCB2 at 006Ch
     ; doesn't clobber the tail at 0080h (006Ch + 36 = 0090h).
     ld hl, (ccp_cmdp)
+    ld de, 0x0081
+    ld b, 0                    ; Length counter
 .com_skip_name:
     ld a, (hl)
     or a
-    jr z, .com_no_tail
+    jr z, .com_tail_done
     call is_delim              ; "DIR[SIZE]": the '[' starts the tail
     jr z, .com_found_space
     inc hl
     jr .com_skip_name
 .com_found_space:
     ; HL points to the delimiter after the command. Copy it on to 0081h+
-    ld de, 0x0081
-    ld b, 0                    ; Length counter
 .com_copy_tail:
     ld a, (hl)
     or a
@@ -1351,14 +1256,7 @@ parse_cmd:
     ld (de), a
     ld a, b
     ld (0x0080), a             ; Store tail length
-    jr .com_tail_ready
 
-.com_no_tail:
-    xor a
-    ld (0x0080), a             ; Empty tail
-    ld (0x0081), a             ; ...with a null at [0x0081] too
-
-.com_tail_ready:
     ld hl, type_fcb
     ld de, CCP_FCB_ADDR
     ld bc, 36
@@ -1368,12 +1266,6 @@ parse_cmd:
     ld bc, .stub_src_end - .stub_src
     ldir
     jp RSX_LOAD
-
-    ; Helper: clear the 36-byte FCB at DE (drive=0, name/ext=spaces, rest=0):
-    ; parsing the empty string does exactly that.
-.clear_fcb_de:
-    ld hl, nul_str
-    jp parse_fcb
 
     ; BC = records remaining. The helper has pushed the padding count in
     ; AF on the protected entry stack. Loader I/O bypasses all RSXs.
@@ -1417,14 +1309,12 @@ parse_cmd:
 
     ; (Loading and execution handled by stub at 0x0008)
 
-.com_wild_bad:
-    pop hl
 .com_unknown:
     ; Repeat the command word followed by a question mark, as CP/M 3 does.
     ld hl, (ccp_cmdp)
     call print_word
     ld de, msg_unknown
-    jp pstr
+    jp pline
 
 
 ; ==========================================================================
@@ -1472,16 +1362,25 @@ skip_arg:
     or a
     ret z                      ; no argument
     call is_delim
-    jr z, .spaces
+    jr z, skip_spaces
     inc hl
     jr .word
-.spaces:
+
+; skip_spaces — step HL over spaces
+;   Out: A = the character at HL; Z set if the text ended
+; @proc skip_spaces
+; @param %str:u16 hl
+; @out   a
+; @out   hl
+; @out   zero
+; @clobbers f
+; @end
+skip_spaces:
     ld a, (hl)
-    cp ' '
-    jr nz, .done
     inc hl
-    jr .spaces
-.done:
+    cp ' '
+    jr z, skip_spaces
+    dec hl
     or a                       ; Z if the text ended
     ret
 
@@ -1511,14 +1410,26 @@ prompt_line:
     ld de, cmd_buf
     ld c, F_RDBUF
     call BDOS                  ; the BDOS ends the line itself
-    ld hl, cmd_buf + 2
+    ; fall through
+
+; end_line — put a NUL after the text in cmd_buf
+;   Out: A = its length, HL = the text; Z set if the line is empty
+; @proc end_line
+; @out   a
+; @out   hl
+; @out   zero
+; @clobbers f,de
+; @end
+end_line:
     ld a, (cmd_buf + 1)
     ld e, a
     ld d, 0
-    add hl, de
-    ld (hl), 0
     ld hl, cmd_buf + 2
-    or a                       ; Z if the line is empty
+    push hl
+    add hl, de
+    ld (hl), d
+    pop hl
+    or a
     ret
 
 ; find_opt — look for an option list in the command line
@@ -1613,6 +1524,53 @@ pstr:
     ld c, F_PSTR
     jp BDOS
 
+; f_type — BDOS function C on type_fcb
+;   Clobbers: F, BC, DE ; lint: ignore (A and HL are the BDOS's results)
+; @proc f_type
+; @param %func:u8 c
+; @out   a
+; @out   hl
+; @clobbers f,bc,de
+; @end
+f_type:
+    ld de, type_fcb
+    jr f_sub.go
+
+; f_sub — BDOS function C on sub_fcb
+;   Clobbers: F, BC, DE ; lint: ignore (A and HL are the BDOS's results)
+; @proc f_sub
+; @param %func:u8 c
+; @out   a
+; @out   hl
+; @clobbers f,bc,de
+; @end
+f_sub:
+    ld de, sub_fcb
+.go:
+    jp BDOS
+
+; f_user — F32: set user E, or get it (E = 0FFh)
+;   Clobbers: F, BC, DE, HL ; lint: ignore (A is the BDOS's result)
+; @proc f_user
+; @param %user:u8 e
+; @out   a
+; @clobbers f,bc,de,hl
+; @end
+f_user:
+    ld c, 32
+    jp BDOS
+
+; copy11 — copy the 11 name and type characters at HL to DE, keeping the carry
+; @proc copy11
+; @param %src:u16 hl
+; @param %dst:u16 de
+; @clobbers f,bc,de,hl
+; @end
+copy11:
+    ld bc, 11
+    ldir
+    ret
+
 ; print_word — print the word at HL (up to a space or the end) in capitals
 ; @proc print_word
 ; @param %str:u16 hl
@@ -1681,7 +1639,7 @@ ren_check_rw:
     jr nz, .extent
     ret
 .refuse:
-    call pstr
+    call pline
     xor a
     inc a
     ret
@@ -1701,9 +1659,7 @@ ren_new_name:
     ld (ren_drive), a
     ld hl, type_fcb + 1
     ld de, ren_newname
-    ld bc, 11
-    ldir
-    ret                        ; carry is still clear
+    jr copy11                  ; carry is still clear
 
 
 
@@ -1733,12 +1689,10 @@ str_match:
     ; Compare with input (case-insensitive)
     ld a, (hl)
     call to_upper
-    push af
-    ld a, (de)
-    ld b, a                    ; B = pattern char (already upper)
-    pop af                     ; A = input char (uppercased)
-    cp b
-    jr nz, .no_match
+    ex de, hl
+    cp (hl)                    ; the pattern is upper case already
+    ex de, hl
+    jr nz, .done
     inc hl
     inc de
     jr .loop
@@ -1747,23 +1701,13 @@ str_match:
     ; Pattern ended — input must be at space, null, or end
     ld a, (hl)
     or a
-    jr z, .match               ; Null = match
+    jr z, .done
     cp ' '
-    jr z, .match               ; Space = match
+    jr z, .done
     cp 0x0D
-    jr z, .match               ; CR = match
-    ; Fall through: no match (input has more chars)
-
-.no_match:
+.done:
     pop de
     pop hl
-    or 1                       ; Clear Z flag
-    ret
-
-.match:
-    pop de
-    pop hl
-    xor a                      ; Set Z flag
     ret
 
 
@@ -1779,15 +1723,13 @@ str_match:
 _fcb_wild:
     ld hl, type_fcb + 1
     ld b, 11
+    ld a, '?'
 .fw_loop:
-    ld a, (hl)
-    cp '?'
+    cp (hl)
     ret z
     inc hl
     djnz .fw_loop
-    ld a, 1
-    or a                       ; NZ: no wildcard found
-    ret
+    ret                        ; NZ from the last CP: no wildcard found
 
 
 ; ------------------------------------------------------------------
@@ -1833,14 +1775,11 @@ to_upper:
 profile_cmd:
     ld hl, str_profile_cmd + 7 ; "PROFILE.SUB", default drive
     call parse_filename
-    ld de, type_fcb
     ld c, 17                   ; F17: Search First on the default drive
-    call BDOS
+    call f_type
     inc a                      ; 0xFF (not found) wraps to zero
-    jp nz, .found
-    xor a                      ; carry clear: nothing to submit
-    ret
-.found:
+    or a                       ; carry clear: nothing to submit
+    ret z
     ld hl, str_profile_cmd
     ld de, cmd_buf + 2
     ld bc, PROFILE_CMD_LEN + 1 ; command text plus its NUL
@@ -1883,8 +1822,7 @@ try_sub:
     ; lose the rest of the file.  The user is switched for the file's I/O
     ; and switched back on the way out (sub_exit).
     ld e, 0xFF
-    ld c, 32                   ; F32: Get User
-    call BDOS
+    call f_user                ; get the user
     ld (sub_user), a
     ld a, (CCP_SUB_ADDR)
     or a
@@ -1897,39 +1835,35 @@ try_sub:
     ld hl, CCP_SWAP_ADDR
     cp (hl)
     jp z, sub_exit
-    ld (CCP_SUB_ADDR), a
+    ld l, a
     ld a, (sub_user)
-    ld (CCP_SUBU_ADDR), a
-    ld a, (CCP_SUB_ADDR)
+    ld h, a
+    ld (CCP_SUB_ADDR), hl      ; and CCP_SUBU_ADDR behind it
+    ld a, l
+    assert CCP_SUBU_ADDR == CCP_SUB_ADDR + 1, "the submit drive and user are one word"
 .at_saved:
     ld (sub_fcb), a
     ld a, (CCP_SUBU_ADDR)
     ld e, a
-    ld c, 32                   ; F32: Set User
-    call BDOS
+    call f_user
 
-    ld de, sub_fcb
     ld c, 15                   ; F15: Open File
-    call BDOS
-    cp 0xFF
+    call f_sub
+    inc a
     jr nz, .opened
-    xor a
-    ld (CCP_SUB_ADDR), a       ; no $$$.SUB there (any more)
+    ld (CCP_SUB_ADDR), a       ; no $$$.SUB there (any more); A = 0
     jp sub_exit                ; carry set: nothing to run
 
 .opened:
-    ld de, sub_fcb
     ld c, 35                   ; F35: Compute File Size → R0/R1/R2
-    call BDOS
+    call f_sub
 
     ld a, (sub_fcb + 35)
     or a
     jp nz, .abort              ; > 16M records: bogus, nuke it
-    ld a, (sub_fcb + 34)
-    ld h, a
-    ld a, (sub_fcb + 33)
-    ld l, a
-    or h
+    ld hl, (sub_fcb + 33)
+    ld a, h
+    or l
     jp z, .all_done            ; Zero-length file
 
     dec hl                     ; HL = index of last record
@@ -1961,10 +1895,8 @@ try_sub:
     push hl
     ld hl, sub_dma + 1
     ld de, cmd_buf + 2
-    ldir
+    ldir                       ; end_line adds the NUL
     pop hl
-    xor a
-    ld (de), a                 ; NUL-terminate for parse_cmd
 .copied:
     ; Mark this record consumed, keeping the record index for the
     ; collection below.
@@ -2015,9 +1947,8 @@ try_sub:
     jr .collect_scan
 .collect_done:
 
-    ld de, sub_fcb
     ld c, 16                   ; F16: Close File
-    call BDOS
+    call f_sub
     call sub_exit
     xor a                      ; CF=0 → cmd_buf is loaded (.prompt echoes it)
     ret
@@ -2028,15 +1959,13 @@ try_sub:
     ld c, F_SUBIN
     call BDOS                  ; drop what was queued
     ld de, msg_input_full
-    call pstr
+    call pline
 .all_done:
 .abort:
-    ld de, sub_fcb
     ld c, 16                   ; F16: Close (harmless if never fully opened)
-    call BDOS
-    ld de, sub_fcb
+    call f_sub
     ld c, 19                   ; F19: Delete File
-    call BDOS
+    call f_sub
     xor a
     ld (CCP_SUB_ADDR), a       ; the submit is over
     ; fall through to sub_exit
@@ -2052,8 +1981,7 @@ sub_exit:
     call restore_dma
     ld a, (sub_user)
     ld e, a
-    ld c, 32                   ; F32: Set User
-    call BDOS
+    call f_user
     scf
     ret
 
@@ -2092,8 +2020,9 @@ ask_yes:
     ret
 
 ; sub_read — read record HL of $$$.SUB into sub_dma
-;   In:  HL = record index
-;   Out: Z set if it was read; HL unchanged
+;   In:  HL = record index (kept)
+;   Out: Z set if it was read
+;   Clobbers: AF, BC, DE
 ; @proc sub_read
 ; @param %rec:u16 hl
 ; @out   zero
@@ -2107,12 +2036,8 @@ sub_read:
     ld de, sub_dma
     ld c, 26                   ; F26: Set DMA
     call BDOS
-    ld de, sub_fcb
     ld c, 33                   ; F33: Read Random
-    call BDOS
-    pop hl
-    or a
-    ret
+    jr sub_consume.io
 
 ; sub_consume — mark the record just read as used (byte 0 = 0xFF) and write
 ;   it back
@@ -2127,9 +2052,9 @@ sub_consume:
     ld a, 0xFF
     ld (sub_dma), a
     push hl
-    ld de, sub_fcb
     ld c, 34                   ; F34: Write Random
-    call BDOS
+.io:
+    call f_sub
     pop hl
     or a
     ret
@@ -2173,9 +2098,9 @@ echo_sub_line:
 ; Data
 ; ==========================================================================
 
-; Messages ('$' terminated for BDOS F9)
+; Messages ('$' terminated for BDOS F9; the one-line ones go through pline)
 msg_unknown:
-    db "?", 0x0D, 0x0A, '$'
+    db "?$"
 
 msg_crlf:
     db 0x0D, 0x0A, '$'
@@ -2185,19 +2110,18 @@ dir_sep:
     db " : ", '$'
 
 msg_no_file:
-    db "No File", 0x0D, 0x0A, '$'
+    db "No File", '$'
 
 msg_write_error:
-    db "Write error", 0x0D, 0x0A, '$'
+    db "Write error", '$'
 
 msg_input_full:
-    db "SUBMIT input too long", 0x0D, 0x0A, '$'
-
-msg_sys_exist:
-    db "SYSTEM FILE(S) EXIST", 0x0D, 0x0A, '$'
+    db "SUBMIT input too long", '$'
 
 msg_dir_exist:
-    db "NON-SYSTEM FILE(S) EXIST", 0x0D, 0x0A, '$'
+    db "NON-"                  ; runs on into the next one
+msg_sys_exist:
+    db "SYSTEM FILE(S) EXIST", '$'
 
 msg_enter_file:
     db "Enter filename:", '$'
@@ -2209,10 +2133,10 @@ msg_yn:
     db " (Y/N)?", '$'
 
 msg_ren_usage:
-    db "REN new=old", 0x0D, 0x0A, '$'
+    db "REN new=old", '$'
 
 msg_ren_wild:
-    db "Wildcards do not correspond", 0x0D, 0x0A, '$'
+    db "Wildcards do not correspond", '$'
 
 msg_ren_new:
     db "Enter New Name:", '$'
@@ -2228,9 +2152,9 @@ msg_exists:
 ren_temp:
     db "RENBAK00TMP"
 msg_ren_ro:
-    db "Bdos Err: R/O", 0x0D, 0x0A, '$'
+    db "Bdos Err: R/O", '$'
 msg_ren_failed:
-    db "Rename failed", 0x0D, 0x0A, '$'
+    db "Rename failed", '$'
 msg_ren_backup:
     db "Check backup ", '$'
 
@@ -2238,7 +2162,7 @@ msg_enter_user:
     db "Enter User# : ", '$'
 
 msg_user_usage:
-    db "USER n (0-15)", 0x0D, 0x0A, '$'
+    db "USER n (0-15)", '$'
 
 msg_help:
     db "Built-in commands:", 0x0D, 0x0A
@@ -2250,8 +2174,6 @@ msg_help:
     db "cmd1!cmd2 runs cmd1 then cmd2.", 0x0D, 0x0A
     db '$'
 
-nul_str:
-    db 0
 str_erase_com:
     db "ERASE", 0
 str_rename_com:
@@ -2260,6 +2182,15 @@ str_dir_com:
     db "DIR", 0
 str_sys_opt:
     db "SYS "
+
+; pline — print the '$'-terminated string at DE and a CR+LF
+; @proc pline
+; @param %str:u16 de
+; @clobbers af,bc,de,hl
+; @end
+pline:
+    call pstr
+    ; fall through
 
 ; ------------------------------------------------------------------
 ; print_crlf — Print CR+LF
@@ -2333,101 +2264,54 @@ parse_filename:
 ; @clobbers af,bc,de,hl
 ; @end
 parse_fcb:
+    ; Clear the FCB: drive 0, a blank name and type, then zeros
     push hl
-    push de
-    ; Clear FCB to zeros
-    ld h, d
-    ld l, e
+    ex de, hl
     ld (hl), 0
-    push hl
-    inc de
-    ld bc, 35
-    ldir
-    pop hl                     ; HL = FCB base
-
-    ; Fill name+ext fields (bytes 1-11) with spaces
-    inc hl                     ; HL = &FCB[1]
-    push hl
-    ex de, hl                  ; DE = &FCB[1]
-    ld b, 11
-    ld a, ' '
-.fill_sp:
-    ld (de), a
-    inc de
-    djnz .fill_sp
-    pop de                     ; DE = &FCB[1] (name start)
-
-    pop hl                     ; Restore saved DE (FCB base, not needed)
-    pop hl                     ; Restore source string pointer
-
-    ; Skip leading spaces
-.skip_spaces:
-    ld a, (hl)
-    cp ' '
-    jr nz, .parse_name_start
     inc hl
-    jr .skip_spaces
+    push hl                    ; &FCB[1]
+    ld bc, 0x0B00 + ' '
+.fill_sp:
+    ld (hl), c
+    inc hl
+    djnz .fill_sp
+    ld b, 24
+    xor a
+.fill_0:
+    ld (hl), a
+    inc hl
+    djnz .fill_0
+    pop de                     ; DE = &FCB[1] (name start)
+    pop hl                     ; source string
 
-.parse_name_start:
+    call skip_spaces
+
     ; Check for drive prefix (e.g., "B:")
-    ld a, (hl)
     call to_upper
     sub 'A'
     cp 16
     jr nc, .no_drive_prefix
-    push af
+    ld c, a
     inc hl
     ld a, (hl)
+    dec hl
     cp ':'
-    jr nz, .not_drive_colon
-    pop af
-    inc a                       ; FCB drive: 1=A:, 2=B:, etc.
+    jr nz, .no_drive_prefix
+    inc hl
+    inc hl                      ; Skip past ':'
+    inc c                       ; FCB drive: 1=A:, 2=B:, etc.
+    ld a, c
     dec de                      ; DE → FCB[0]
     ld (de), a
     inc de                      ; DE → FCB[1] again
-    inc hl                      ; Skip past ':'
-    jr .parse_name_go
-.not_drive_colon:
-    pop af
-    dec hl                      ; Back to the letter
 .no_drive_prefix:
-.parse_name_go:
     push de                    ; Save &FCB[1]
 
-    ; Parse name part (up to 8 chars, stop at '.' or a delimiter)
-    ld b, 8
-.parse_name:
-    ld a, (hl)
+    ; Name part: up to 8 characters, ends at '.' or a delimiter
+    ld bc, 0x0800 + '.'
+    call .field
     cp '.'
-    jr z, .parse_dot
-    call is_delim
-    jr z, .parse_done
-    cp '?'
-    jr z, .pfn_store
-    cp '*'
-    jr z, .pfn_star
-    call to_upper
-.pfn_store:
-    ld (de), a
-    inc hl
-    inc de
-    djnz .parse_name
-    jr .skip_name
-.pfn_star:
-    ld a, '?'
-    ld (de), a
-    inc de
-    djnz .pfn_star
-.skip_name:
-    ld a, (hl)
-    cp '.'
-    jr z, .parse_dot
-    call is_delim
-    jr z, .parse_done
-    inc hl
-    jr .skip_name
-
-.parse_dot:
+    jr nz, .parse_done
     inc hl                     ; Skip the '.'
     pop de                     ; DE = &FCB[1]
     push de                    ; Re-save for .parse_done
@@ -2438,46 +2322,51 @@ parse_fcb:
     jr nc, .no_ext_carry
     inc d
 .no_ext_carry:
-    ld b, 3
-.parse_ext:
-    ld a, (hl)
-    call is_delim
-    jr z, .parse_done
-    cp '?'
-    jr z, .pfe_store
-    cp '*'
-    jr z, .pfe_star
-    call to_upper
-.pfe_store:
-    ld (de), a
-    inc hl
-    inc de
-    djnz .parse_ext
-    jr .skip_ext
-.pfe_star:
-    ld a, '?'
-    ld (de), a
-    inc de
-    djnz .pfe_star
-    ; The rest of a long type, or the '*', is not part of the next name.
-.skip_ext:
-    ld a, (hl)
-    call is_delim
-    jr z, .parse_done
-    inc hl
-    jr .skip_ext
+    ld bc, 0x0300 + ' '        ; a '.' in the type is a plain character
+    call .field
 
 .parse_done:
     ; Check we got at least one character
     pop de                     ; DE = &FCB[1]
     ld a, (de)
     cp ' '
-    jr z, .parse_fail
+    scf
+    ret z
     or a                       ; Clear carry = success
     ret
-.parse_fail:
-    scf
-    ret
+
+    ; .field — copy one field of up to B characters from HL to DE and step
+    ; over the rest of it.  C also ends it, as any delimiter does.
+    ;   Out: HL = the end of the field, A = the character there
+.field:
+    ld a, (hl)
+    cp c
+    ret z
+    call is_delim
+    ret z
+    cp '*'
+    jr z, .star
+    call to_upper
+    ld (de), a
+    inc hl
+    inc de
+    djnz .field
+    jr .skip
+.star:
+    ld a, '?'
+.star_fill:
+    ld (de), a
+    inc de
+    djnz .star_fill
+    ; The rest of a long field, or the '*', is not part of the next one.
+.skip:
+    ld a, (hl)
+    cp c
+    ret z
+    call is_delim
+    ret z
+    inc hl
+    jr .skip
 
 
 ; is_delim — Z if A ends a file name: NUL, space, tab or one of the CP/M 3
@@ -2504,8 +2393,7 @@ DELIMS_LEN equ $ - delims
 
 ; "SUBMIT " prefix prepended to cmd_buf when CCP chains a .SUB hit
 ; through SUBMIT.COM.
-str_submit_prefix:
-    db 'SUBMIT '
+str_submit_prefix equ str_profile_cmd
 
 ; Command submitted on a cold start when PROFILE.SUB is on the default drive.
 ; PROFILE_CMD_LEN must match its length (the assert below keeps them in step).

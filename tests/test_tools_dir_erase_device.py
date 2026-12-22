@@ -317,7 +317,7 @@ class Device(unittest.TestCase):
         """DEVTBL names the +3's devices as Locomotive's CP/M Plus does."""
         bios = source("src/bios/common.zpa")
         table = bios[bios.index("char_dev_table:"):
-                     bios.index("; Character device redirection dispatch")]
+                     bios.index("; table terminator")]
         names = re.findall(r"db '([A-Z]+) *'", table)
         self.assertEqual(names, ["CRT", "LPT", "SIO"])
         # The SCB defaults select entry 0 (CRT), 1 (LPT) and 2 (SIO).
@@ -354,9 +354,9 @@ class Pager(unittest.TestCase):
         """Lines printed with paging off must not make the next line pause."""
         text = source("src/bdos/bdos.zpa")
         body = text[text.index("bdos_con_out:"):text.index("bdos_page_pause:")]
-        self.assertIn("jr z, .unpaged", body)
-        unpaged = body[body.index(".unpaged:"):body.index(".tick:")]
-        self.assertIn("ld (bdos_page_row), a", unpaged)
+        # A = 0 when the PAGE bit is clear, and that is what gets stored.
+        self.assertRegex(body, r"and CON_MODE_PAGE\s+jr z, \.count\b")
+        self.assertRegex(body, r"\.count:\s+ld \(bdos_page_row\), a")
 
 
 if __name__ == "__main__":

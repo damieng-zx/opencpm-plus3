@@ -21,7 +21,7 @@ class BuildAlv(unittest.TestCase):
     def test_only_file_entries_own_blocks(self):
         # Labels (20h), date stamps (21h), XFCBs and garbage hold no map.
         self.assertIn("cp 16\n    jr nc, .dir_next", self.b)
-        self.assertLess(self.b.index("cp 16"), self.b.index("ld (map_base), hl"))
+        self.assertLess(self.b.index("cp 16"), self.b.index("call walk_map"))
 
     def test_directory_bound_includes_metadata_and_other_users(self):
         # E5h is reusable. Every other slot counts even if it owns no blocks.
@@ -32,8 +32,10 @@ class BuildAlv(unittest.TestCase):
         self.assertLess(bound, self.b.index("cp 16"))
 
     def test_blocks_past_dsm_are_ignored(self):
-        self.assertIn("ld hl, (cached_dsm)", self.b)
-        self.assertIn("call nc, set_alloc_bit", self.b)
+        self.assertIn("ld de, set_alloc_bit\n    call walk_map", self.b)
+        walk = body(read("src/bdos/bdos.zpa"), "walk_map_from:", "; @proc map_count")
+        self.assertIn("ld hl, (cached_dsm)", walk)
+        self.assertIn("call nc, 0", walk)       # patched with the visitor
 
 
 class Delete(unittest.TestCase):
@@ -52,9 +54,8 @@ class Delete(unittest.TestCase):
 
 class ExtentMatch(unittest.TestCase):
     def test_match_fcb_compares_ex(self):
-        b = body(read("src/bdos/bdos.zpa"), "match_fcb:", ".match_all:")
-        self.assertIn(".ex_ok:", b)
-        self.assertIn("and 0x1F", b)
+        b = body(read("src/bdos/bdos.zpa"), "match_fcb_user:", ".done:")
+        self.assertIn("xor (hl)\n    and 0x1F", b)
 
     def test_stat_asks_for_every_extent(self):
         self.assertIn("ld (FCB1 + 12), a", read("src/tools/stat.asm"))
@@ -64,7 +65,7 @@ class GetDateTime(unittest.TestCase):
     def test_f105_writes_the_dat_at_de(self):
         b = body(read("src/bdos/bdos.zpa"), "bf_f105:", "jp bdos_ret")
         self.assertNotIn("bdos_dma", b)
-        self.assertEqual(b.count("write_user_byte"), 4)
+        self.assertIn("ld bc, 4\n    call copy_to_user", b)
 
     def test_bdostest_moves_dma_away(self):
         self.assertIn("ld de, 0x0080", read("src/test/bdostest.asm"))
@@ -89,8 +90,7 @@ class Xbios(unittest.TestCase):
 class Ccp(unittest.TestCase):
     def test_wildcard_command_rejected(self):
         b = body(read("src/ccp/miniccp.zpa"), ".do_load_com:", ".com_use_setdef_path")
-        self.assertIn(".com_wild:", b)
-        self.assertIn("jp z, .com_wild_bad", b)
+        self.assertIn("call _fcb_wild\n    jp z, .com_unknown", b)
 
 
 class ExtentReuse(unittest.TestCase):
@@ -107,7 +107,7 @@ class ExtentReuse(unittest.TestCase):
         b = body(self.text, "next_extent:", "; F33: Read Random")
         self.assertIn("inc (ix + 14)", b)
         self.assertIn("ld (ix + 14), a", body(self.text, "rand_to_seq:", ".rand_overflow:"))
-        self.assertIn("and 0x3F", body(self.text, "match_fcb_user:", ".no_match:"))
+        self.assertIn("and 0x3F", body(self.text, "match_fcb_user:", ".done:"))
 
 
 class RandomIo(unittest.TestCase):
@@ -134,16 +134,19 @@ class CloseAndNames(unittest.TestCase):
         self.assertNotIn("call write_dir_entry", b)
 
     def test_make_and_rename_refuse_existing_names(self):
-        self.assertIn("ld h, 8", body(self.text, "bf_f22:", ".mk_scan:"))
-        self.assertIn("ld h, 8", body(self.text, "bf_f23:", "; Random access helpers"))
+        self.assertIn(".exists:\n    ld hl, 0x08FF",
+                      body(self.text, "bf_f22:", ".mk_scan:"))
+        self.assertIn("jr z, bf_f22.exists",
+                      body(self.text, "bf_f23:", "; Random access helpers"))
 
     def test_rename_keeps_attributes(self):
         b = body(self.text, ".ren_copy:", "djnz .ren_copy")
         self.assertEqual(b.count("xor (hl)"), 2)
 
     def test_f35_masks_the_fcb(self):
-        b = body(self.text, ".fsz_cmp:", "djnz .fsz_cmp")
-        self.assertEqual(b.count("and 0x7F"), 2)
+        self.assertIn("call match_file", body(self.text, "file_size:", "bf_f36:"))
+        self.assertIn("xor (hl)\n    and 0x7F",
+                      body(self.text, "match_file:", "djnz .loop"))
 
     def test_delete_checks_before_deleting(self):
         b = body(self.text, "bf_f19:", ".del_ro_err:")
@@ -156,7 +159,7 @@ class CloseAndNames(unittest.TestCase):
     def test_f14_refuses_missing_drive(self):
         b = body(self.text, "bf_f14:", "; F24:")
         self.assertIn("drive_table", b)
-        self.assertIn("ld h, 4", b)
+        self.assertIn("ld hl, 0x04FF", b)
 
     def test_open_falls_back_to_user_0_system_files(self):
         b = body(self.text, "bf_f15:", "; F16: Close File")
@@ -178,8 +181,10 @@ class CcpParsing(unittest.TestCase):
         self.text = read("src/ccp/miniccp.zpa")
 
     def test_type_rest_is_skipped(self):
-        b = body(self.text, ".pfe_star:", ".parse_done:")
-        self.assertIn(".skip_ext:", b)
+        # '*' fills the field, then the rest up to a delimiter is stepped over.
+        b = body(self.text, ".star_fill:", "; is_delim")
+        self.assertIn(".skip:", b)
+        self.assertIn("call is_delim", b)
 
     def test_cpm3_delimiters(self):
         self.assertIn('"=,;<>[]|/"', self.text)
@@ -219,13 +224,13 @@ class BiosMemory(unittest.TestCase):
         self.assertNotIn("ldir", b)
 
     def test_interbank_move_keeps_interrupts_off(self):
-        b = body(read("src/bios/common.zpa"), "interbank_move:", "_ibm_src_bank:")
+        b = body(read("src/bios/common.zpa"), "interbank_move:", "; Disk parameter structures")
         self.assertIn("ld a, i", b)
         self.assertIn("di", b)
         self.assertIn("ret po", b)
 
     def test_selmem_preserves_bc(self):
-        b = body(read("src/bios/common.zpa"), "bank_sel_cpm:", "; tpa_in / tpa_out")
+        b = body(read("src/bios/common.zpa"), "bank_sel_cpm:", "; deliver_fdc_data")
         self.assertIn("push bc", b)
         self.assertIn("pop bc", b)
 

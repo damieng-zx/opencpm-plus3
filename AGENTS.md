@@ -136,9 +136,7 @@ Checks:
    `jp X` (a byte and 17 T-states shorter).  The two differ only when `X`
    reads or drops its own return address, or pages out the memory holding
    the `ret`; mark such a call (or its `ret`, since ZPA drops comments on
-   `call proc(args)` lines) `; keep call`.  The one such call in common
-   memory below `ccp_run_prog` is kept because shrinking it would move pinned
-   addresses.
+   `call proc(args)` lines) `; keep call`.
 
 `jp` that could be `jr` is checked after assembly by `tools/jp2jr.py`
 (it needs real addresses), and also fails the build.
@@ -262,7 +260,7 @@ The common stub bridges TPA and system banks:
 - `isr_handler` — IM 1 interrupt handler (tick counter)
 - `start_tpa` — sets up page zero, switches to TPA, starts CCP
 - `bank_sel` — BIOS function 27 (must be in common since it switches banks)
-- Inter-bank copy routines: `copy_record_to_tpa`, `copy_record_from_tpa`, `copy_block_to_tpa`
+- Inter-bank copy routines: `copy_record_to_tpa`, `copy_record_from_tpa`
 - User memory helpers: `read_user_byte`, `write_user_byte`, `copy_from_user`, `copy_to_user`
 - FCB shadowing: `setup_fcb`, `writeback_fcb` (the buffer itself, `fcb_buf`, is
   in bank 6 at `AD80h`)

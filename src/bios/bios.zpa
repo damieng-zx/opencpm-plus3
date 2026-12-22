@@ -285,10 +285,8 @@ cold_boot:
     ; BDOS scratch state lives in bank 6; seed the values that must not be
     ; stale on the first call.
     xor a
-    ld (ms_active), a
     ld (f40_zfill), a
     ld a, 0xFF
-    ld (last_dir_sec), a
     ld (last_dir_drv), a
     ld (cached_drive), a
 
@@ -383,7 +381,7 @@ warm_boot:
     ld hl, CCP_STAGE               ; Source: bank 6 (system mode)
     ld de, CCP_ADDR                ; Dest: 0100h in bank 0
     ld bc, (LF_CCP_LEN)
-    call copy_block_to_tpa(hl, de, bc)
+    call copy_to_user(hl, de, bc)
 
     call stage_rsx
 
@@ -494,16 +492,18 @@ con_out_status:
 ; List / Aux — Stubbed (no printer or serial port)
 ; ==========================================================================
 
+; A redirection vector is a bit per character-device table entry: bit 15 =
+; entry 0 (CRT), bit 14 = entry 1, ...  A +3 has no printer or serial port, so
+; only the CRT bit does anything; the rest are sinks, which CP/M 3 allows.
+
 ; @proc list_out
 ; @param %char:u8  c               ; character to output
 ; @clobbers af,bc,de,hl,ix
 ; @end
 ; list_out - drive LIST through its redirection vector (SCB @LOVEC).
-; Only reached in system mode, so the dispatcher lives in common memory to
-; keep bank 4 within its headroom budget (see docs/boot.md).
 list_out:
     ld hl, (scb_lovec)
-    jp dev_out
+    jr dev_out
 
 ; @proc aux_out
 ; @param %char:u8  c               ; character to output
@@ -511,7 +511,18 @@ list_out:
 ; @end
 aux_out:
     ld hl, (scb_aovec)
-    jp dev_out
+    ; fall through
+
+; dev_out - emit C to the console if HL selects CRT, else discard.
+; @proc dev_out
+; @param %vec:u16  hl
+; @param %char:u8  c
+; @clobbers af,bc,de,hl,ix
+; @end
+dev_out:
+    bit 7, h                       ; CRT is bit 15 of the vector
+    ret z                          ; not assigned to CRT: drop it
+    jr con_out
 
 ; @proc aux_in
 ; @out a                           ; 0x1A (EOF)

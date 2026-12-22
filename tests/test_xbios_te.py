@@ -116,7 +116,8 @@ class TeSetInk(unittest.TestCase):
     def test_userf_preserves_caller_a(self):
         text = source("src/bios/common.zpa")
         body = text[text.index("userf_stub:"):text.index("write_1ffd:")]
-        self.assertIn("ld (xbios_arg_a), a", body)
+        self.assertRegex(body, r"push af[^\n]*\s+pop hl\s+ld \(xbios_arg_af\), hl")
+        self.assertIn("xbios_arg_a equ xbios_arg_af + 1", text)
 
     def test_handler_uses_saved_ink_number(self):
         body = handler_body(".te_set_ink:", ".dd_drive_status:")
@@ -833,7 +834,7 @@ class Bank6Scratch(unittest.TestCase):
             self.assertIn(token, kbd)
         bdos = source("src/bdos/bdos.zpa")
         for token in ("rdbuf_ptr:  equ 0xA6B5",
-                      "ms_active:  equ 0xA6B7",
+                      "ms_left:    equ 0xA6B8",
                       "map_idx:    equ 0xA6FB"):
             self.assertIn(token, bdos)
         scr = source("src/bios/screen.zpa")
@@ -858,8 +859,7 @@ class Bank6Scratch(unittest.TestCase):
     def test_cold_boot_seeds_bdos_state(self):
         bios = source("src/bios/bios.zpa")
         boot = bios[bios.index("cold_boot:"):bios.index("; Initialize drivers")]
-        for token in ("(ms_active), a", "(f40_zfill), a",
-                      "(last_dir_sec), a", "(last_dir_drv), a",
+        for token in ("(f40_zfill), a", "(last_dir_drv), a",
                       "(cached_drive), a"):
             self.assertIn(token, boot)
 
@@ -1069,8 +1069,8 @@ class XdpbExposedFields(unittest.TestCase):
                          text.count("jr fdc_mark_detected"), 2)
         bdos = source("src/bdos/bdos.zpa")
         logout = bdos[bdos.index("logout_floppies:"):bdos.index("; F13: Reset disk")]
-        self.assertIn("ld (fdc_detected), a", logout)
-        self.assertIn("ld (fdc_detected + 1), a", logout)
+        self.assertIn("ld hl, fdc_detected", logout)
+        self.assertEqual(logout.count("ld (hl), 0"), 2)      # A: and B:
         self.assertNotIn("XDPB_FREEZE", logout)
 
     def test_xtetest_expects_the_same_values_everywhere(self):

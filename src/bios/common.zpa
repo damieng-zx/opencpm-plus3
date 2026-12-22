@@ -148,14 +148,13 @@ bv_shim:
     ; Incoming: HL = caller HL, stack = [trampoline return][caller return].
     ; Recover the bank-4 target from the trampoline return address while
     ; preserving HL (BIOS MOVE needs HL=dst) and DE (MOVE needs DE=src).
-    ld (_bc4_callhl), hl           ; save caller HL
-    pop hl                         ; HL = trampoline return address
+    ex (sp), hl                    ; save caller HL, HL = trampoline return
     push de                        ; save caller DE
     ld de, BIOS4_BASE + 3 - bv_tramp   ; assembler wraps mod 65536
     add hl, de                     ; HL = BIOS4_BASE + 3*fn — bank-4 target
     ld (_bc4_target), hl
     pop de                         ; restore caller DE
-    ld hl, (_bc4_callhl)           ; restore caller HL
+    pop hl                         ; restore caller HL
     jp bios_call_bank4
 
 
@@ -229,6 +228,10 @@ last_1ffd:      db BANK1_1FFD      ; Shadow of 1FFD — maintained by write_1ffd
                                    ; without having to know the current bank.
                                    ; Initial value matches cold_boot: system
                                    ; mode, motor off.
+_bc4_sp:        dw 0               ; bios_call_bank4: the caller's SP
+_bc4_target:    dw 0               ; and the bank-4 routine to call
+tpa_ie:         db 0               ; F from tpa_in: bit 2 = interrupts were on
+    ds 0xF6FB - $, 0               ; keep isr_tick at F6FBh
 isr_tick:       dw 0               ; 16-bit frame counter (~50Hz)
 isr_frac:       db 0               ; Frames within current second (0-49)
 isr_installed:  db 0               ; 1 = ISR trampoline at 0038h is set up
@@ -319,9 +322,8 @@ bdos_stub:
     ; Programmer's Guide says: BDS C's bdos() reads BA), so B is set from
     ; H on the way out.  C (the function number), DE, IX and IY reach the
     ; caller unchanged; DRI's BDOS does not promise that, but our own tools
-    ; and tests were written against it.  The handlers pop BC/DE off the
-    ; BDOS stack as parameters, and the screen and RAM-disk paths use IX/IY
-    ; internally.  saved_sp points at the saved block; the four pops on
+    ; and tests were written against it.  The screen and RAM-disk paths use
+    ; IX/IY internally.  saved_sp points at the saved block; the four pops on
     ; the way out leave SP at the caller's return address.
     push bc
     push de
@@ -330,38 +332,23 @@ bdos_stub:
     ld (saved_sp), sp
     ld sp, bdos_stack
 
-    ; Save BDOS parameters (C=function, DE=param) before bank switch clobbers BC
-    push bc
-    push de
-
     ; Switch to system banks (mode 3: 4,7,6,3). BDOS runs with
     ; interrupts enabled once the stack and bank are stable.
-    ld a, (motor_flag)
-    or BANK1_1FFD
-    call write_1ffd
-    ei
-
-    ; Restore BDOS parameters
-    pop de
+    push bc                        ; C = function; DE is not touched
+    call page_sys
     pop bc
+    ei
 
     ; Call real BDOS (in bank 4) — interrupts enabled
     call bdos_entry
 
     ; Carry the results (A, HL) across the bank switch
     di
-    push hl
     push af
-
-    ; Switch back to TPA (mode 0: 0,1,2,3)
-    ld a, (motor_flag)
-    or BANK0_1FFD
-    call write_1ffd
-
-    ; Restore return values and user registers; SP ends on the
-    ; caller's return address
+    call page_tpa                  ; back to TPA (mode 0: 0,1,2,3), HL kept
     pop af
-    pop hl
+
+    ; Restore the user registers; SP ends on the caller's return address
     ld sp, (saved_sp)
     pop iy
     pop ix
@@ -386,65 +373,32 @@ bdos_stub:
 bios_call_bank4:
     ; lint-exempt: stack  ; uses jp (ix) via .jp_ix for the banked CALL (IX)
     di
-    ; Save the caller's SP and registers.  HL and IY are inputs/outputs for
-    ; BIOS calls (MOVE uses HL), so both are saved; the target address lives
-    ; in _bc4_target.
+    ; The switch keeps every register but AF and BC.  The BDOS is idle, so
+    ; the call runs on its stack; IY survives the IX dispatch.
     ld (_bc4_sp), sp
-    ld sp, _bc4_stack
-    ; Now PUSH/POP use common memory — safe across bank switches
+    ld sp, bdos_stack - 16
+    push iy
     push af
     push bc
-    push de
-    push hl
-    push iy
-    ; Switch to system bank
-    ld a, (motor_flag)
-    or BANK1_1FFD
-    call write_1ffd
-    ; Restore caller's registers (target is in _bc4_target)
-    pop iy
-    pop hl
-    pop de
+    call page_sys
     pop bc
     pop af
-    ; Switch to system stack for the actual BIOS call (the trampoline
-    ; stack is too small for screen/keyboard drivers)
-    ld sp, bdos_stack - 16         ; Use lower part of BDOS stack area
-    push iy                        ; caller IY survives the IX dispatch
     ld ix, (_bc4_target)
     ei
     call .jp_ix
-    ; BIOS function returned — save return values on safe stack
     di
-    pop iy                         ; caller IY restored
-    ld sp, _bc4_stack              ; Back to trampoline stack for bank switch
-    ld (_bc4_hl), hl
     push af
     push bc
-    push de
-    ; Switch back to TPA
-    ld a, (motor_flag)
-    or BANK0_1FFD
-    call write_1ffd
-    ; Restore return values
-    pop de
+    call page_tpa
     pop bc
     pop af
-    ld hl, (_bc4_hl)
-    ; Restore user stack
+    pop iy
     ld sp, (_bc4_sp)
     ei
     ret
 
 .jp_ix:
     jp (ix)                        ; Effectively CALL (IX)
-
-_bc4_hl: dw 0
-_bc4_sp: dw 0
-_bc4_target: dw 0
-_bc4_callhl: dw 0
-    ds 16                          ; trampoline stack (5 push pairs)
-_bc4_stack:
 
 
 ; ==========================================================================
@@ -461,6 +415,7 @@ _bc4_stack:
 ; don't crash on the unknown IDs (as Mallard BASIC 1.44 did with 0x00BF
 ; before we hardened this stub).
 ;
+;   Clobbers: nothing else ; lint: ignore (the results are the handler's)
 ; @proc userf_stub
 ; @out   af                     ; function-dependent
 ; @out   bc
@@ -471,11 +426,12 @@ _bc4_stack:
 ; @clobbers
 ; @end
 userf_stub:
-    ld (xbios_arg_a), a            ; preserve caller A for XBIOS input
-    ld (xbios_tmp_hl), hl          ; preserve caller AF as a word too
-    push af
+    ld (xbios_tmp_hl), hl
+    push af                        ; the caller's AF is an XBIOS input
     pop hl
-    ld (xbios_arg_af), hl
+    ld (xbios_arg_af), hl          ; and with it xbios_arg_a
+    ld hl, xbios_handler
+    ld (_bc4_target), hl
     ld hl, (xbios_tmp_hl)
     ld (xbios_ret_ix), ix          ; caller IX/IY are inputs and the default
     ld (xbios_ret_iy), iy          ; return values for XBIOS calls
@@ -489,29 +445,9 @@ userf_stub:
     ; bank switch adds only a few hundred T-states per call.  bios_call_bank4
     ; always restores the caller's IY, so load the handler's IX/IY results
     ; back here (they are the caller values unless a handler changed them).
-    push hl                        ; preserve caller HL (XBIOS input)
-    ld hl, xbios_handler
-    ld (_bc4_target), hl
-    pop hl
     call bios_call_bank4
     ld ix, (xbios_ret_ix)
     ld iy, (xbios_ret_iy)
-    ret
-
-
-; ==========================================================================
-; write_1ffd — Write A to 1FFD and keep the last_1ffd shadow in sync.
-;   All bank-switch sites go through this so the ISR motor-off path can
-;   physically drop the motor bit without needing to know the current
-;   bank mode itself.
-; @proc write_1ffd
-; @param %val:u8  a
-; @clobbers bc
-; @end
-write_1ffd:
-    ld (last_1ffd), a
-    ld bc, PORT_1FFD
-    out (c), a
     ret
 
 
@@ -525,10 +461,7 @@ warm_boot_stub:
     di
     ld sp, bdos_stack
 
-    ; Switch to system banks
-    ld a, (motor_flag)
-    or BANK1_1FFD
-    call write_1ffd
+    call page_sys
 
     ; Jump to warm boot in bank 4
     jp warm_boot
@@ -549,32 +482,34 @@ isr_handler:
     push af
     push hl
 
-    ld a, (fdc_busy)
-    or a
-    jr nz, .motor_tick_done
-
     ; --- Motor-off timeout (modeled on +3DOS l0068) ---
     ; motor_on sets motor_countdown to MOTOR_OFF_DELAY. We decrement it
     ; only while the FDC is idle; on expiry we clear motor_flag and write
     ; last_1ffd with the motor bit cleared to physically stop the drive.
-    ld a, (motor_countdown)
+    ld hl, fdc_busy
+    ld a, (hl)
     or a
+    jr nz, .motor_tick_done
+    dec hl                         ; motor_countdown
+    or (hl)
     jr z, .motor_tick_done
-    dec a
-    ld (motor_countdown), a
+    dec (hl)
     jr nz, .motor_tick_done
     ; Expired — clear motor_flag and physically drop the motor bit.
+    dec hl                         ; motor_flag
     xor a
-    ld (motor_flag), a
-    ld (motor_running), a       ; next motor_on must spin up again
-    ld a, (last_1ffd)
+    ld (hl), a
+    ld (motor_running), a          ; next motor_on must spin up again
+    ld hl, last_1ffd
+    ld a, (hl)
     and ~MOTOR_BIT                 ; = 0xF7
-    ld (last_1ffd), a
+    ld (hl), a
     push bc                        ; ISR doesn't normally save BC
     ld bc, PORT_1FFD
     out (c), a
     pop bc
 .motor_tick_done:
+    assert motor_flag + 1 == motor_countdown && motor_countdown + 1 == fdc_busy, "the ISR steps through these"
 
     ; Increment raw frame counter
     ld hl, (isr_tick)
@@ -582,46 +517,37 @@ isr_handler:
     ld (isr_tick), hl
 
     ; Count frames within current second
-    ld a, (isr_frac)
-    inc a
+    ld hl, isr_frac
+    inc (hl)
+    ld a, (hl)
     cp 50                          ; 50Hz = 1 second
-    jr c, .isr_no_tick
-    xor a                          ; Reset fractional counter
-    ld (isr_frac), a
+    jr c, .isr_done
+    ld (hl), 0
 
     ; --- Increment binary seconds ---
-    ld a, (scb_sec)
-    inc a
+    ld hl, scb_sec
+    inc (hl)
+    ld a, (hl)
     cp 60
-    jr c, .store_sec
-    xor a                          ; Seconds overflow -> 0
-.store_sec:
-    ld (scb_sec), a
-    jr nz, .isr_done              ; No minute rollover
+    jr c, .isr_done                ; No minute rollover
+    ld (hl), 0
 
     ; --- Increment 16-bit minutes-since-midnight ---
     ld hl, (scb_minute)
     inc hl
     ld a, h
-    cp 0x05                        ; 1440 = 0x05A0
+    cp HIGH 1440
     jr nz, .store_min
     ld a, l
-    cp 0xA0
-    jr nz, .store_min_low
+    cp LOW 1440
+    jr nz, .store_min
     ; 1440 reached → reset minutes, increment day counter
-    ld hl, 0
-    ld (scb_minute), hl
     ld hl, (scb_date)
     inc hl
     ld (scb_date), hl
-    jr .isr_done
-.store_min_low:
+    ld hl, 0
 .store_min:
     ld (scb_minute), hl
-    jr .isr_done
-
-.isr_no_tick:
-    ld (isr_frac), a              ; Store incremented frame count (1-49)
 .isr_done:
     pop hl
     pop af
@@ -646,18 +572,42 @@ isr_handler:
 ; @end
 bank_sel:
     or %bank
-    jr nz, .sys
-    ; Bank 0 (TPA): mode 0 — banks 0,1,2,3
-    ld a, (motor_flag)
-    or BANK0_1FFD
-    jr .out
-.sys:
-    ; Bank 1 (system): mode 3 — banks 4,7,6,3
+    jr z, page_tpa
+    ; fall through
+
+; ==========================================================================
+; page_sys / page_tpa — map the system (mode 3: banks 4,7,6,3) or the TPA
+;   (mode 0: banks 0,1,2,3) with the motor bit as it is.
+; @proc page_sys
+; @clobbers af,bc
+; @end
+page_sys:
     ld a, (motor_flag)
     or BANK1_1FFD
-.out:
-    jp write_1ffd                  ; Tail-call: writes A to 1FFD, updates shadow, returns
+    ; fall through
 
+; ==========================================================================
+; write_1ffd — Write A to 1FFD and keep the last_1ffd shadow in sync.
+;   All bank-switch sites go through this so the ISR motor-off path can
+;   physically drop the motor bit without needing to know the current
+;   bank mode itself.
+; @proc write_1ffd
+; @param %val:u8  a
+; @clobbers bc
+; @end
+write_1ffd:
+    ld (last_1ffd), a
+    ld bc, PORT_1FFD
+    out (c), a
+    ret
+
+; @proc page_tpa
+; @clobbers af,bc
+; @end
+page_tpa:
+    ld a, (motor_flag)
+    or BANK0_1FFD
+    jr write_1ffd
 
 
 ; ==========================================================================
@@ -711,9 +661,9 @@ write_user_byte:
 ;   same chunking, same accounting, same two LDIRs - and differ only in
 ;   which bank each half of the copy runs in.
 ;
-;   They therefore share one body (copy_xfer).  Each entry point writes the
-;   two bank values into the OR immediates at copy_xfer_b1/copy_xfer_b2
-;   before falling into it.  That is deliberate self-modifying code:
+;   They therefore share one body (copy_xfer).  copy_dir writes the two bank
+;   values into the OR immediates at copy_xfer_b1/copy_xfer_b2 before falling
+;   into it.  That is deliberate self-modifying code:
 ;
 ;     - it lives in the common stub, which is RAM (copied from bank 6 at
 ;       cold boot), and the routine never re-enters, so a later call cannot
@@ -742,10 +692,7 @@ write_user_byte:
 ; @end
 copy_from_user:
     ld a, BANK0_1FFD           ; first half reads the TPA
-    ld (copy_xfer_b1 + 1), a
-    ld a, BANK1_1FFD           ; second half writes system memory
-    ld (copy_xfer_b2 + 1), a
-    jr copy_xfer
+    jr copy_dir
 
 ; @proc copy_to_user
 ; @param %src:u16   hl          ; source in system memory
@@ -757,8 +704,10 @@ copy_from_user:
 ; @end
 copy_to_user:
     ld a, BANK1_1FFD           ; first half reads system memory (already
-    ld (copy_xfer_b1 + 1), a   ; mapped; the switch keeps one path)
-    ld a, BANK0_1FFD           ; second half writes the TPA
+                               ; mapped; the switch keeps one path)
+copy_dir:
+    ld (copy_xfer_b1 + 1), a
+    xor BANK0_1FFD ^ BANK1_1FFD ; the second half writes the other side
     ld (copy_xfer_b2 + 1), a
     ; fall through into the shared body
 
@@ -773,63 +722,187 @@ copy_to_user:
 ; @clobbers af,bc,hl,de
 ; @end
 copy_xfer:
-    ld (_cfu_src), hl
-    ld (_cfu_dst), de
-    ld (_cfu_cnt), bc
+    push %count
     call tpa_in                    ; interrupts off for the whole copy
-copy_xfer_loop:
-    ld bc, (_cfu_cnt)
-    ld a, b
-    or c
-    jr z, copy_xfer_done
+    pop %count
+.loop:
     ; A full CP/M record crosses the bank boundary in one chunk.
     ld a, b
     or a
-    jr nz, copy_xfer_full
-    ld a, c
+    jr nz, .full
+    or c
+    jp z, tpa_out                  ; leaves the system banks mapped (the last
+                                   ; TO_USER chunk ran in TPA mode) and
+                                   ; interrupts as they were
     cp 129
-    jr c, copy_xfer_cok
-copy_xfer_full:
-    ld bc, 128
-copy_xfer_cok:
-    ld (_cfu_chunk), bc
-    ld hl, (_cfu_cnt)
-    or a
-    sbc hl, bc
-    ld (_cfu_cnt), hl
+    jr c, .chunk
+.full:
+    ld a, 128
+.chunk:
+    push %count                    ; bytes left
+    push %dst
+    ld e, a                        ; E = this chunk (1-128)
     ; First half: source bank -> staging.
     ld a, (motor_flag)
 copy_xfer_b1:
     or 0                       ; PATCHED: BANK0 for from_user, BANK1 for to_user
     call write_1ffd
-    ld hl, (_cfu_src)
+    ld c, e
+    ld b, 0
+    push bc                        ; chunk
     ld de, xfer_staging
-    ld bc, (_cfu_chunk)
     ldir
-    ld (_cfu_src), hl
     ; Second half: staging -> destination bank.
     ld a, (motor_flag)
 copy_xfer_b2:
     or 0                       ; PATCHED: BANK1 for from_user, BANK0 for to_user
     call write_1ffd
+    pop bc                         ; chunk
+    pop %dst
+    push %src
+    push bc
     ld hl, xfer_staging
-    ld de, (_cfu_dst)
-    ld bc, (_cfu_chunk)
     ldir
-    ld (_cfu_dst), de
-    jr copy_xfer_loop
-copy_xfer_done:
-    ; Leave the system banks mapped (the last TO_USER chunk ran in TPA
-    ; mode) and interrupts as they were.
-    jp tpa_out
+    pop bc                         ; chunk
+    pop hl                         ; source
+    ex (sp), hl                    ; HL = bytes left, source on the stack
+    sbc hl, bc                     ; the OR above left the carry clear
+    ld b, h
+    ld c, l
+    pop %src
+    jr copy_xfer.loop
 
-_cfu_src:   dw 0
-_cfu_dst:   dw 0
-_cfu_cnt:   dw 0
-_cfu_chunk: dw 0
+; ==========================================================================
+; tpa_in / tpa_out — page the TPA in for a BDOS user-memory access
+; ==========================================================================
+;
+; The BDOS runs with interrupts on, but while the TPA is paged in the 50 Hz
+; tick vectors through the *program's* 0038h.  A debugger (ZSID, SID, DDT)
+; keeps its RST 7 breakpoint handler there, so a tick inside a BDOS copy
+; would look like a breakpoint in the middle of the BDOS.  tpa_in therefore
+; turns interrupts off (remembering whether they were on) before paging the
+; TPA in, and tpa_out turns them back on after paging the system back.
+; They do not nest: the byte and block transfer routines each use
+; one pair and call nothing that uses another.
 
-; The TPA helpers above shrank when they moved their paging into tpa_in/
-; tpa_out; this pad keeps copy_record_to_tpa where RAMDISK.FID expects it.
+; @proc tpa_in
+; @clobbers af,bc
+; @end
+tpa_in:
+    ld a, i                        ; P/V = IFF2: interrupts were on
+    di                             ; lint-exempt: ie
+    push af
+    pop bc
+    ld a, c
+    ld (tpa_ie), a
+    jr page_tpa
+
+; @proc tpa_out
+; @out   a                      ; preserved
+; @clobbers bc
+; @end
+tpa_out:
+    push af
+    call page_sys
+    ld a, (tpa_ie)
+    and 0x04                       ; P/V
+    jr z, .stay_off
+    ei                             ; lint-exempt: ie
+.stay_off:
+    pop af
+    ret
+
+
+; ==========================================================================
+; bank_sel_cpm — BIOS function 27 (SELMEM) with CP/M 3's bank numbers
+;
+; CP/M 3 calls the system bank 0 and the TPA bank 1; bank_sel counts the
+; other way, so a program's A is converted here.  Any bank but 0 selects the
+; TPA, as the one non-system bank this machine has.
+;
+; @proc bank_sel_cpm
+; @param %bank:u8  a            ; CP/M 3: 0 = system, otherwise the TPA
+; @clobbers af
+; @end
+bank_sel_cpm:
+    ; SELMEM preserves every register but A, as CP/M 3 specifies.
+    push bc
+    sub 1                          ; carry: the system bank
+    sbc a, a                       ; bank_sel's non-zero, or 0 for the TPA
+    call bank_sel
+    pop bc
+    ret
+
+
+; deliver_fdc_data - Copy a successful floppy read to the BIOS DMA.
+;   In: HL = sector or record, BC = 512 or 128, disk_dma = destination
+;   Out: A = 0
+;   Clobbers: F, BC, DE, HL
+; @proc deliver_fdc_data
+; @param %src:u16 hl
+; @param %count:u16 bc
+; @out a
+; @clobbers f,bc,de,hl
+; @end
+deliver_fdc_data:
+    ld de, (disk_dma)
+    ld a, d
+    cp 0xC0
+    jr nc, .direct             ; DMA visible in system mode
+    ld a, h
+    cp data_sector_buf >> 8
+    jr c, .banked              ; directory buffer in bank 6
+
+    ; Both transfer sizes are multiples of 16. Switch just once each way
+    ; and copy from the cache without a bounce through xfer_staging.
+    push bc
+    call tpa_in
+    pop bc
+.copy:
+    dup 16
+    ldi
+    edup
+    jp pe, .copy
+    xor a
+    jr tpa_out                 ; restores banking and the incoming IFF
+.banked:
+    call copy_to_user(hl, de, bc)
+    xor a
+    ret
+.direct:
+    ldir
+    xor a
+    ret
+
+; ==========================================================================
+; Character device table (CP/M 3 BIOS function 20, DEVTBL)
+; ==========================================================================
+; Format is the DRI one: 6-byte space-padded name, mode byte, baud code,
+; repeating, terminated by a zero byte in the name position (CP/M 3 System
+; Guide, Listing 3-2/3-3).
+;
+; This MUST be in common memory: a TPA program calls DEVTBL through page
+; zero and then reads the returned pointer while mode 0 is selected, where
+; bank 4 (0x0000-0x3FFF) is not mapped.
+;
+; Mode bits: 0x01 input, 0x02 output, 0x04 software baud, 0x08 serial,
+; 0x10 XON/XOFF.
+char_dev_table:
+    db 'CRT   '                    ; console: keyboard in, screen out
+    db 0x03                        ; input + output
+    db 0                           ; baud$none (not a serial port)
+    db 'LPT   '                    ; printer: declared, no hardware fitted
+    db 0x02                        ; output
+    db 0                           ; baud$none
+    db 'SIO   '                    ; serial: declared, no hardware fitted
+    db 0x03                        ; input + output (no baud or XON to set)
+    db 0                           ; baud$none
+    db 0                           ; table terminator
+
+    assert char_dev_table + 25 <= 0x10000, "Device table must fit in common memory"
+
+
+; Free space up to the address where RAMDISK.FID expects copy_record_to_tpa.
     ds 0xF97A - $, 0
 
 
@@ -875,23 +948,6 @@ copy_record_from_tpa:
 
 
 ; ------------------------------------------------------------------
-; copy_block_to_tpa — Copy arbitrary-length block from system to TPA
-;
-; Used for CCP loading (warm/cold boot). Identical semantics to
-; copy_to_user (system→staging→TPA in 128-byte chunks); tail-call into it.
-;
-; @proc copy_block_to_tpa
-; @param %src:u16   hl          ; source in system memory (bank 4 or 6)
-; @param %dst:u16   de          ; destination in TPA
-; @param %count:u16 bc          ; byte count
-; @clobbers af,bc,de,hl
-; @stack modifies
-; @end
-copy_block_to_tpa:
-    jp copy_to_user                ; tail call — same registers, same behaviour
-
-
-; ------------------------------------------------------------------
 ; interbank_move — Inter-bank block move (byte-by-byte via common)
 ;
 ; Called from bios_move when xmove_active is set.
@@ -916,22 +972,24 @@ interbank_move:
 
     ; Read bank numbers (in bank 4) before we start switching
     ld a, (xmove_src)
-    ld (_ibm_src_bank), a
+    ld (.src_bank + 1), a
     ld a, (xmove_dst)
-    ld (_ibm_dst_bank), a
+    ld (.dst_bank + 1), a
 
 .loop:
     push %count                    ; save BC across bank switches
 
     ; Switch to source bank, read byte
-    ld a, (_ibm_src_bank)
+.src_bank:
+    ld a, 0                        ; PATCHED: source bank
     call bank_sel(a)
     ld a, (%src)                   ; read byte from source
     inc %src
     push af                        ; the byte, across the bank switch
 
     ; Switch to dest bank, write byte
-    ld a, (_ibm_dst_bank)
+.dst_bank:
+    ld a, 0                        ; PATCHED: destination bank
     call bank_sel(a)
     pop af
     ld (%dst), a                   ; write byte to destination
@@ -943,19 +1001,11 @@ interbank_move:
     or c
     jr nz, .loop
 
-    ; Restore system bank (A = 0 here, so INC A selects it)
-    inc a
-    call bank_sel(a)
+    call page_sys                  ; restore the system bank
     pop af
     ret po                         ; interrupts were off
     ei
     ret
-
-_ibm_src_bank: db 0
-_ibm_dst_bank: db 0
-    ; interbank_move is the same size as before, so the pinned addresses
-    ; after it (ccp_fcb, ccp_run_prog) stay put.
-    ds 3, 0
 
 
 ; ==========================================================================
@@ -1138,23 +1188,20 @@ ccp_fcb: ds 36
 start_tpa:
     ; Snapshot page-zero compatibility bytes while the system bank is
     ; still mapped.  0003 is reserved (zero), 0004 = (user << 4) | drive.
+    ld a, (cur_disk)
+    and 0x0F
+    ld h, a
     ld a, (cur_user)
     add a, a
     add a, a
     add a, a
     add a, a
-    ld b, a
-    ld a, (cur_disk)
-    and 0x0F
-    or b
-    push af                    ; 0004 value
-    xor a                      ; 0003 is reserved in CP/M 3: keep it zero
-    push af                    ; 0003 value
+    or h
+    ld h, a
+    ld l, 0                    ; 0003 is reserved in CP/M 3: keep it zero
 
-    ; Switch to TPA (mode 0: 0,1,2,3)
-    ld a, (motor_flag)
-    or BANK0_1FFD
-    call write_1ffd
+    call page_tpa              ; mode 0: 0,1,2,3
+    ld (0x0003), hl
 
     ; Set up page zero in bank 0
     ; 0000: JP to BIOS visible WBOOT entry (programs use 0001 to find BIOS base)
@@ -1162,16 +1209,9 @@ start_tpa:
     ld (0x0000), a
     ld hl, bios_visible + 3       ; Entry 1 = WBOOT in visible table
     ld (0x0001), hl
-
-    ld a, JMP_OPCODE
     ld (0x0005), a
     ld hl, bdos_vector             ; = TPA_TOP, the memory ceiling at (0006)
     ld (0x0006), hl
-
-    pop af
-    ld (0x0003), a             ; IOBYTE
-    pop af
-    ld (0x0004), a             ; user/drive compatibility byte
 
     ; Install the common tick/motor ISR at bank 0's 0x0038.  It lives in
     ; common memory (visible in TPA mode), so the clock and keyboard repeat
@@ -1181,8 +1221,7 @@ start_tpa:
     ; lands in it and stops a G/T run at a random address.  Locomotive's
     ; +3 CP/M Plus does the same (IM 1 through 0038h), so this stays IM 1;
     ; see docs/compatibility.md, "Debuggers and RST 7".
-    ld a, JMP_OPCODE
-    ld (0x0038), a
+    ld (0x0038), a             ; A = JMP_OPCODE
     ld hl, isr_handler
     ld (0x0039), hl
 
@@ -1224,23 +1263,21 @@ common_end equ f40_zero + 128
 
 ; USERF/TE/disc state.  Keep it after the fixed common layout so the
 ; RAMDISK.FID copy routines and the staged CCP's FCB address do not move.
-xbios_arg_a: db 0                  ; caller A (TE_SET_INK, DD_SEL_FORMAT)
 xbios_arg_af: dw 0                 ; caller AF (low=F, high=A) for calls
                                    ; that preserve all registers/flags
+xbios_arg_a equ xbios_arg_af + 1   ; caller A (TE_SET_INK, DD_SEL_FORMAT)
 xbios_ret_ix: dw 0                 ; XBIOS IX result (caller IX by default)
 xbios_ret_iy: dw 0                 ; XBIOS IY result (caller IY by default)
 xbios_tmp_hl: dw 0                 ; scratch for SCR_RUN_ROUTINE's call
 dd_results: db 0                   ; DD_READ_ID result count
     ds 7                           ; ST0 ST1 ST2 C H R N
-; dd_reserved used to hold the DD_FORMAT CHRN table (36 bytes).  DD_FORMAT
-; now stages that table in the FDC deblock buffer, which holds up to 32
-; entries, so this space is unused.  It was kept as a cushion, but the
-; cushion is better placed after the pinned code below than before it.
 
 ; CD_INFO buffer-descriptor table: empty (single 0xFF terminator).  The
 ; manual requires HL to point into common memory so a TPA caller can read it.
 cd_buf_tab: db 0xFF
 
+
+    ds 0xFCA4 - $, 0               ; keep ccp_run_prog at FCA4h
 
 ; ==========================================================================
 ; ccp_run_prog — commit the completed load. On a failed read the page-zero
@@ -1284,206 +1321,6 @@ rsx_commit:
     jp 0x0100
 
     assert ccp_run_prog == 0xFCA4, "miniccp.zpa CCP_RUN_PROG must match ccp_run_prog"
-
-; ==========================================================================
-; bank_sel_cpm — BIOS function 27 (SELMEM) with CP/M 3's bank numbers
-;
-; CP/M 3 calls the system bank 0 and the TPA bank 1; bank_sel counts the
-; other way, so a program's A is converted here.  Any bank but 0 selects the
-; TPA, as the one non-system bank this machine has.  Placed after the pinned
-; common-stub addresses, like the routines below.
-;
-; @proc bank_sel_cpm
-; @param %bank:u8  a            ; CP/M 3: 0 = system, otherwise the TPA
-; @clobbers af
-; @end
-bank_sel_cpm:
-    ; SELMEM preserves every register but A, as CP/M 3 specifies.
-    push bc
-    or %bank
-    jr z, .sys
-    xor a                          ; the TPA is bank_sel's 0
-    jr .sel
-.sys:
-    ld a, 1                        ; the system bank is bank_sel's non-zero
-.sel:
-    call bank_sel
-    pop bc
-    ret
-
-
-; ==========================================================================
-; tpa_in / tpa_out — page the TPA in for a BDOS user-memory access
-; ==========================================================================
-;
-; The BDOS runs with interrupts on, but while the TPA is paged in the 50 Hz
-; tick vectors through the *program's* 0038h.  A debugger (ZSID, SID, DDT)
-; keeps its RST 7 breakpoint handler there, so a tick inside a BDOS copy
-; would look like a breakpoint in the middle of the BDOS.  tpa_in therefore
-; turns interrupts off (remembering whether they were on) before paging the
-; TPA in, and tpa_out turns them back on after paging the system back.
-; They do not nest: the byte and block transfer routines each use
-; one pair and call nothing that uses another.
-
-; @proc tpa_in
-; @clobbers af,bc
-; @end
-tpa_in:
-    ld a, i                        ; P/V = IFF2: interrupts were on
-    di                             ; lint-exempt: ie
-    ld a, 0
-    jp po, .was_off
-    inc a
-.was_off:
-    ld (tpa_ie), a
-    ld a, (motor_flag)
-    or BANK0_1FFD
-    jp write_1ffd
-
-; @proc tpa_out
-; @out   a                      ; preserved
-; @clobbers bc
-; @end
-tpa_out:
-    push af
-    ld a, (motor_flag)
-    or BANK1_1FFD
-    call write_1ffd
-    ld a, (tpa_ie)
-    or a
-    jr z, .stay_off
-    pop af
-    ei                             ; lint-exempt: ie
-    ret
-.stay_off:
-    pop af
-    ret
-
-tpa_ie:     db 0                   ; 1 = tpa_in found interrupts on
-
-
-; ==========================================================================
-; Character device table (CP/M 3 BIOS function 20, DEVTBL)
-; ==========================================================================
-; Format is the DRI one: 6-byte space-padded name, mode byte, baud code,
-; repeating, terminated by a zero byte in the name position (CP/M 3 System
-; Guide, Listing 3-2/3-3).
-;
-; This MUST be in common memory: a TPA program calls DEVTBL through page
-; zero and then reads the returned pointer while mode 0 is selected, where
-; bank 4 (0x0000-0x3FFF) is not mapped.
-;
-; Mode bits: 0x01 input, 0x02 output, 0x04 software baud, 0x08 serial,
-; 0x10 XON/XOFF.
-char_dev_table:
-    db 'CRT   '                    ; console: keyboard in, screen out
-    db 0x03                        ; input + output
-    db 0                           ; baud$none (not a serial port)
-    db 'LPT   '                    ; printer: declared, no hardware fitted
-    db 0x02                        ; output
-    db 0                           ; baud$none
-    db 'SIO   '                    ; serial: declared, no hardware fitted
-    db 0x03                        ; input + output (no baud or XON to set)
-    db 0                           ; baud$none
-    db 0                           ; table terminator
-
-    assert char_dev_table + 25 <= 0x10000, "Device table must fit in common memory"
-
-
-; ==========================================================================
-; Character device redirection dispatch
-; ==========================================================================
-; The BIOS list_out / aux_out entries load the SCB redirection vector and
-; branch here.  Lives in common memory because it only ever runs in system
-; mode and bank 4 is short of headroom (docs/boot.md, "Remaining strategies").
-;
-; A vector is a bit per character-device table entry: bit 15 = entry 0 (CRT),
-; bit 14 = entry 1, ...  A +3 has no printer or serial port, so only the CRT
-; bit does anything; the rest are sinks, which CP/M 3 allows.
-
-; dev_out - emit C to the console if HL selects CRT, else discard.
-; @proc dev_out
-; @param %vec:u16  hl
-; @param %char:u8  c
-; @clobbers af,bc,de,hl,ix
-; @end
-dev_out:
-    ld a, h
-    and 0x80                       ; CRT is bit 15 of the vector
-    ret z                          ; not assigned to CRT: drop it
-    ld a, %char
-    jp scr_putchar
-
-
-; deliver_fdc_data - Copy a successful floppy read to the BIOS DMA.
-;   In: HL = sector or record, BC = 512 or 128, disk_dma = destination
-;   Out: A = 0
-;   Clobbers: F, BC, DE, HL
-; @proc deliver_fdc_data
-; @param %src:u16 hl
-; @param %count:u16 bc
-; @out a
-; @clobbers f,bc,de,hl
-; @end
-deliver_fdc_data:
-    ld de, (disk_dma)
-    ld a, d
-    cp 0xC0
-    jr nc, .direct             ; DMA visible in system mode
-    ld a, h
-    cp data_sector_buf >> 8
-    jr c, .banked              ; directory buffer in bank 6
-
-    ; Both transfer sizes are multiples of 16. Switch just once each way
-    ; and copy from the cache without a bounce through xfer_staging.
-    push bc
-    call tpa_in
-    pop bc
-.copy:
-    dup 16
-    ldi
-    edup
-    jp pe, .copy
-    xor a
-    jr tpa_out                 ; restores banking and the incoming IFF
-.banked:
-    call copy_to_user(hl, de, bc)
-    xor a
-    ret
-.direct:
-    ldir
-    xor a
-    ret
-
-; @proc bdos_con_out_text
-;   F9/F111 only, in system mode. Keep rendering the visible window while
-;   tracking automatic page changes separately. Finish before ESC so the
-;   parser can change modes, attributes or cursor position immediately.
-; @param %char:u8 c
-; @clobbers af,bc,de,hl,ix
-; @end
-bdos_con_out_text:
-    ld a, (mode80)
-    or a
-    jp z, bdos_con_out
-    ld a, (lg_pending)
-    or a
-    jr nz, .active
-    ld a, (esc_state)
-    or a
-    jp nz, bdos_con_out
-    ld a, (lg_off)
-    or 0x80
-    ld (lg_pending), a
-.active:
-    ld a, c
-    cp 0x1B
-    jp nz, bdos_con_out
-    push bc
-    call _lg_flush
-    pop bc
-    jp bdos_con_out
-
 
 ; ==========================================================================
 ; fdc_exec_rd / fdc_exec_wr — execution phase of one 512-byte transfer

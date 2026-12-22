@@ -16,7 +16,6 @@ from .layout import ROOT, source
 
 # Entries that cannot be reached from a transient test.
 BDOS_EXEMPT = {
-    0: "system reset never returns to the caller",
     124: "private CCP submit-input helper, exercised by the SUBMIT/INPTEST smoke",
     125: "private CCP helper for the rest of a cmd1!cmd2 line, exercised by "
          "the '!' chain in the smoke",

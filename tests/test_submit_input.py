@@ -37,7 +37,7 @@ class ConsoleRedirect(unittest.TestCase):
 class AppendHelper(unittest.TestCase):
     def test_f124_is_dispatched(self):
         text = source("src/bdos/bdos.zpa")
-        self.assertIn("jp z, bf_f124", text)
+        self.assertIn("dw bf_f124, bf_f125", text)
         self.assertIn("bf_f124:", text)
 
     def test_f124_appends_text_and_cr(self):

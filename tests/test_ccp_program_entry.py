@@ -107,14 +107,19 @@ class FcbWriteback(unittest.TestCase):
         bdos = source("src/bdos/bdos.zpa")
         # F35 (file size) and F36 (set random record) publish R0/R1/R2.
         self.assertIn("writeback_fcb_rrr:", bdos)
-        self.assertGreaterEqual(bdos.count("call writeback_fcb_rrr()"), 2)
+        store = bdos[bdos.index("store_random:"):bdos.index("; writeback_fcb_rrr")]
+        self.assertIn("call writeback_fcb_rrr", store)
+        f35 = bdos[bdos.index("bf_f35:"):bdos.index("; @proc file_size")]
+        self.assertIn("jr store_random", f35)
+        f36 = bdos[bdos.index("bf_f36:"):bdos.index("; @proc store_random")]
+        self.assertIn("; fall through", f36)
 
     def test_rrr_helper_targets_the_user_fcb(self):
         bdos = source("src/bdos/bdos.zpa")
         body = bdos[bdos.index("writeback_fcb_rrr:"):]
-        self.assertIn("ld de, (fcb_user_addr)", body)
-        self.assertIn("call write_user_byte", body)
-        self.assertIn("fcb_buf + 33", body)
+        # writeback_fcb leaves DE at byte 33 of the caller's FCB.
+        self.assertRegex(body, r"call writeback_fcb\(\)[^\n]*\s+ld hl, fcb_buf \+ 33"
+                               r"\s+ld bc, 3\s+jp copy_to_user")
 
     def test_docs_record_the_convention(self):
         api = source("docs/API.md")

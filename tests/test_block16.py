@@ -7,6 +7,7 @@ These checks pin the BDOS accessors and the mkdsk 720K builder.
 
 from __future__ import annotations
 
+import re
 import sys
 import tempfile
 import unittest
@@ -21,13 +22,24 @@ import mkdsk  # noqa: E402
 class BlockAccessors(unittest.TestCase):
     def test_drive_select_caches_the_map_width(self):
         text = source("src/bdos/bdos.zpa")
-        body = text[text.index("select_drive:"):text.index("; @proc select_fcb_drive")]
-        self.assertIn("cached_blk16", body)
-        self.assertIn("cached_dsm", body)
+        body = text[text.index("select_drive:"):text.index("; @proc open_rw")]
+        # The DPB and DPH fields are copied in blocks, so the cache has to
+        # keep their order.  The width flag is the high byte of DSM.
+        self.assertIn("ld de, cached_spt", body)
+        self.assertIn("ld de, cached_dpb", body)
+        self.assertIn("cached_blk16: equ cached_dsm + 1", text)
+        at = {name: int(addr, 16) for name, addr in
+              re.findall(r"^cached_(\w+): equ 0x([0-9A-F]{4})", text, re.M)}
+        base = at["spt"]
+        self.assertEqual(
+            [at[n] - base for n in ("spt", "bsh", "blm", "dsm", "drm", "off")],
+            [0, 2, 3, 4, 6, 8])
+        self.assertEqual([at[n] - at["dpb"] for n in ("dpb", "csv", "alv")],
+                         [0, 2, 4])
 
     def test_16bit_drives_are_not_rejected(self):
         text = source("src/bdos/bdos.zpa")
-        body = text[text.index("select_fcb_drive:"):text.index("; @proc drive_ro_status")]
+        body = text[text.index("select_fcb_drive:"):text.index("; @proc fcb_drive")]
         self.assertNotIn("scf", body)
 
     def test_map_slot_count(self):
@@ -35,16 +47,17 @@ class BlockAccessors(unittest.TestCase):
         body = text[text.index("map_count:"):text.index("map_block_addr:")]
         self.assertIn("cached_blk16", body)
         self.assertIn("ld a, 16", body)
-        self.assertIn("ld a, 8", body)
+        self.assertRegex(body, r"ld a, 16\s+ret z\s+rrca")     # 16 or 8
 
     def test_fcb_and_dir_reads_are_low_byte_first(self):
         text = source("src/bdos/bdos.zpa")
-        for name, end in (("get_fcb_block:", "put_fcb_block:"),
-                          ("get_dir_block:", "set_alloc_bit:")):
-            body = text[text.index(name):text.index(end)]
-            self.assertIn("ld a, (hl)", body, name)     # low byte
-            self.assertIn("ld h, (hl)", body, name)     # then the high byte
-            self.assertIn("ld l, a", body, name)
+        # get_fcb_block points at the FCB and falls into get_dir_block.
+        fcb = text[text.index("get_fcb_block:"):text.index("get_dir_block:")]
+        self.assertIn("ld hl, fcb_buf", fcb)
+        self.assertIn("; fall through", fcb)
+        body = text[text.index("get_dir_block:"):text.index("; @proc shr_hl_3")]
+        self.assertRegex(body, r"ld a, \(hl\)[^\n]*\s+inc hl\s+ld h, \(hl\)")
+        self.assertIn("ld l, a", body)
 
     def test_fcb_store_is_low_byte_first(self):
         text = source("src/bdos/bdos.zpa")
@@ -70,16 +83,17 @@ class BlockAccessors(unittest.TestCase):
             self.assertIn("call alv_bit_addr", body, name)
         # The shared lookup divides the whole 16-bit block number by 8.
         body = text[text.index("alv_bit_addr:"):text.index("; @proc set_alloc_bit")]
-        self.assertIn("srl h", body)
-        self.assertIn("rr l", body)
+        self.assertIn("call shr_hl_3", body)
+        shift = text[text.index("shr_hl_3:"):text.index("; @proc alv_bit_addr")]
+        self.assertEqual(shift.count("srl h"), 3)
+        self.assertEqual(shift.count("rr l"), 3)
 
     def test_find_free_block_returns_hl(self):
-        # The helper lives in the common stub (relocated for headroom).
-        text = source("src/bdos/bdos.zpa") + source("src/bios/common.zpa")
+        text = source("src/bdos/bdos.zpa")
         body = text[text.index("find_free_block:"):
                     text.index("read_dir_entry:", text.index("find_free_block:"))]
-        self.assertIn("ld h, b", body)
-        self.assertIn("ld l, c", body)
+        self.assertIn("ld hl, 0", body)
+        self.assertIn("inc hl", body)
         self.assertIn("(cached_dsm)", body)
 
     def test_alv_is_cleared_for_every_format(self):
