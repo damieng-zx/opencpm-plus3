@@ -21,7 +21,7 @@ class ZeroFillWiring(unittest.TestCase):
         body = text[text.index("wr_random:"):text.index("; F35:")]
         self.assertIn("ld (f40_zfill), a", body)
         self.assertLess(body.index("ld (f40_zfill), a"),
-                        body.index("jp bf_f21_core"))
+                        body.index("call bf_f21_core"))
 
     def test_shared_core_consumes_the_request_once(self):
         text = source("src/bdos/bdos.zpa")

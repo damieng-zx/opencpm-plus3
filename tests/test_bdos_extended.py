@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import unittest
 
 from .layout import labels, source
@@ -18,15 +17,18 @@ class ExtendedDispatch(unittest.TestCase):
     def test_ext_table_entries(self):
         text = source("src/bdos/bdos.zpa")
         table = text[text.index("dispatch_ext:"):text.index("; @proc bdos_ret")]
-        for fn in ("bf_f107", "bf_f108", "bf_f111", "bf_f112"):
+        for fn in ("bf_f107", "bf_f108", "bf_f111"):
             self.assertIn(fn, table, f"{fn} missing from dispatch_ext")
+        # F112 prints to LST:, and no printer is fitted.
+        self.assertRegex(table, r"dw bdos_eok +; 112 ")
 
     def test_load_overlay_and_rsx(self):
         text = source("src/bdos/bdos.zpa")
         mid = text[text.index(".mid:"):text.index(".low:")]
         self.assertIn("jp z, bf_f59", mid)
         self.assertIn("jp z, bdos_efail", mid)      # F60: no extension claimed the call
-        self.assertIn("jp z, bf_f98", mid)
+        self.assertIn("jp bdos_eok", mid)           # F98 has nothing to clean up
+        self.assertIn("F98", mid)
 
 
 class RecordMapping(unittest.TestCase):
@@ -38,7 +40,9 @@ class RecordMapping(unittest.TestCase):
         body = text[text.index("map_record:"):text.index("abs_to_bios:")]
         self.assertIn("(ix + 32)", body)      # CR
         self.assertIn("cached_blm", body)
-        self.assertIn("cached_bsh", body)
+        self.assertIn("call shl_bsh", body)
+        shift = text[text.index("shl_bsh:"):text.index("; @proc put_fcb_block")]
+        self.assertIn("cached_bsh", shift)
         self.assertIn("call abs_to_bios", body)
         self.assertIn("set_dma", body)
 
@@ -77,24 +81,30 @@ class RecordMapping(unittest.TestCase):
 
 
 class MultiSectorCount(unittest.TestCase):
+    def setUp(self):
+        text = source("src/bdos/bdos.zpa")
+        self.text = text
+        # F20 and F21 share one loop, which gets the record body in HL.
+        self.loop = text[text.index("multi_run:"):text.index("; f21_body - ")]
+
     def test_reads_transfer_the_full_count(self):
         # F20 applies F44's count: the loop moves up to ms_left records,
         # advances the DMA and reports H = records moved.
-        text = source("src/bdos/bdos.zpa")
-        read = text[text.index("multi_read:"):text.index("multi_write:")]
-        self.assertIn("call multi_init", read)
-        self.assertIn("call multi_record_done", read)
-        self.assertIn("jr c,", read)
-        self.assertIn("ld h, a", read)          # H = ms_done (on a stop)
-        self.assertIn("ld l, 0", read)
+        f20 = self.text[self.text.index("bf_f20:"):self.text.index("; f20_body - ")]
+        self.assertRegex(f20, r"ld hl, f20_body\s+jp multi_run")
+        self.assertIn("call multi_record_done", self.loop)
+        self.assertIn("jr c, .loop", self.loop)
         # CP/M 3: H is the error field, 0 when the call succeeded.
-        self.assertRegex(read, re.compile(
-            r"\.mr_ret:.*?jr nz, \.mr_has_count\s+ld h, a", re.S))
-        done = text[text.index("multi_record_done:"):
-                    text.index("; Paging support")]
-        self.assertIn("ld (bdos_dma), hl", done)
-        self.assertIn("ld (scb_dma), hl", done)
+        self.assertRegex(self.loop, r"jr c, \.loop\s+jp bdos_eok")
+        done = self.text[self.text.index("multi_record_done:"):
+                         self.text.index("; Paging support")]
+        self.assertIn("ld hl, (bdos_dma)", done)
         self.assertIn("ld de, 128", done)
+        self.assertIn("call set_user_dma", done)
+        dma = self.text[self.text.index("set_user_dma:"):
+                        self.text.index("; @proc fill_mem")]
+        self.assertIn("ld (bdos_dma), hl", dma)
+        self.assertIn("ld (scb_dma), hl", dma)
         # The DMA only advances for a true multi-sector call.
         self.assertIn("ms_adv", done)
         self.assertIn(".mrd_no_dma", done)
@@ -105,29 +115,21 @@ class MultiSectorCount(unittest.TestCase):
         # and treats 1 as end of file.  With L = 0 on a short read PIP kept
         # reading past EOF and built an oversized file, so its [V] verify
         # compared records that were never written.
-        text = source("src/bdos/bdos.zpa")
-        body = text[text.index("multi_read:"):text.index("multi_write:")]
-        eof = body[body.index(".mr_ret:"):body.index(".mr_chk_err:")]
-        self.assertIn("ld l, 1", eof)
-        # The conditional "only when no records moved" must be gone: H keeps
-        # the count, L is always the status.
-        self.assertNotIn("jr nz, .mr_status", eof)
+        stop = self.loop[self.loop.index(".stop:"):]
+        # L is always the body's status, H the records moved before it.
+        self.assertRegex(stop, r"ld l, a\s+ld a, \(ms_done\)\s+ld h, a\s+jp bdos_ret\b")
+        body = self.text[self.text.index("f20_body:"):self.text.index("bf_f21:")]
+        self.assertRegex(body, r"\.eof:\s+ld a, 1\s")
 
     def test_writes_transfer_the_full_count(self):
-        # F21 applies the same count as F20: the loop moves up to ms_left
-        # records, advances the DMA and reports H = records moved.
-        text = source("src/bdos/bdos.zpa")
-        write = text[text.index("multi_write:"):text.index("multi_init:")]
-        self.assertIn("call multi_init", write)
-        self.assertIn("call f21_body", write)
-        self.assertIn("call multi_record_done", write)
-        self.assertIn("jr c, .mw_loop", write)
-        self.assertIn("ld h, a", write)
-        self.assertRegex(write, re.compile(            # H = 0 on success
-            r"jr nz, \.mw_failed\s+ld h, a", re.S))
+        # F21 applies the same count as F20, through the same loop.
+        f21 = self.text[self.text.index("bf_f21:"):self.text.index("multi_run:")]
+        self.assertIn("ld hl, f21_body", f21)
+        self.assertIn("; fall through", f21)
         # The range is 1..128 (128 is PIP's full 16K buffer); only 0 and
         # 129+ are rejected, and then the count falls back to one record.
-        f44 = text[text.index("bf_f44:"):text.index("; F45: Set BDOS Error Mode")]
+        f44 = self.text[self.text.index("bf_f44:"):
+                        self.text.index("; F45: Set BDOS Error Mode")]
         self.assertIn("cp 129", f44)
         bad = f44[f44.index(".f44_bad:"):]
         self.assertIn("ld (scb_multi), a", bad)
@@ -150,14 +152,12 @@ class MultiSectorCount(unittest.TestCase):
         self.assertIn("ld (scb_multi), a", body)
 
     def test_count_is_seeded_from_the_scb(self):
-        text = source("src/bdos/bdos.zpa")
-        body = text[text.index("multi_init:"):
-                    text.index("multi_record_done:")]
-        self.assertIn("(scb_multi)", body)
-        self.assertIn("ld (ms_left), a", body)
-        self.assertIn("ld (ms_done), a", body)
+        seed = self.loop[:self.loop.index(".loop:")]
+        self.assertIn("(scb_multi)", seed)
+        self.assertIn("ld (ms_left), a", seed)
+        self.assertIn("ld (ms_done), a", seed)
         # A corrupt zero count is treated as one, never as 256.
-        self.assertIn("jr nz, .mi_ok", body)
+        self.assertRegex(seed, r"jr nz, \.count_ok[^\n]*\s+inc a")
 
 
 class ChainAndReturnCode(unittest.TestCase):
@@ -223,7 +223,7 @@ class TruncateFile(unittest.TestCase):
         text = source("src/bdos/bdos.zpa")
         body = text[text.index("bf_f99:"):text.index("; F120: Get SETDEF order byte")]
         head = body[:body.index("; --- pass 1")]
-        self.assertIn("ld l, (ix + 33)", head)
+        self.assertIn("ld hl, (fcb_buf + 33)", head)
         self.assertIn("inc hl", head)                   # target = R + 1
         self.assertIn("ld (f99_target), hl", head)
         self.assertIn("record plus one", head)
@@ -244,7 +244,7 @@ class TruncateFile(unittest.TestCase):
 class LoadOverlay(unittest.TestCase):
     def test_f59_reads_load_address_from_fcb(self):
         text = source("src/bdos/bdos.zpa")
-        body = text[text.index("bf_f59:"):text.index("; F98: Clean Up Disc")]
+        body = text[text.index("bf_f59:"):text.index("; F124: submit-file")]
         self.assertIn("f59_dest", body)
         self.assertIn("call f20_body", body)
         self.assertIn("ld a, 0xFE", body)
@@ -263,7 +263,7 @@ class LoadOverlay(unittest.TestCase):
 class PrintBlock(unittest.TestCase):
     def test_f111_prints_from_a_control_block(self):
         text = source("src/bdos/bdos.zpa")
-        body = text[text.index("bf_f111:"):text.index("; F112: Send Block")]
+        body = text[text.index("bf_f111:"):text.index("; F99: Truncate File")]
         self.assertIn("f111_addr", body)
         self.assertIn("f111_len", body)
         self.assertIn("bdos_con_out", body)

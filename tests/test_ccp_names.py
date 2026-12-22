@@ -63,7 +63,8 @@ class Dir(unittest.TestCase):
     def test_messages_follow_the_manual(self):
         text = source("src/ccp/miniccp.zpa")
         self.assertIn('db "SYSTEM FILE(S) EXIST"', text)
-        self.assertIn('db "NON-SYSTEM FILE(S) EXIST"', text)
+        # "NON-" runs on into the message behind it.
+        self.assertRegex(text, r'msg_dir_exist:\s+db "NON-"[^\n]*\s+msg_sys_exist:\s+db "SYSTEM')
         self.assertIn('db "No File"', text)
 
     def test_a_bare_name_is_not_widened_to_any_type(self):
@@ -96,10 +97,10 @@ class Chain(unittest.TestCase):
 
     def test_bdos_keeps_the_text_across_the_warm_boot(self):
         bdos = source("src/bdos/bdos.zpa")
-        self.assertIn("jp z, bf_f125", bdos)
+        self.assertIn("dw bf_f124, bf_f125", bdos)
         body = bdos[bdos.index("bf_f125:"):bdos.index("PEND_MAX equ")]
         self.assertIn("call copy_from_user", body)
-        self.assertIn("call copy_to_user", body)
+        self.assertIn("call nz, copy_to_user", body)
         self.assertIn("ld (pend_len), a", body)
 
 

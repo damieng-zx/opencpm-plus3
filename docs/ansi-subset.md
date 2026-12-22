@@ -26,9 +26,9 @@ italic, strike-through and the 256-colour/24-bit extended forms are
 accepted and ignored.
 
 `tools/zx84_ansi.py` covers all of it at run time; the bank-4 head has
-about 2,100 bytes of slack (see `docs/boot.md`, *Image headroom*).  The
-common stub is the tight region, with 25 bytes free, so no new helper was
-put there: `_apply_attr` stays in bank 4 next to the CSI parser and only
+about 1,800 bytes of slack (see `docs/boot.md`, *Image headroom*).  The
+common stub is the tight region, with about 210 bytes free, so no new helper
+was put there: `_apply_attr` stays in bank 4 next to the CSI parser and only
 calls the existing `_set_attr`.
 
 The runtime checks live in `tools/zx84_ansi.py`; they type the sequences at

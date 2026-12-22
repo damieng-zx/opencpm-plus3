@@ -99,7 +99,8 @@ class TeReset(unittest.TestCase):
         self.assertIn("ld a, DEFAULT_ATTR", body)
         self.assertIn("ld (scr_wrap), a", body)
         self.assertIn("call _cancel_paging", body)
-        self.assertRegex(body, r"(?:call|j[pr]) scr_init\b")
+        self.assertRegex(body, r"(?:call|j[pr]) _scr_restart\b")
+        self.assertIn("_scr_restart:", text)
 
     def test_reset_keeps_screen_width(self):
         text = source("src/bios/screen.zpa")
@@ -115,7 +116,8 @@ class TeSetInk(unittest.TestCase):
     def test_userf_preserves_caller_a(self):
         text = source("src/bios/common.zpa")
         body = text[text.index("userf_stub:"):text.index("write_1ffd:")]
-        self.assertIn("ld (xbios_arg_a), a", body)
+        self.assertRegex(body, r"push af[^\n]*\s+pop hl\s+ld \(xbios_arg_af\), hl")
+        self.assertIn("xbios_arg_a equ xbios_arg_af + 1", text)
 
     def test_handler_uses_saved_ink_number(self):
         body = handler_body(".te_set_ink:", ".dd_drive_status:")
@@ -374,7 +376,7 @@ class DiscPhase2(unittest.TestCase):
         self.assertIn("FDC_FORMAT", body)
         self.assertIn("fmt_sc", body)
         self.assertIn("fmt_left", body)
-        self.assertIn("bit 6, b", body)        # write protected
+        self.assertIn("bit 1, b", body)        # ST1.NW: write protected
         self.assertIn("0x3B", body)            # data/ID error bits
         self.assertIn("call fdc_read_result", body)   # A = ST0, B = ST1
 
@@ -832,7 +834,7 @@ class Bank6Scratch(unittest.TestCase):
             self.assertIn(token, kbd)
         bdos = source("src/bdos/bdos.zpa")
         for token in ("rdbuf_ptr:  equ 0xA6B5",
-                      "ms_active:  equ 0xA6B7",
+                      "ms_left:    equ 0xA6B8",
                       "map_idx:    equ 0xA6FB"):
             self.assertIn(token, bdos)
         scr = source("src/bios/screen.zpa")
@@ -857,8 +859,7 @@ class Bank6Scratch(unittest.TestCase):
     def test_cold_boot_seeds_bdos_state(self):
         bios = source("src/bios/bios.zpa")
         boot = bios[bios.index("cold_boot:"):bios.index("; Initialize drivers")]
-        for token in ("(ms_active), a", "(f40_zfill), a",
-                      "(last_dir_sec), a", "(last_dir_drv), a",
+        for token in ("(f40_zfill), a", "(last_dir_drv), a",
                       "(cached_drive), a"):
             self.assertIn(token, boot)
 
@@ -872,7 +873,7 @@ class Bank6Scratch(unittest.TestCase):
 
     def test_smoke_sentinels_free_bank6_gaps(self):
         smoke = source("tools/zx84_smoke.py")
-        for token in ("BANK6_GAPS", "(0xA6FC, 4)", "(0xA83D, 3)",
+        for token in ("BANK6_GAPS", "(0xA6FD, 3)", "(0xA83D, 3)",
                       "(0xA870, 0x10)", "(0xA882, 0x0E)", "(0xA8E7, 0x19)",
                       "(0xADA4, 0x25C)",
                       "self.run_bank6_sentinels()",
@@ -1068,8 +1069,8 @@ class XdpbExposedFields(unittest.TestCase):
                          text.count("jr fdc_mark_detected"), 2)
         bdos = source("src/bdos/bdos.zpa")
         logout = bdos[bdos.index("logout_floppies:"):bdos.index("; F13: Reset disk")]
-        self.assertIn("ld (fdc_detected), a", logout)
-        self.assertIn("ld (fdc_detected + 1), a", logout)
+        self.assertIn("ld hl, fdc_detected", logout)
+        self.assertEqual(logout.count("ld (hl), 0"), 2)      # A: and B:
         self.assertNotIn("XDPB_FREEZE", logout)
 
     def test_xtetest_expects_the_same_values_everywhere(self):

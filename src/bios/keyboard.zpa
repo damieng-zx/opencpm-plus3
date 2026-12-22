@@ -65,6 +65,7 @@ kbd_tick_changed: equ 0xA648   ; 1 = this scan is on a new ISR tick
 ; KM_SET_SPEED values (scans at 50Hz; 0 means 256)
 kbd_repeat_delay: equ 0xA649
 kbd_repeat_rate:  equ 0xA64B
+kbd_key_raw:    equ 0xA6FC     ; +3 key number behind kbd_key_buf (KM_KT_GET)
 
 ; KM_SET_KEY translation table (bank 6): 40 keys x 4 shift states
 ; (normal, CAPS, SYMB, EXTEND).  In bank 6 so it costs no image space;
@@ -454,10 +455,15 @@ _kbd_scan:
     ld a, (kbd_mods)
     ld e, a                    ; E = modifiers
     ld a, d                    ; A = raw key
+    push af
     call _kbd_to_ascii         ; Clobbers HL, DE
                                ; Out: A = ASCII (0 = unmappable)
+    ld e, a
+    pop af                     ; A = raw key
+    ld (kbd_key_raw), a        ; KM_KT_GET reports every key
+    ld a, e
     or a
-    ret z                      ; Unmappable — don't buffer
+    ret z                      ; Unmappable — no character to buffer
     ld (kbd_key_buf), a
     ld a, 1
     ld (kbd_key_ready), a

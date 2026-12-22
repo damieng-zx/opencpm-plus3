@@ -538,11 +538,11 @@ class PromptEscapeEcho(unittest.TestCase):
 
     def test_f10_echoes_escape(self):
         text = source("src/bdos/bdos.zpa")
-        self.assertIn("cp 0x1B", text)
         body = text[text.index("bf_f10:"):text.index(".ins:")]
-        # ESC is the last control code tested; anything else is ignored, and
-        # ESC itself is echoed (not stored) so BREAK sequences reach the screen.
-        self.assertRegex(body, r"cp 0x1B\s+jr nz, \.loop\s+(;[^\n]*\s+)*call f10_putc")
+        # ESC goes straight to the screen, not into the line, so BREAK
+        # sequences work; a control code outside the table is ignored.
+        self.assertRegex(body, r"db 0x1B\s+dw f10_putc\b")
+        self.assertRegex(body, r"cp 0x20\s+jr nc, \.ins\s+ret\b")
 
 
 class LineEditor(unittest.TestCase):
@@ -554,13 +554,13 @@ class LineEditor(unittest.TestCase):
 
     def test_editing_keys_dispatch(self):
         body = self.body()
-        for code, label in (("0x7F", ".bs"), ("0x08", ".bs"), ("0x01", ".left"),
+        for code, label in (("0x7F", ".bs"), ("0x08", ".bs"), ("0x01", "f10_left"),
                             ("0x06", ".right"), ("0x02", ".home"),
-                            ("0x07", ".delc"), ("0x0B", ".kill"),
+                            ("0x07", "f10_del_at"), ("0x0B", ".kill"),
                             ("0x18", ".cut"), ("0x15", ".discard"),
                             ("0x12", ".retype"), ("0x17", ".recall"),
                             ("0x1F", ".recall"), ("0x03", ".ctlc")):
-            self.assertRegex(body, rf"cp {code}\s+j[pr] z, \{label}\b",
+            self.assertRegex(body, rf"db {code}\s+dw {re.escape(label)}\b",
                              f"{code} should go to {label}")
 
     def test_work_buffer_and_history(self):

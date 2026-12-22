@@ -15,6 +15,9 @@
 ;   X10 F37 clears the drive's read-only bit
 ;   X11 F15 opens a user-0 system file from another user, read-only
 ;   X12 F15 ignores junk in S2, as CP/M's Open clears it
+;   X13 F36 counts all four bits of S2 (record 9085h)
+;   X14 F20 ends at a short extent, whatever a random write left after it
+;   X15 F34, F35 and F33 agree on record 40000
 ;
 ; Build: sjasmplus --raw=build/fixtest.com src/test/fixtest.asm
 
@@ -365,8 +368,120 @@ x12:
     cp 0xFF
     jr z, x12_fail
     call pass
-    jr finish
+    jr x13
 x12_fail:
+    call fail
+
+; --- X13: a random record past 32767 ----------------------------------------
+x13:
+    ld de, msg_x13
+    call pstr
+    ld hl, fn_fix2
+    call set_name
+    ld a, 1
+    ld (FCB + 12), a           ; EX
+    ld a, 9
+    ld (FCB + 14), a           ; S2
+    ld a, 5
+    ld (FCB + 32), a           ; CR: (9 * 32 + 1) * 128 + 5 = 9085h
+    ld de, FCB
+    ld c, 36
+    call BDOS
+    ld hl, (FCB + 33)
+    ld de, 0x9085
+    or a
+    sbc hl, de
+    ld a, (FCB + 35)
+    or h
+    or l
+    jr nz, .bad
+    call pass
+    jr x14
+.bad:
+    call fail
+
+; --- X14: sequential read of a sparse file ----------------------------------
+x14:
+    ld de, msg_x14
+    call pstr
+    ld hl, fn_fixs
+    call delete
+    ld hl, fn_fixs
+    call make
+    ld b, 3
+.write:
+    push bc
+    ld de, FCB
+    ld c, 21
+    call BDOS                  ; records 0-2
+    pop bc
+    djnz .write
+    ld hl, 130
+    ld (FCB + 33), hl
+    xor a
+    ld (FCB + 35), a
+    ld de, FCB
+    ld c, 34
+    call BDOS                  ; and record 130, in extent 1
+    call close
+    ld hl, fn_fixs
+    call open
+    ld b, 0
+.read:
+    push bc
+    ld de, FCB
+    ld c, 20
+    call BDOS
+    pop bc
+    or a
+    jr nz, .end
+    inc b
+    jr .read
+.end:
+    cp 1                       ; end of file ...
+    jr nz, .bad
+    ld a, b
+    cp 3                       ; ... after three records
+    jr nz, .bad
+    call pass
+    jr x15
+.bad:
+    call fail
+
+; --- X15: a file longer than 32768 records ----------------------------------
+x15:
+    ld de, msg_x15
+    call pstr
+    ld hl, 40000
+    ld (FCB + 33), hl
+    ld de, FCB
+    ld c, 34
+    call BDOS                  ; the file X14 left open
+    or a
+    jr nz, .bad
+    call close
+    ld hl, fn_fixs
+    call set_name
+    ld de, FCB
+    ld c, 35
+    call BDOS
+    ld hl, (FCB + 33)
+    ld de, 40001
+    or a
+    sbc hl, de
+    jr nz, .bad
+    ld hl, fn_fixs
+    call open
+    ld hl, 40000
+    ld (FCB + 33), hl
+    ld de, FCB
+    ld c, 33
+    call BDOS
+    or a
+    jr nz, .bad
+    call pass
+    jr finish
+.bad:
     call fail
 
 finish:
@@ -517,6 +632,9 @@ msg_x9:   db "X9 F16 R/O read: $"
 msg_x10:  db "X10 F37 R/O    : $"
 msg_x11:  db "X11 F15 user 0 : $"
 msg_x12:  db "X12 F15 S2 junk: $"
+msg_x13:  db "X13 F36 S2 bits: $"
+msg_x14:  db "X14 F20 sparse : $"
+msg_x15:  db "X15 F35 large  : $"
 msg_pass: db "PASS", 13, 10, "$"
 msg_fail: db "FAIL", 13, 10, "$"
 msg_done: db "Done.", 13, 10, "$"

@@ -32,8 +32,9 @@ class Handler(unittest.TestCase):
     def test_parses_the_filespec_and_calls_f19(self):
         body = self.body()
         self.assertIn("call parse_filename", body)
-        self.assertIn("ld de, type_fcb", body)
-        self.assertIn("ld c, 19", body)          # F19 delete file
+        self.assertRegex(body, r"ld c, 19 [^\n]*\s+call f_type")   # F19 delete file
+        text = source("src/ccp/miniccp.zpa")
+        self.assertRegex(text, r"\nf_type:\s+ld de, type_fcb")
 
     def test_missing_argument_prompts_and_missing_file_is_reported(self):
         body = self.body()
@@ -69,7 +70,8 @@ class Handler(unittest.TestCase):
         guard = text[text.index("_fcb_wild:"):text.index("_fcb_wild:") + 160]
         self.assertIn("ld hl, type_fcb + 1", guard)
         self.assertIn("ld b, 11", guard)
-        self.assertIn("cp '?'", guard)
+        self.assertIn("ld a, '?'", guard)
+        self.assertIn("cp (hl)", guard)
 
     def test_help_lists_erase(self):
         self.assertIn("ERASE (ERA)", source("src/ccp/miniccp.zpa"))

@@ -141,7 +141,8 @@ previous line started, the facility CP/M 2.2 needed `XSUB.COM` for and
 Amstrad's `PROFILE.SUB` uses to feed `PIP`. The CCP collects those lines
 while it still owns the file, strips the marker and queues the text (with
 its CR) through BDOS function 124 — a private helper, not part of CP/M 3 —
-into a 512-byte buffer in bank 6. While that buffer holds data, `con_in` and
+into a 512-byte buffer in bank 6. Input that does not fit stops the submit
+file with `SUBMIT input too long`. While that buffer holds data, `con_in` and
 `con_status` serve it instead of the keyboard, so an ordinary `F1`/`F6`/`F10`
 read sees the line; when it empties, the keyboard takes over again. A bare
 `<` line queues an empty line, which is how `PIP` is told its input is done.
@@ -392,7 +393,10 @@ BDOS restores the requested unit even when its drive parameters are cached.
 
 #### F19 - Delete File
 - **In**: DE=FCB address (supports wildcards)
-- **Out**: A=0 (deleted) or 0xFF (none found)
+- **Out**: A=0 (deleted), or 0xFF: H=0 none found, H=1 disc error,
+  H=2 write-protected
+- **Note**: If a directory write fails, the entries not yet written stay on
+  the disc and their blocks stay allocated.
 - **Note**: Deletes every extent of each matching file, whatever the FCB's EX.
 - **Note**: A file with the R/O attribute (bit 7 of the filetype byte,
   entry offset 9) is never deleted.  With F45's error mode bit set the call
@@ -405,7 +409,8 @@ BDOS restores the requested unit even when its drive parameters are cached.
 - **Out**: A=0 (OK), 1 (EOF), 0xFF (error)
 - **Note**: Reads up to F44's count records (default 1) to consecutive
   128-byte DMA buffers. Advances CR and the DMA address, and auto-extends to
-  the next extent. `H` is 0 when the call succeeds; on EOF (A=1) it is the
+  the next extent. An extent of fewer than 128 records ends the file, even
+  if a random write left another extent after it. `H` is 0 when the call succeeds; on EOF (A=1) it is the
   number of records read (see F44). Aligned floppy reads copy four records
   at a time when all four lie within the extent's record count. On EOF
   or a data read error, the FCB reflects the records delivered and the
@@ -479,7 +484,8 @@ BDOS restores the requested unit even when its drive parameters are cached.
 #### F35 — Compute File Size
 - **In**: DE=FCB address
 - **Out**: FCB[33-35] = random record count (virtual file size)
-- **Note**: Scans all extents. Returns highest record + 1.  Attribute bits
+- **Note**: Scans all extents. Returns highest record + 1, or 65535 for a
+  file whose last record is number 65535.  Attribute bits
   in the FCB's name are ignored.
 
 #### F36 — Set Random Record
@@ -596,7 +602,8 @@ BDOS restores the requested unit even when its drive parameters are cached.
 - **Out**: A=0 on success, 0xFF if the file is not found, R is not below
   the current size (it would extend the file), the drive is invalid, the
   file is read-only, or R2 is non-zero (this filesystem never exceeds
-  65535 records).
+  65535 records). H=1 (disc error) or H=2 (write-protected) reports a failed
+  directory write.
 - **Effect**: Shortening the file clears the archive bit on extent zero.
   Extents past the new length are removed from the directory
   and their blocks returned to the allocation vector. The extent holding
@@ -928,14 +935,14 @@ private autowrap modes — is documented separately in
 | `ESC = r c` | CUP | ADM-3A/Kaypro absolute position; same encoding as `ESC Y`. |
 | `ESC +` | HOME | ADM-3A/Kaypro home (same as `ESC H`) |
 | `ESC j` | SCP | Save cursor position |
-| `ESC k` | RCP | Restore cursor position |
+| `ESC k` | RCP | Restore cursor position (kept inside the viewport) |
 
 #### Erase
 
 | Sequence | Name | Effect |
 |----------|------|--------|
 | `ESC E` | CEL | Clear the viewport (cursor stays) |
-| `ESC *` | — | ADM-3A/Kaypro clear screen and home |
+| `ESC *` | — | ADM-3A/Kaypro clear the viewport and home |
 | `ESC J` | ED0 | Erase from cursor to the bottom of the viewport |
 | `ESC K` | EL0 | Erase from cursor to the right edge of the viewport |
 | `ESC T` | — | ADM-3A/Kaypro erase to end of line (same as `ESC K`) |
@@ -966,7 +973,7 @@ the viewport and leaves the rest of the screen alone.
 |----------|--------|
 | `ESC 0` | Status line off: the bottom row returns to the text viewport (24 rows). |
 | `ESC 1` | Status line on: reserves the bottom row for BIOS messages; the text viewport becomes 23 rows and the row is cleared. |
-| `ESC 3 n` | Screen size: n = `0` → 24×32, `1` → 24×51, `2` → 24×80 (enters the virtual 80-column mode). Also clears the screen, resets the viewport and **cancels page mode**. Typed at the prompt as `ESC 3 0`/`ESC 3 1`. Any other parameter is consumed and ignored (old WordStar Z19 drivers use `ESC 3`/`ESC 4` with a space parameter as attribute controls). |
+| `ESC 3 n` | Screen size: n = `0` → 24×32, `1` → 24×51, `2` → 24×80 (enters the virtual 80-column mode). Also clears the screen, resets the viewport and **cancels page mode**. `0` does nothing if the boot disc had no `FONT32.BIN`. Typed at the prompt as `ESC 3 0`/`ESC 3 1`. Any other parameter is consumed and ignored (old WordStar Z19 drivers use `ESC 3`/`ESC 4` with a space parameter as attribute controls). |
 | `ESC 4 n` | Page mode: `0` disables, `1` enables (the `con_mode` bit used by `F109`). Other parameters are ignored. |
 | `ESC 5 n` | Auto-flip in 24x80 mode: `0` enables, `1` disables, as the +3 manual specifies.  Disabled by default: pages change on EXTEND+Enter only. |
 | `ESC x` | Enter 24x80 mode; clears the screen. |
@@ -991,12 +998,14 @@ These are consumed without error but have no effect:
 
 Sequences with a consumed parameter: `ESC 2 p` (national charset).
 
+Any other letter after `ESC` is printed as text.
+
 #### Viewport — `ESC X tr lc h w`
 
 `ESC X` sets a rectangular text viewport.  All four parameters are the
 documented CP/M Plus values plus 32: `tr`/`lc` are the absolute top row
 and left column, `h`/`w` are height/width minus one.  Out-of-range values
-are clamped (height to 24, width to the current columns, and the origin so
+are clamped (height to 24, or 23 with the status line on, width to the current columns, and the origin so
 the rectangle stays on screen).  The cursor moves into the rectangle if it
 was outside, and stays at the same relative position otherwise.
 
@@ -1011,8 +1020,10 @@ viewport state lives in bank 6, so it costs no `CPM3.SYS` image space.
 The status line is the BIOS message channel on the bottom screen row, not
 the CCP prompt.  Enabling it reserves row 23, leaves a 23-row text
 viewport and clears the row; disabling gives the row back to the text
-viewport.  The state is independent of the viewport set by `ESC X` and of
-the screen width, and it survives `ESC 3 n`/`TE_RESET`.
+viewport.  A change makes the viewport set by `ESC X` full height again,
+from row 0; its columns stay.  Enabling an enabled line or disabling a
+disabled one does nothing.  The state is independent of the screen width and
+survives `ESC 3 n`/`TE_RESET`.
 
 `TE_STL_ASK` reports `A = 00h` (disabled, Zero set) or `A = FFh` (enabled,
 Zero clear); `TE_STL_ON_OFF` takes the enable/disable value in `A` and

@@ -144,12 +144,12 @@ addresses before computing the file offsets.
 
 | Region                  | Used   | Window               | Slack |
 |-------------------------|--------|----------------------|-------|
-| `CPM3.SYS` head         | 16,284 | 16,384 (`C000-FFFF`) | 100   |
-| common stub             | 2,032  | 2,048 (`F600-FDFF`)  | 16    |
+| `CPM3.SYS` head         | 14,583 | 16,384 (`C000-FFFF`) | 1,801 |
+| common stub             | 1,836  | 2,048 (`F600-FDFF`)  | 212   |
 | bank-5 screen code      | 3,872  | 7,488 (`62C0-7FFF`)  | 3,616 |
 | GENCOM helper           | 867    | 2,048 (`1800-1FFF`)  | 1,181 |
-| `CPM3C.SYS` (combined)  | 6,771  | 7,168 (staging)      | 397   |
-| `CCP.COM` before history | 3,554 | 3,840 (`B000-BEFF`)  | 286   |
+| `CPM3C.SYS` (combined)  | 6,575  | 7,168 (staging)      | 593   |
+| `CCP.COM` before history | 3,344 | 3,840 (`B000-BEFF`)  | 496   |
 | loader (180K)           | 1,605  | 8,704 (17 sectors)   | 7,099 |
 | loader (720K, `-DDS720`)| 1,616  | 8,704 (17 sectors)   | 7,088 |
 
@@ -160,6 +160,11 @@ there. The adjacent GENCOM helper stays intact.
 
 The build prints these budgets on every run (`tools/check_layout.py`); the
 table is a snapshot.
+
+The stub's slack is the free space at its end. The padding in front of its
+pinned addresses holds another 87 bytes: 56 before `copy_record_to_tpa`, 16
+before `ccp_fcb` and 15 before `ccp_run_prog`. Code moved into a gap leaves
+every pinned address where it is.
 
 Total code capacity is `16,384 + 2,048 = 18,432` bytes plus whatever
 screen code runs from bank 5.
@@ -208,12 +213,15 @@ Size is kept down by four rules, each enforced by a tool:
 - every `jp` whose target is in range is a `jr`, and `tools/jp2jr.py --check`
   fails the build if one appears (`--fix` rewrites them);
 - `call X / ret` is `jp X`, and `z80lint` check 8 keeps it that way
-  (`; keep call` marks the three pinned common-memory exceptions);
+  (`; keep call` marks an exception);
 - the XBIOS compare chain is a jump table;
 - repeated sequences are shared helpers: `fdc_send_cmd_hdus`,
   `fdc_read_result`, `deblock_invalidate`, `setup_select_fcb`, `alv_bit_addr`,
   `_row_buf_addr`, `_lg_row_addr`, `_clear_char_row`, shared escape-state exits,
-  and `scr_init` finishing through `_clear_screen`.
+  and `scr_init` finishing through `_clear_screen`. In the BDOS, `open_rw`,
+  `walk_map`, `record_block`, `shr_bsh`/`shl_bsh`, `file_size`, `multi_run`,
+  `read_pb`, `fill_mem` and the `bdos_eok`/`bdos_efail`/`bdos_ret_a` exits; in
+  the CCP, `f_type`, `f_sub`, `f_user`, `end_line`, `skip_spaces` and `pline`.
 
 Remaining strategies, in order:
 
@@ -229,8 +237,8 @@ Remaining strategies, in order:
 2. **Pack the two boot files if *disk* space runs out.** Note that packing
    cannot buy code space: the head is decompressed into the same 16K
    `C000-FFFF` window.  A ZX0-style container (literal runs, gamma-coded
-   lengths and offsets, reuse of the last offset) shrinks the current 18.2K of
-   boot files to about 13.5K (74%), i.e. ~4.7K more free disk, and the decoder
+   lengths and offsets, reuse of the last offset) shrinks code like this to
+   about 74% (measured on an 18.2K head and stub), and the decoder
    fits in the loader.  It also costs one extra disk block today because the
    1K-block split would move `CPM3C.SYS` past 2K.
 3. **Use bank 5 for screen work.** Bank 5 is only mapped while the screen
@@ -265,7 +273,7 @@ fall through ──> warm_boot
 ```
 di
 ld sp, bdos_stack
-copy_block_to_tpa(CCP_STAGE -> 0x0100, LF_CCP_LEN)
+copy_to_user(CCP_STAGE -> 0x0100, LF_CCP_LEN)
                                 ; cross-bank copy: bank 6 → bank 0
                                 ; (staged by the loader; no disk access here)
 stage_rsx                       ; copy_xfer: bank 5 → bank 0 at 1800h
@@ -373,8 +381,8 @@ F664  ───────────────────┘
       bv_shim                Recovers fn# from return addr → bios_call_bank4.
       setup_fcb / writeback_fcb
       saved_sp, motor_flag, motor_countdown, fdc_busy, last_1ffd,
-      isr_tick, isr_frac, isr_installed
-      (pad to F700)
+      _bc4_sp, _bc4_target, tpa_ie
+      isr_tick (F6FB, pinned), isr_frac, isr_installed
 F700  bios_visible        ┐
       33 × 3 = 99 bytes   │  Visible BIOS jump table, page-aligned.
       (entry 1 = WBOOT)   │  Programs derive BIOS base from word at 0001.
@@ -383,34 +391,37 @@ F700  bios_visible        ┐
       ────────────────────    TPA_TOP = F600 is the SCB base; the TPA stack
                               grows DOWN from F600, so every label in this
                               diagram is outside the stack's path.
-      bios_call_bank4 + trampoline stack (_bc4_stack)
+      bios_call_bank4        BIOS calls, on the idle BDOS stack
       userf_stub             XBIOS fn 30 dispatcher
-      write_1ffd             1FFD writer + last_1ffd shadow
       warm_boot_stub         Entry from JP 0x0000
       isr_handler            IM 1 ISR (motor-off, tick, BCD time)
-      bank_sel               BIOS fn 27
+      bank_sel, page_sys, page_tpa
+      write_1ffd             1FFD writer + last_1ffd shadow
       read_user_byte / write_user_byte
       copy_from_user / copy_to_user                 (chunked staging)
+      tpa_in, tpa_out
+      bank_sel_cpm           BIOS fn 27
+      deliver_fdc_data, char_dev_table
+      padding      ( 56 B)   keeps copy_record_to_tpa at F97A
       copy_record_to_tpa / copy_record_from_tpa     ◄ pinned addresses
-      copy_block_to_tpa
       interbank_move         BIOS fn 25/29 path
       drive_table            16 × DPH ptr (A:, B:, C:, ...)
       XDPH prefixes + xdph_a, xdph_b, xdph_c   (25-byte CP/M 3 DPHs)
       xdpb_a, xdpb_b, xdpb_c (27 bytes each)
       dirbuf       (128 B)   FDC deblock destination, BDOS dir buffer
       fcb_user_addr (2 B)    (fcb_buf itself is in bank 6 at AD80h)
-      padding      (  5 B)   keeps ccp_fcb at FB21
+      padding      ( 16 B)   keeps ccp_fcb at FB21
       ccp_fcb      ( 36 B)   CCP COM-loader FCB (pinned in miniccp.zpa)
       start_tpa              Mode 0 + page zero setup + jp CCP
       bdos_stack_base
       bdos_stack equ bdos_stack_base + 128   ◄ SP loads point HERE (top)
       f40_zero equ bdos_stack                ◄ 128-byte scratch record
       xfer_staging equ f40_zero              ◄ inter-bank copies
-      xbios_arg_a / xbios_arg_af / xbios_ret_ix / xbios_ret_iy /
-      xbios_tmp_hl / dd_results / dd_format_hdr
+      xbios_arg_af (xbios_arg_a is its high byte) / xbios_ret_ix /
+      xbios_ret_iy / xbios_tmp_hl / dd_results / cd_buf_tab
                                              USERF, TE and disc state
-      ccp_run_prog, bank_sel_cpm, tpa_in, tpa_out
-      char_dev_table, dev_out, deliver_fdc_data
+      padding      ( 15 B)   keeps ccp_run_prog at FCA4
+      ccp_run_prog, rsx_state, rsx_commit    ◄ pinned addresses
       fdc_exec_rd / fdc_exec_wr  FDC execution phase (bank 3 is uncontended)
 FE00  data_sector_buf      512-byte runtime sector, outside CPM3C.SYS
 FFFF  ────────────────────  end of bank 3
@@ -507,6 +518,7 @@ transfer over its own zero record.
 | `0xF97A` | `copy_record_to_tpa`          | RAMDISK.FID hardcodes it; assert at common.zpa.              |
 | `0xF980` | `copy_record_from_tpa`        | Same - assert at common.zpa.                                 |
 | `0xFB21` | `ccp_fcb`                     | miniccp.zpa `CCP_FCB_ADDR`; assert at common.zpa.            |
+| `0xFCA4` | `ccp_run_prog`                | miniccp.zpa `CCP_RUN_PROG`; `rsx.zpa` uses the state words at `FCA7`, `FCA9` and `FCAB`. Asserts at common.zpa. |
 | `bdos_vector` (F600) | itself            | Page zero 0005h/0006h target; (0006h) is the TPA memory ceiling. |
 | SCB offsets `0x05, 0x1A, 0x3A, 0x3C, 0x3E, 0x44, 0x58-0x5C, 0x62` | DRI documented | Programs index off scb_base.    |
 
@@ -522,12 +534,13 @@ message — just silent garbage on disk I/O. The asserts are your tripwire.
 | Boot loader stack | (transient) FE00, then C000 | While loader.asm executes (stage 2)     | `ld sp, 0xC000`                   |
 | TPA / user stack  | TPA (bank 0), grows down from `scb_tpa` | Whenever mode 0 is active   | Saved/restored as `saved_sp`     |
 | BDOS stack        | Common memory (`bdos_stack`)              | Inside `bdos_stub`, `warm_boot_stub`, ISR, BIOS calls | `ld sp, bdos_stack` (top), 128 B |
-| Trampoline stack  | Common (`_bc4_stack`)                     | The 6 pushes inside `bios_call_bank4` while it's actually flipping 1FFD | Hard-coded, 12 bytes |
 
-**Why we need a separate trampoline stack:** the user's stack may be in bank 1
+**Why a BIOS call cannot stay on the user's stack:** it may be in bank 1
 (`4000-7FFF`), which becomes bank 7 after switching to system mode. A push
-mid-switch would land in the wrong physical RAM. The trampoline stack is in
-bank 3 (always visible) so its content survives the switch.
+mid-switch would land in the wrong physical RAM. The BDOS stack is in
+bank 3 (always visible) and idle whenever a program calls the BIOS, so
+`bios_call_bank4` runs the call there, from `bdos_stack - 16` down, and
+keeps the caller's SP in `_bc4_sp`.
 
 The BDOS stack is also in common memory for the same reason — `bdos_stub` is
 itself called from TPA mode and switches banks before invoking the real BDOS.
@@ -544,17 +557,17 @@ JP bdos_stub  ────►   bdos_stub:
                         di
                         save SP → saved_sp
                         SP ← bdos_stack
-                        push BC, DE                ; preserve fn,param
+                        push BC                    ; preserve fn (DE is kept)
                         write_1ffd(motor|BANK1_1FFD) ; ─ now in mode 3
                         ei                                              ──►
-                        pop DE, BC
+                        pop BC
                         call bdos_entry        ──►  real BDOS in bank 4 runs here
                                                     (fn handler, may call BIOS)
                                                                          ◄──
                         di
-                        push HL, AF, BC                ; save return values
+                        push AF                        ; save the result (HL is kept)
                         write_1ffd(motor|BANK0_1FFD)   ; ─ back to mode 0
-                        pop BC, AF, HL
+                        pop AF
                         SP ← saved_sp
                         ei
                         ret  ────────────►  user
@@ -580,7 +593,7 @@ wrote in `start_tpa`.
 | TPA program crashes randomly                   | Writable var placed before `bdos_stub` in common; TPA stack overran it     | assert at `common.zpa`, `saved_sp > bdos_stub` |
 | Hang on first SELDSK                           | `fdc_detected` stuck set with stale geometry                               | `fdc_detected`, `fdc_login` |
 | ISR fires but motor never spins down           | `fdc_busy` left non-zero by a driver path                                  | `isr_handler` motor-off block, `common.zpa` |
-| Inter-bank `MOVE` returns wrong data           | xmove banks set with `xmove_active=0`, or copying with stale `_ibm_*_bank` | `bios_xmove`, `interbank_move` |
+| Inter-bank `MOVE` returns wrong data           | xmove banks set with `xmove_active=0`, or the bank immediates in `interbank_move` patched wrongly | `bios_xmove`, `interbank_move` |
 | Mallard BASIC hangs probing XBIOS              | Unknown XBIOS ID returns 0xFF; TE IDs are handled                           | `xbios_handler` in `bios.zpa` |
 | `SCR_RUN_ROUTINE` does nothing or crashes      | Routine is outside common memory; screen mode pages the TPA out             | put the routine in `C000-F5FF` |
 | Red border after green flicker (boot dies)     | `CPM3C.SYS` missing, or `SYS2_STAGE` != loader's `0x62C0`                    | `loader.asm` `SYS2_STAGE`, `bios.zpa` `SYS2_STAGE`, disk directory |

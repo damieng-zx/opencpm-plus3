@@ -30,6 +30,7 @@ needs the checkout, `npm ci`, and a writable ROM cache.
    `zx84/mcp/.cache`, builds the DSK, then runs:
    - `python3 tools/zx84_smoke.py --zx84 zx84`
    - `python3 tools/zx84_pip_test.py --zx84 zx84`
+   - `python3 tools/zx84_edge_test.py --zx84 zx84`
    - `python3 tools/zx84_ansi.py --zx84 zx84`
    - `python3 tools/zx84_negative.py --zx84 zx84`
 
@@ -61,6 +62,7 @@ The zx84 checkout uses the current repository name,
 SJASMPLUS=$(tools/install-sjasmplus.sh) ./build.sh
 python3 -m unittest discover -s tests -t .
 python3 tools/zx84_smoke.py --zx84 ../zx84
+python3 tools/zx84_edge_test.py --zx84 ../zx84
 python3 tools/zx84_ansi.py --zx84 ../zx84
 python3 tools/zx84_negative.py --zx84 ../zx84
 ```

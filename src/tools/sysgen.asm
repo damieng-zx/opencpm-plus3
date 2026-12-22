@@ -18,6 +18,7 @@ BDOS            equ 0x0005
 F_CONOUT        equ 2
 F_DIRECT        equ 6
 F_PSTR          equ 9
+F_RESET         equ 13
 F_SELDRV        equ 14
 F_OPEN          equ 15
 F_CLOSE         equ 16
@@ -27,6 +28,7 @@ F_WRITE         equ 21
 F_MAKE          equ 22
 F_CURDRV        equ 25
 F_SETDMA        equ 26
+F_USER          equ 32
 
 TAIL            equ 0x0080
 FCB             equ 0x005C
@@ -70,6 +72,16 @@ start:
     ld c, F_CURDRV
     call BDOS
     ld (saved_drive), a
+
+    ; The system files are SYS files of user 0, which any user can open, but
+    ; the loader only finds copies made in user 0.
+    ld e, 0xFF
+    ld c, F_USER
+    call BDOS
+    ld (saved_user), a
+    ld e, 0
+    ld c, F_USER
+    call BDOS
 
     ; One argument: the target unit.
     ld hl, TAIL
@@ -723,12 +735,17 @@ wait_key:
     jr z, wait_key
     ret
 
-; disk_changed - reset the disc driver after a swap
+; disk_changed - forget the previous disc after a swap
+;   DD_INIT resets the driver.  F13 drops the BDOS's allocation map, which
+;   still describes the source: blocks allocated from it would overwrite the
+;   target's own files.
 ;   Clobbers: AF, BC, DE, HL, IX, IY ; lint: ignore - tail call
 disk_changed:
     ld hl, DD_INIT
     ld (userf_dw), hl
-    jp userf_call
+    call userf_call
+    ld c, F_RESET
+    jp BDOS
 
 ; ==========================================================================
 ; Console and numbers
@@ -899,6 +916,10 @@ usage:
     jp finish
 
 finish:
+    ld a, (saved_user)
+    ld e, a
+    ld c, F_USER
+    call BDOS
     ld a, (saved_drive)
     ld e, a
     ld c, F_SELDRV
@@ -918,6 +939,7 @@ userf_dw:
 ; Data
 ; ==========================================================================
 saved_drive:   db 0
+saved_user:    db 0
 tgt_unit:      db 0
 file_idx:      db 0
 boot_sec:      db 0

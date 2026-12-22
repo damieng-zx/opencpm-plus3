@@ -76,6 +76,9 @@ jobs:
       - name: PIP transfers and error recovery
         run: python3 tools/zx84_pip_test.py --zx84 zx84
 
+      - name: Crafted discs, disc faults and editor sequences
+        run: python3 tools/zx84_edge_test.py --zx84 zx84
+
       - name: ANSI/VT-100 subset tests
         run: python3 tools/zx84_ansi.py --zx84 zx84
 

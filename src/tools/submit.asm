@@ -284,8 +284,10 @@ count_lines:
     jr z, .separator
     cp LF
     jr z, .separator
-    inc b
     inc hl
+    inc b
+    jr nz, .loop
+    dec b                      ; hold at 255: far too long either way
     jr .loop
 .separator:
     ld a, b
@@ -348,8 +350,10 @@ write_lines:
     jr z, .separator
     cp LF
     jr z, .separator
-    inc b
     inc hl
+    inc b
+    jr nz, .loop
+    dec b                      ; hold at 255: far too long either way
     jr .loop
 .separator:
     ld a, b

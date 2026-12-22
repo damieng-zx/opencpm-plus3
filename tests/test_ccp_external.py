@@ -31,7 +31,7 @@ class ImageSplit(unittest.TestCase):
         body = text[text.index("warm_boot:"):text.index("; Console I/O")]
         self.assertIn("ld hl, CCP_STAGE", body)
         self.assertIn("ld bc, (LF_CCP_LEN)", body)
-        self.assertIn("call copy_block_to_tpa", body)
+        self.assertIn("call copy_to_user", body)
 
     def test_cold_boot_reports_a_missing_ccp(self):
         text = source("src/bios/bios.zpa")

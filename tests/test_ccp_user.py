@@ -28,8 +28,9 @@ class Handler(unittest.TestCase):
 
     def test_uses_f32_to_set(self):
         body = self.body()
-        self.assertIn("ld c, 32", body)            # F32: set user
-        self.assertIn("ld e, a", body)
+        self.assertRegex(body, r"ld e, a\s+jp f_user")
+        self.assertRegex(source("src/ccp/miniccp.zpa"),
+                         r"\nf_user:\s+ld c, 32\s+jp BDOS")     # F32
 
     def test_parses_one_or_two_decimal_digits(self):
         body = self.body()
@@ -52,7 +53,7 @@ class Handler(unittest.TestCase):
     def test_prompt_shows_a_non_zero_user(self):
         text = source("src/ccp/miniccp.zpa")
         prompt = text[text.index("print_prompt:"):text.index("; parse_cmd")]
-        self.assertIn("ld c, 32", prompt)              # F32 get
+        self.assertRegex(prompt, r"ld e, 0xFF\s+call f_user")   # F32 get
         self.assertIn("call nz, print_decimal_a", prompt)
 
     def test_help_lists_user(self):

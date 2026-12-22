@@ -99,7 +99,7 @@ class Issue04RandomExtent(unittest.TestCase):
             self.assertIn("call find_fcb_extent", body)
             self.assertIn("call create_fcb_extent", body)
             self.assertLess(body.index("call find_fcb_extent"),
-                            body.index("jp bf_f21_core"))
+                            body.index("call bf_f21_core"))
 
     def test_random_test_covers_second_extent(self):
         text = source("src/test/disktest.asm")
@@ -139,8 +139,10 @@ class Issue06GetDpb(unittest.TestCase):
             text[text.index("bf_f31:"):text.index("; F32:")],
         ]
         for body in bodies:
-            self.assertIn("ld a, (cur_disk)", body)
-            self.assertIn("call select_drive", body)
+            self.assertIn("call select_cur_drive", body)
+        helper = text[text.index("select_cur_drive:"):
+                      text.index("; @proc is_fcb_readonly")]
+        self.assertRegex(helper, r"ld a, \(cur_disk\)\s+j[pr] select_drive\b")
 
     def test_showxdpb_test_covers_a_and_c(self):
         text = source("src/test/disktest.asm")
@@ -152,8 +154,10 @@ class Issue07WriteProtect(unittest.TestCase):
     """F28 must actually block writes and F45 must select return/abort."""
 
     def test_write_functions_check_readonly(self):
-        # Some handlers live in the common stub now.
-        text = source("src/bdos/bdos.zpa") + source("src/bios/common.zpa")
+        # Most go through open_rw, which selects the drive and then checks.
+        text = source("src/bdos/bdos.zpa")
+        helper = text[text.index("open_rw:"):text.index("; @proc setup_select_fcb")]
+        self.assertIn("call is_fcb_readonly", helper)
         for start, end in (
             ("close_dir_update:", "ldir                       ; FCB RC"),
             ("bf_f19:", "; F20:"),
@@ -163,13 +167,13 @@ class Issue07WriteProtect(unittest.TestCase):
             ("bf_f30:", "; F31:"),
         ):
             body = text[text.index(start):text.index(end, text.index(start))]
-            self.assertIn("call is_fcb_readonly", body, start)
+            self.assertRegex(body, r"call (?:is_fcb_readonly|open_rw)\b", start)
 
     def test_ro_error_honours_error_mode(self):
         text = source("src/bdos/bdos.zpa")
         body = text[text.index("ro_error:"):text.index("msg_ro:")]
         self.assertIn("ld a, (error_mode)", body)
-        self.assertIn("jp warm_boot", body)
+        self.assertIn("jp nz, warm_boot", body)
 
     def test_disktest_has_ro_case(self):
         self.assertIn("T15 R/O protect+F45", source("src/test/disktest.asm"))
@@ -180,15 +184,14 @@ class Issue08AlvSize(unittest.TestCase):
 
     def test_alv_size_uses_16bit_dsm(self):
         text = source("src/bdos/bdos.zpa")
-        body = text[text.index("build_alv:"):text.index(".mark_dir:")]
-        self.assertIn("srl h", body)
-        self.assertIn("rr l", body)
+        body = text[text.index("build_alv:"):text.index("; Internal: Allocation vector")]
+        self.assertRegex(body, r"ld hl, \(cached_dsm\)\s+call shr_hl_3")
         # The old "mark every block used" fallback is gone.
         self.assertNotIn("all_used", body)
 
     def test_16bit_drives_are_supported(self):
         text = source("src/bdos/bdos.zpa")
-        body = text[text.index("select_fcb_drive:"):text.index("; @proc drive_ro_status")]
+        body = text[text.index("select_fcb_drive:"):text.index("; @proc fcb_drive")]
         self.assertRegex(body, r"(?:call|j[pr]) select_drive\b")
         # DSM > 255 no longer rejects the drive; the map width is cached.
         self.assertNotIn("scf", body)
@@ -205,15 +208,16 @@ class Issue09BiosMove(unittest.TestCase):
     def test_bios_move_uses_hl_dst_de_src(self):
         # interbank_move reads (DE) and writes (HL), as MOVE specifies.
         text = source("src/bios/common.zpa")
-        body = text[text.index("interbank_move:"):text.index("_ibm_src_bank:")]
+        body = text[text.index("interbank_move:"):text.index("; Disk parameter structures")]
         self.assertIn("ld a, (%src)", body)
         self.assertIn("ld (%dst), a", body)
 
     def test_bios_call_bank4_preserves_hl(self):
         text = source("src/bios/common.zpa")
         body = text[text.index("bios_call_bank4:"):text.index(".jp_ix:")]
-        self.assertIn("push hl", body)
-        self.assertIn("pop hl", body)
+        # Nothing on the way in or out touches HL.
+        code = re.sub(r";[^\n]*", "", body)
+        self.assertNotRegex(code, r"\bhl\b|\b[hl],")
         self.assertIn("ld ix, (_bc4_target)", body)
 
     def test_systest_checks_move(self):
@@ -380,7 +384,8 @@ class Issue17AttributeExtent(unittest.TestCase):
     def test_extent_match_masks_both_sides(self):
         text = source("src/bdos/bdos.zpa")
         body = text[text.index(".cmp_loop:"):text.index(".cmp_next:")]
-        self.assertEqual(body.count("and 0x7F"), 2)
+        # One mask after the XOR covers the entry and the FCB.
+        self.assertRegex(body, r"xor \(hl\)[^\n]*\s+and 0x7F")
 
     def test_f20_and_f33_use_the_shared_extent_lookup(self):
         text = source("src/bdos/bdos.zpa")
@@ -402,9 +407,14 @@ class Issue18ScbWrite(unittest.TestCase):
     def test_only_the_written_field_is_pulled_back(self):
         text = source("src/bdos/bdos.zpa")
         body = text[text.index("scb_write_field:"):text.index("; F50: Direct BIOS Call")]
-        for needle in ("scb_dma - scb_base", "scb_curdsk - scb_base",
-                       "scb_user - scb_base"):
-            self.assertIn(needle, body)
+        # Sync every dynamic field, store the byte, then read them all back:
+        # only the field that was written can differ.
+        self.assertRegex(body, r"call scb_field\s+ld \(hl\), e\s")
+        sync = text[text.index("scb_field:"):text.index("; @proc scb_write_field")]
+        for scb, state in (("scb_dma", "bdos_dma"), ("scb_curdsk", "cur_disk"),
+                           ("scb_user", "cur_user"), ("scb_errmode", "error_mode")):
+            self.assertRegex(sync, rf"ld (hl|a), \({state}\)\s+ld \({scb}\), \1")
+            self.assertRegex(body, rf"ld (hl|a), \({scb}\)\s+ld \({state}\), \1")
 
     def test_disktest_covers_scb_isolation(self):
         self.assertIn("T16 SCB write isolation", source("src/test/disktest.asm"))
@@ -426,11 +436,16 @@ class Issue20BshZero(unittest.TestCase):
 
     def test_every_bsh_shift_is_zero_safe(self):
         text = source("src/bdos/bdos.zpa")
-        occurrences = list(re.finditer(r"ld a, \(cached_bsh\)\n((?:.*\n){0,4})", text))
-        self.assertGreaterEqual(len(occurrences), 6)
-        for m in occurrences:
-            self.assertRegex(m.group(1), r"\bor a\b")
-            self.assertRegex(m.group(1), r"\bjr z\b")
+        # Every shift goes through shr_bsh or shl_bsh, which enter their loop
+        # at the DJNZ with B = BSH + 1.
+        code = re.sub(r";[^\n]*", "", text)
+        self.assertEqual(len(re.findall(r"\bcached_bsh\b", code)), 3)   # equ + two
+        for start, end in (("shr_bsh:", "; @proc shl_bsh"),
+                           ("shl_bsh:", "; @proc put_fcb_block")):
+            helper = text[text.index(start):text.index(end)]
+            self.assertIn("cached_bsh", helper)
+            self.assertRegex(helper, r"inc b\s+jr \.test\s")
+            self.assertRegex(helper, r"\.test:\s+djnz \.shift")
 
     def test_no_undocumented_ixh_ixl(self):
         text = source("src/bdos/bdos.zpa")
@@ -448,21 +463,24 @@ class VerificationDirCacheKey(unittest.TestCase):
     """
 
     def test_sector_is_saved_before_bios_calls(self):
-        text = source("src/bdos/bdos.zpa") + source("src/bios/common.zpa")
-        body = text[text.index("read_dir_entry:"):text.index("write_dir_entry:")]
+        text = source("src/bdos/bdos.zpa")
+        body = text[text.index("dir_entry_ptr:"):text.index("write_dir_entry:")]
         self.assertRegex(
             body, r"\.need_read:\s*\n\s*ld a, b\s*\n\s*push af")
         self.assertRegex(
             body,
-            r"pop hl[^\n]*\n\s*ld \(bdos_dma\), hl[^\n]*\n\s*pop bc[^\n]*\n"
-            r"\s*ld a, b[^\n]*\n\s*ld \(last_dir_sec\), a")
+            r"call disk_read\s+or a\s+pop bc[^\n]*\n\s*jr nz, \.read_error")
+        self.assertRegex(body, r"ld a, b\s+ld \(last_dir_sec\), a")
         self.assertIn("ld a, (disk_drive)\n    ld (last_dir_drv), a", body)
+        # The BIOS DMA is pointed at dirbuf without touching the program's.
+        self.assertNotIn("(bdos_dma)", body)
 
     def test_error_path_pops_the_saved_sector(self):
-        text = source("src/bdos/bdos.zpa") + source("src/bios/common.zpa")
-        body = text[text.index(".read_error_dma:"):text.index("write_dir_entry:")]
-        self.assertRegex(body, r"pop hl[^\n]*\n\s*ld \(bdos_dma\), hl")
-        self.assertRegex(body, r"pop bc[^\n]*\n\s*pop af")
+        text = source("src/bdos/bdos.zpa")
+        body = text[text.index("dir_entry_ptr:"):text.index("write_dir_entry:")]
+        # The sector is popped before the branch, the entry number after it.
+        self.assertLess(body.index("pop bc"), body.index("jr nz, .read_error"))
+        self.assertRegex(body[body.index(".read_error:"):], r"pop af[^\n]*\s+scf\s+ret")
 
 
 class VerificationExtentFlush(unittest.TestCase):
@@ -485,13 +503,13 @@ class VerificationExtentFlush(unittest.TestCase):
         # A later data-sector error is reported after publishing the
         # committed prefix, including its last record in the count.
         publish = body[body.index("call writeback_fcb()"):]
-        self.assertLess(publish.index("ld a, (ms_result)"), publish.index("jp z, bdos_eok_x"))
+        self.assertLess(publish.index("ld a, (ms_result)"), publish.index("ret z"))
         self.assertLess(publish.index("call multi_record_done"), publish.index("jr .wseq_error"))
 
     def test_f34_still_uses_the_random_write_path(self):
         text = source("src/bdos/bdos.zpa")
         body = text[text.index("bf_f34:"):text.index("; F35:")]
-        self.assertIn("jp bf_f21_core", body)
+        self.assertIn("call bf_f21_core", body)
 
 
 class VerificationStackTestMath(unittest.TestCase):
@@ -524,7 +542,7 @@ class BankNumbering(unittest.TestCase):
         body = common[common.index("bank_sel_cpm:"):common.index("; Character device table")]
         # bank 0 -> the system bank (bank_sel non-zero), else the TPA (0).
         body = re.sub(r";[^\n]*", "", body)
-        self.assertRegex(body, r"jr z, \.sys\s+xor a\s+jr \.sel\s+\.sys:\s+ld a, 1\s+\.sel:\s+call bank_sel")
+        self.assertRegex(body, r"sub 1\s+sbc a, a\s+call bank_sel\b")
 
     def test_xmove_and_setbnk_convert(self):
         text = source("src/bios/bios.zpa")
@@ -538,9 +556,12 @@ class BankNumbering(unittest.TestCase):
 
     def test_internal_callers_keep_the_core_numbering(self):
         common = source("src/bios/common.zpa")
-        ibm = common[common.index("interbank_move:"):common.index("_ibm_src_bank:")]
-        # back to the system bank: A is 0 after the loop, so INC A gives 1
-        self.assertRegex(ibm, r"jr nz, \.loop\s+(;[^\n]*\s+)*inc a\s+call bank_sel\(a\)")
+        ibm = common[common.index("interbank_move:"):
+                     common.index("; Disk parameter structures")]
+        self.assertRegex(ibm, r"jr nz, \.loop\s+call page_sys")
+        core = common[common.index("bank_sel:\n"):common.index("write_1ffd:\n")]
+        self.assertIn("jr z, page_tpa", core)          # 0 = TPA
+        self.assertIn("or BANK1_1FFD", core)           # else fall into page_sys
 
     def test_biostest_moves_from_the_system_bank(self):
         text = source("src/test/biostest.asm")
@@ -564,7 +585,7 @@ class VerificationF46FreeSpace(unittest.TestCase):
         text = source("src/bdos/bdos.zpa")
         body = text[text.index("bf_f46:"):text.index("; F47: Chain to Program")]
         self.assertIn("cached_alv", body)
-        self.assertIn("write_user_byte", body)
+        self.assertRegex(body, r"ld de, \(bdos_dma\)\s+ld bc, 3\s+call copy_to_user")
         self.assertIn("f46_err", body)
 
 
@@ -575,7 +596,7 @@ class P2WriteReturnCodes(unittest.TestCase):
         text = source("src/bdos/bdos.zpa")
         body = text[text.index(".wseq_alloc:"):text.index(".wseq_new_extent:")]
         self.assertRegex(body, r"j[pr] c, \.wseq_diskfull")
-        disk = body[body.index(".wseq_diskfull:"):body.index(".wseq_ret:")]
+        disk = body[body.index(".wseq_diskfull:"):body.index(".wseq_stop:")]
         self.assertIn("ld a, 2", disk)
 
     def test_f21_directory_full_returns_1(self):
@@ -593,7 +614,8 @@ class P2WriteReturnCodes(unittest.TestCase):
     def test_write_error_uses_shared_fail_stub(self):
         text = source("src/bdos/bdos.zpa")
         body = text[text.index(".wseq_error:"):text.index(".wseq_new_extent:")]
-        self.assertIn("jp bdos_efail", body)
+        self.assertIn("jp io_error", body)
+        self.assertIn("ld a, 0xFF", text[text.rindex("\nio_error:"):])
 
 
 class P2F36Returns(unittest.TestCase):
@@ -602,8 +624,7 @@ class P2F36Returns(unittest.TestCase):
     def test_f36_returns_eok(self):
         text = source("src/bdos/bdos.zpa")
         body = text[text.index("bf_f36:"):text.index("; F40:")]
-        self.assertIn("ld (ix + 33), l", body)
-        self.assertIn("ld (ix + 34), h", body)
+        self.assertIn("ld (fcb_buf + 33), hl", body)
         self.assertIn("ld (ix + 35), 0", body)
         self.assertIn("jp bdos_eok", body)
         self.assertNotIn("jp bdos_ret", body)
@@ -617,12 +638,11 @@ class P2F49Bounds(unittest.TestCase):
         body = text[text.index("bf_f49:"):text.index("scb_read_field:")]
         # Offsets 0-99 are valid (99 = the last byte), 100+ are not.
         self.assertIn("cp 100", body)
-        self.assertRegex(body, r"j[pr] nc, \.scb_bad")
-        self.assertIn("jp bdos_efail", body)
+        self.assertRegex(body, r"cp 100\s+jp nc, bdos_efail")
 
     def test_f50_intercepts_selmem(self):
         text = source("src/bdos/bdos.zpa")
-        body = text[text.index("bf_f50:"):text.index("_f50_func:")]
+        body = text[text.index("bf_f50:"):text.index("; F104: Set Date and Time")]
         self.assertRegex(body, r"cp 27\s+jr z, \.f50_bad")
         self.assertIn("jp bdos_eok", body[body.index(".f50_bad:"):])
         tester = source("src/test/disktest.asm")
@@ -631,7 +651,7 @@ class P2F49Bounds(unittest.TestCase):
     def test_offset_99_is_one_byte_wide(self):
         text = source("src/bdos/bdos.zpa")
         body = text[text.index("bf_f49:"):text.index("scb_read_field:")]
-        get = body[body.index(".scb_get:"):body.index(".scb_setbyte:")]
+        get = body[body.index(".scb_get:"):body.index(".scb_setword:")]
         self.assertIn("cp 99", get)             # the get masks H at offset 99
         self.assertIn("ld h, 0", get)
         word = body[body.index(".scb_setword:"):]
@@ -648,8 +668,8 @@ class P2F49Bounds(unittest.TestCase):
         text = source("src/bdos/bdos.zpa")
         f48 = text[text.index("bf_f48:"):text.index("; F49:")]
         self.assertIn("jp bdos_eok", f48)
-        f49 = text[text.index("bf_f49:"):text.index(".scb_bad:")]
-        self.assertIn("jp bdos_eok", f49)
+        f49 = text[text.index("bf_f49:"):text.index(".scb_get:")]
+        self.assertIn("jp nz, bdos_eok", f49)
 
 
 class P2FdcSt1Mask(unittest.TestCase):
@@ -699,9 +719,9 @@ class P2BdosDispatchTable(unittest.TestCase):
         self.assertIn("dispatch_ext:", body)
         self.assertIn("cp 51", body)
         self.assertIn("cp 99", body)
-        self.assertIn("cp 124", body)
+        self.assertIn("cp 126 - 99", body)
         self.assertIn("jp (hl)", body)
-        self.assertIn("dw bf_f00", body)
+        self.assertIn("dw fn_wboot, bf_f01", body)
         self.assertIn("dw bf_f120, bf_f121, bf_f122, bf_f123", body)
 
 
@@ -741,8 +761,9 @@ class P2PageZeroBytes(unittest.TestCase):
     def test_start_tpa_initializes_page_zero(self):
         text = source("src/bios/common.zpa")
         body = text[text.index("start_tpa:"):]
-        self.assertIn("ld (0x0003), a", body)
-        self.assertIn("ld (0x0004), a", body)
+        # One word: L = 0 for the reserved byte, H = user and drive for 0004.
+        self.assertRegex(body, r"ld h, a\s+ld l, 0\s")
+        self.assertIn("ld (0x0003), hl", body)
         self.assertNotIn("iobyte", body)
 
     def test_f7_f8_are_aux_status_not_iobyte(self):
@@ -775,7 +796,7 @@ class P2PageZeroBytes(unittest.TestCase):
         text = source("src/ccp/miniccp.zpa")
         body = text[text.index("print_prompt:"):text.index("; parse_cmd")]
         self.assertIn("ld c, 25", body)             # F25 drive
-        self.assertIn("ld c, 32", body)             # F32 user
+        self.assertIn("call f_user", body)          # F32 user
         self.assertIn("ld (0x0004), a", body)
         self.assertEqual(body.count("add a, a"), 4)  # user << 4
 
@@ -799,8 +820,8 @@ class P2WriteProtectDetection(unittest.TestCase):
     def test_bdos_propagates_readonly(self):
         text = source("src/bdos/bdos.zpa")
         body = text[text.index(".wseq_error:"):text.index(".wseq_new_extent:")]
-        self.assertIn("cp 2", body)
-        self.assertRegex(body, r"j[pr] z, \.wseq_ro")
+        self.assertIn("jp io_error", body)
+        self.assertRegex(text[text.rindex("\nio_error:"):], r"cp 2\s+ret z")
 
 
 class P2DiskChangeInvalidation(unittest.TestCase):
@@ -811,9 +832,7 @@ class P2DiskChangeInvalidation(unittest.TestCase):
         body = text[text.index("bf_f13:"):text.index("; F14:")]
         self.assertIn("call flush_deblock", body)
         self.assertIn("ld (cached_drive), a", body)
-        self.assertIn("ld (last_dir_sec), a", body)
-        self.assertIn("ld (last_dir_drv), a", body)
-        self.assertIn("call deblock_invalidate", body)
+        self.assertIn("call deblock_invalidate", body)   # and the directory's
 
     def test_deblock_invalidate_drops_both_sectors_and_dirbuf(self):
         text = source("src/bios/fdc765.zpa")

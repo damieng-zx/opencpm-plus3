@@ -127,24 +127,20 @@ out_delim:  db '$'             ; F110: F9 output delimiter
 ; --- Multi-sector I/O (F44) state ---
 ; The record count itself lives in the SCB (scb_multi) so F49 sees it.
 ; These track a transfer in progress.
-ms_active:  equ 0xA6B7         ; 1 = inner record handlers return to caller
 ms_left:    equ 0xA6B8         ; records left to transfer
 ms_done:    equ 0xA6B9         ; records transferred so far
-ms_adv:     equ 0xA6BD         ; 1 = advance DMA for this call
+ms_adv:     equ 0xA6BD         ; non-zero = advance DMA for this call
 ms_result:  equ 0xA6BA         ; non-zero result from the inner handler
 ms_fcb:     equ 0xA6BB         ; user FCB pointer across iterations
 
-; --- F46 free-space scratch ---
-f46_left:   equ 0xA6BD         ; blocks still to scan
-f46_ptr:    equ 0xA6BF         ; current ALV byte pointer
-f46_mask:   equ 0xA6C1         ; bit mask within the current byte
-f46_byte:   equ 0xA6C2         ; current ALV byte
+; --- F46 free-space result ---
+f46_free:   equ 0xA6BD         ; three bytes: free records (low, high, 0)
 
-; F21 and F46 never nest. Use the free-space scanner's scratch for the
-; current extent. Keep ms_left and the caller's DMA unchanged until commit.
-batch_slots: equ f46_ptr        ; bit n = FCB slot n allocated by this batch
-batch_left:  equ f46_mask       ; records still to write
-batch_count: equ f46_byte       ; records awaiting directory commit
+; F21 state for the current extent (F21 and F46 never nest). Keep ms_left
+; and the caller's DMA unchanged until commit.
+batch_slots: equ 0xA6BF        ; bit n = FCB slot n allocated by this batch
+batch_left:  equ 0xA6C1        ; records still to write
+batch_count: equ 0xA6C2        ; records awaiting directory commit
 
 ; --- F40 zero-fill scratch ---
 f40_zfill:  equ 0xA6C3         ; request flags for the next bf_f21_core:
@@ -155,20 +151,18 @@ write_block: equ 0xA6C5        ; newly allocated block, also the F40 fill target
 f40_left:   equ 0xA6C7         ; records still to write
 f40_rec:    equ 0xA6C8         ; next absolute record in that block
 
-; --- F59 / F111 scratch ---
+; --- Parameter block / F59 / F111 / F99 scratch ---
+pb_buf:     equ 0xA6CA         ; 8 bytes: a parameter block read by read_pb
+f111_addr:  equ pb_buf         ; F111 text address
+f111_len:   equ pb_buf + 2     ; F111 text length
 f59_fcb:    equ 0xA6CA         ; FCB passed to F59
 f59_dest:   equ 0xA6CC         ; load address from FCB+21h
 f59_dma:    equ 0xA6CE         ; saved DMA address
-f111_addr:  equ 0xA880         ; F111 text address
-f111_len:   equ 0xA6D2         ; F111 text length
-f111_cb:    equ 0xA6D4         ; F111 control block pointer
 f99_target: equ 0xA6D6         ; F99 requested length in records
-f99_size:   equ 0xA6D8         ; F99 current length in records
-f99_pos:    equ 0xA6DA         ; F99 directory scan position
+f99_size:   equ 0xA6D8         ; file_size result: length in records
 f99_entry:  equ 0xA6DC         ; F99 current directory entry
-f99_blocks: equ 0xA6DE         ; F99 first alloc slot to free
 f99_newrc:  equ 0xA6DF         ; F99 record count for the cut extent
-f99_found:  equ 0xA6E0         ; F99 saw at least one extent
+f99_found:  equ 0xA6E0         ; file_size saw at least one extent
 
 ; Private SETDEF state (F120..F123). Not in the SCB — only reachable via
 ; our own BDOS functions. Default: no search path (current drive only),
@@ -179,14 +173,15 @@ bdos_order:     db 0           ; 0=COM→SUB, 1=SUB→COM, 2=COM only, 3=SUB onl
 
 ; Directory search state
 search_pos: equ 0xA6E1         ; Next directory entry to examine
-search_fcb: equ 0xA6E3         ; FCB being searched for
 last_dir_sec: equ 0xA6E5       ; Directory sector of last read_dir_entry (0xFF=invalid)
 last_dir_drv: equ 0xA6E6       ; Drive of last read_dir_entry cache (0xFF=invalid)
 free_entry: dw 0xFFFF          ; first reusable slot found by find_name
 dir_end:    dw 0xFFFF          ; first slot beyond all known entries for cached_drive
                                ; FFh in the high byte forces a full scan
 
-; Cached DPB values for current disk (avoid repeated pointer chasing)
+; Cached DPB values for current disk (avoid repeated pointer chasing).
+; select_drive fills these with block copies, so the order follows the DPB
+; (without EXM, AL0/AL1 and CKS) and then the DPH (DPB, CSV, ALV).
 cached_spt: equ 0xA6E7         ; Sectors per track
 cached_bsh: equ 0xA6E9         ; Block shift
 cached_blm: equ 0xA6EA         ; Block mask
@@ -194,14 +189,15 @@ cached_dsm: equ 0xA6EB         ; Max block number
 cached_drm: equ 0xA6ED         ; Max directory entry
 cached_off: equ 0xA6EF         ; Reserved track offset
 cached_dpb: equ 0xA6F1         ; Pointer to DPB
-cached_alv: equ 0xA6F3         ; Pointer to ALV
-cached_csv: equ 0xA6F5         ; Pointer to CSV
+cached_csv: equ 0xA6F3         ; Pointer to CSV
+cached_alv: equ 0xA6F5         ; Pointer to ALV
 cached_drive: equ 0xA6F7       ; Drive the cached_* above refer to (0xFF = none).
                                ; select_drive short-circuits when called for the
                                ; same drive, avoiding a full directory scan per
                                ; F20/F21/F33/F40 record. F13 invalidates it.
-cached_blk16: equ 0xA6F8       ; 1 = DSM > 255: eight 16-bit block numbers per
-                               ; extent, low byte first, instead of sixteen
+cached_blk16: equ cached_dsm + 1
+                               ; non-zero = DSM > 255: eight 16-bit block numbers
+                               ; per extent, low byte first, instead of sixteen
                                ; 8-bit ones (CP/M 3 16-bit block format).
 
 ; Scratch for the allocation-map loops (build_alv, F19, F99).
@@ -214,12 +210,10 @@ map_idx:    equ 0xA6FB         ; current block slot
 ; ==========================================================================
 
 bdos_entry:
-    ; lint-exempt: stack  ; handlers pop saved BC/DE; bdos_ret rebases SP
+    ; lint-exempt: stack  ; bdos_ret rebases SP
     ; SP is already set to bdos_stack by the common stub (bdos_stub).
     ; The common stub also saved the user's SP in saved_sp.
-    push bc                    ; Save function and parameter
-    push de
-
+    ; Handlers are entered with the caller's DE and BC.
     ld a, c
     ; --- Dispatch (compact table lookup) ---
     cp 51
@@ -228,49 +222,38 @@ bdos_entry:
     jr c, .mid
     cp 152
     jp z, bf_f152              ; parse filename
-    cp 124
-    jp z, bf_f124              ; private CCP helper: submit-file input
-    cp 125
-    jp z, bf_f125              ; private CCP helper: pending "!" command line
-    jp nc, bdos_eok            ; 126+: unsupported
     sub 99
-    add a, a
-    ld e, a
-    ld d, 0
+    cp 126 - 99
+    jp nc, bdos_eok            ; 126+: unsupported
     ld hl, dispatch_ext
-    add hl, de
-    ld a, (hl)
-    inc hl
-    ld h, (hl)
-    ld l, a
-    jp (hl)
+    jr .go
 .mid:
     ; 51..98: only a few are meaningful on this banked system.
     cp 59
     jp z, bf_f59                ; load overlay
     cp 60
     jp z, bdos_efail            ; F60: no hook claimed this parameter block
-    cp 98
-    jp z, bf_f98                ; clean up disc (CCP helper)
-    jp bdos_eok                 ; 51..58, 61..97: unused/no-op
+    jp bdos_eok                 ; 51..58, 61..98: unused/no-op. F98 (clean up
+                                ; disc) has nothing to purge: buffers are per-call
 .low:
+    ld hl, dispatch_low
+.go:
+    push de
     add a, a
     ld e, a
     ld d, 0
-    ld hl, dispatch_low
     add hl, de
     ld a, (hl)
     inc hl
     ld h, (hl)
     ld l, a
+    pop de
     jp (hl)
 
-; Function number -> handler.  Slots that the old linear chain let fall
-; through use bdos_eok (unknown/no-op) or bdos_efail (explicitly
-; unsupported).  Handlers pop the saved BC/DE themselves; bdos_ret
-; rebases SP, so the eok/efail stubs do not need to.
+; Function number -> handler.  Unknown functions and no-ops use bdos_eok,
+; explicitly unsupported ones bdos_efail.  F0 is a warm boot.
 dispatch_low:
-    dw bf_f00, bf_f01, bf_f02, bf_f03, bf_f04, bf_f05, bf_f06, bf_f07
+    dw fn_wboot, bf_f01, bf_f02, bf_f03, bf_f04, bf_f05, bf_f06, bf_f07
     dw bf_f08, bf_f09, bf_f10, bf_f11, bf_f12, bf_f13, bf_f14, bf_f15
     dw bf_f16, bf_f17, bf_f18, bf_f19, bf_f20, bf_f21, bf_f22, bf_f23
     dw bf_f24, bf_f25, bf_f26, bf_f27, bf_f28, bf_f29, bf_f30, bf_f31
@@ -283,16 +266,19 @@ dispatch_low:
     dw bf_f47
     dw bf_f48, bf_f49, bf_f50
 
-dispatch_ext:                             ; function 99..123
+dispatch_ext:                             ; function 99..125
     dw bf_f99, bdos_efail                 ; 99 truncate, 100 set label
     dw bdos_eok                           ; 101
     dw bdos_efail, bdos_efail             ; 102, 103
     dw bf_f104, bf_f105
     dw bdos_eok, bf_f107, bf_f108   ; 106, 107, 108
     dw bf_f109
-    dw bf_f110, bf_f111, bf_f112    ; 110, 111, 112
+    dw bf_f110, bf_f111
+    dw bdos_eok                     ; 112 list block: no printer is fitted
     dw bdos_eok, bdos_eok, bdos_eok, bdos_eok, bdos_eok, bdos_eok, bdos_eok  ; 113-119
     dw bf_f120, bf_f121, bf_f122, bf_f123
+    dw bf_f124, bf_f125             ; private CCP helpers
+    assert $ - dispatch_ext == 2 * (126 - 99), "dispatch_ext must cover 99..125"
 
 ; bdos_ret_a — return the 8-bit result in A: L = A, H = 0.  CP/M 3 hands
 ;   every result back as A = L and B = H (bdos_stub copies H to B), so a
@@ -310,11 +296,23 @@ bdos_ret_a:
     ; fall through
 
 ; @proc bdos_ret
+; @param %result:u16 hl
 ; @out   hl
 ; @out   a
 ; @clobbers af,bc,de,hl
 ; @end
+; bdos_ret — return the 16-bit result in HL, with A = L.
 bdos_ret:
+    ld a, l
+    ; fall through
+
+; @proc bdos_ret_raw
+; @out   hl
+; @out   a
+; @clobbers af,bc,de,hl
+; @end
+; bdos_ret_raw — bdos_ret for the calls whose A is not L (F50, F105).
+bdos_ret_raw:
     ; Return to common stub (bdos_stub).
     ; The CALL from bdos_stub pushed its return address at bdos_stack - 2.
     ; Reset SP to that point regardless of what BDOS functions pushed/popped.
@@ -343,182 +341,76 @@ bdos_eok:
 
 
 ; ==========================================================================
-; Return helpers for the multi-sector wrappers
+; Helpers shared by the function handlers
 ; ==========================================================================
 
-; bdos_exit — return to the caller of a record core, or to the user
-;   In:  A, HL = BDOS result already set
-;   Out: nothing (returns to the wrapper, or to bdos_stub)
-; @proc bdos_exit
-; @out   a
-; @out   hl
-; @clobbers af
-; @end
-bdos_exit:
-    ; lint-exempt: stack  ; two exit paths by design
-    push af
-    ld a, (ms_active)
-    or a
-    jr z, .full
-    pop af
-    ret                        ; back to multi_read/multi_write/F59
-.full:
-    pop af
-    jr bdos_ret
-
-; @proc bdos_eok_x
-; @out   a
-; @out   hl
-; @clobbers af
-; @end
-bdos_eok_x:
-    xor a
-    ld l, a
-    ld h, a
-    jr bdos_exit
-
-; @proc bdos_efail_x
-; @out   a
-; @out   hl
-; @clobbers af
-; @end
-bdos_efail_x:
-    ld a, 0xFF
-    ld l, a
-    ld h, 0
-    jr bdos_exit
-
-
-; ==========================================================================
-; F44 multi-sector transfer (F20/F21)
-; ==========================================================================
-;
-; F44 stores a count (1..128) in the SCB.  Each F20/F21 call then moves up
-; to that many 128-byte records.  With a count above 1 the DMA advances by
-; 128 per record, as CP/M 3 specifies; a count of 1 keeps the CP/M 2.2
-; fixed-buffer behaviour.  H reports how many records actually moved, so a
-; short transfer at EOF or a disk-full error is visible to the caller.
-; CP/M 3 permits short transfers; this implementation completes the whole
-; count when the data is available.  128 is a full 16K buffer, the largest
-; the range allows and the count DRI PIP asks for; Z80ASM asks for 8 and gets
-; its whole source block in one call.
-
-; @proc multi_read
-; @param %fcb:u16 de
-; @out   a
-; @out   hl
+; @proc read_pb
+; @param %pb:u16    de
 ; @clobbers af,bc,de,hl
 ; @end
-multi_read:
-    ; lint-exempt: stack  ; returns through bdos_ret
-    ld (ms_fcb), de
-    call multi_init
-    ld a, 1
-    ld (ms_active), a
-.mr_loop:
-    ld de, (ms_fcb)
-    call f20_body
-    or a
-    jr nz, .mr_stop
-    call multi_record_done
-    jr c, .mr_loop
-    xor a
-    jr .mr_ret
-.mr_stop:
-    ; A = 1 (EOF) or 0xFF (error); H then reports the records moved.
-.mr_ret:
-    ld b, a
-    xor a
-    ld (ms_active), a
-    ld a, (ms_done)
-    ld h, a
-    ld l, 0
-    ld a, b
-    or a
-    jr nz, .mr_has_count
-    ld h, a                    ; success: H is the error field, so zero
-.mr_has_count:
-    ld a, b
-    cp 1
-    jr nz, .mr_chk_err
-    ; EOF must report dcnt = 1 in L whatever the count, because L is what
-    ; the caller reads as the status: PIP does "retcodes(diskrd(...))" and
-    ; then "if dcnt <> 0 ... end of file".  With L = 0 on a short final
-    ; read PIP saw success, kept reading past EOF and built a file far
-    ; larger than the source, so its [V] verify then compared records that
-    ; were never written.  H stays the records moved, as CP/M 3 specifies.
-    ld l, 1
-    jr .mr_status
-.mr_chk_err:
-    cp 0xFF
-    jr nz, .mr_status
-    ld h, 0xFF
-    ld l, 0xFF
-.mr_status:
-    ld a, b
-    jr bdos_ret
+; read_pb — Copy an 8-byte parameter block from the TPA to pb_buf.
+;   A shorter block just brings along the bytes behind it.
+read_pb:
+    ex de, hl
+    ld de, pb_buf
+    ld bc, 8
+    jp copy_from_user
 
-; @proc multi_write
-; @param %fcb:u16 de
-; @out   a
+; @proc set_user_dma
+; @param %dma:u16   hl
+; @clobbers
+; @end
+; set_user_dma — Set the program's DMA address, and the SCB's copy of it.
+set_user_dma:
+    ld (bdos_dma), hl
+    ld (scb_dma), hl
+    ret
+
+; @proc fill_mem
+; @param %byte:u8   a
+; @param %count:u8  b
+; @param %dst:u16   hl
 ; @out   hl
-; @clobbers af,bc,de,hl
+; @clobbers b
 ; @end
-multi_write:
-    ; lint-exempt: stack  ; returns through bdos_ret
-    ld (ms_fcb), de
-    call multi_init
-    ld a, 1
-    ld (ms_active), a
-.mw_loop:
-    ld de, (ms_fcb)
-    call f21_body
-    or a
-    jr nz, .mw_stop
-    call multi_record_done
-    jr c, .mw_loop
-    xor a
-    jr .mw_ret
-.mw_stop:
-.mw_ret:
-    ld b, a
-    xor a
-    ld (ms_active), a
-    ld a, (ms_done)
-    ld h, a
-    ld l, 0
-    ld a, b
-    or a
-    jr nz, .mw_failed
-    ld h, a                    ; success: H is the error field, so zero
-    jr .mw_status
-.mw_failed:
-    ld l, b                    ; H = the records moved before the error
-.mw_status:
-    ld a, b
-    jp bdos_ret
+; fill_mem — Store A at HL, B times (0 = 256). Flags are kept.
+fill_mem:
+    ld (hl), %byte
+    inc hl
+    djnz fill_mem
+    ret
 
-; multi_init - Seed the per-call record counters from the SCB
-;   Out: ms_left = count (at least 1), ms_done = 0
-;   Clobbers: AF
-; @proc multi_init
-; @clobbers af
+; @proc bit_mask
+; @param %bit:u8    a
+; @out   de
+; @clobbers af,b
 ; @end
-multi_init:
-    ld a, (scb_multi)
-    or a
-    jr nz, .mi_ok
-    ld a, 1
-.mi_ok:
-    ld (ms_left), a
-    xor a
-    ld (ms_done), a
-    ld (ms_adv), a             ; assume a fixed buffer
-    ld a, (ms_left)
-    cp 1
-    ret z                      ; count 1: do not advance the DMA
-    ld a, 1
-    ld (ms_adv), a
+; bit_mask — DE = 1 << A (A = 0-15): a drive's bit in a drive vector.
+bit_mask:
+    ld b, %bit
+    inc b
+    ld de, 0
+    scf
+.shift:
+    rl e
+    rl d
+    djnz .shift
+    ret
+
+; @proc or_vec
+; @param %vec:u16   hl
+; @param %mask:u16  de
+; @clobbers af,hl
+; @end
+; or_vec — Set the bits of DE in the word at HL.
+or_vec:
+    ld a, (hl)
+    or e
+    ld (hl), a
+    inc hl
+    ld a, (hl)
+    or d
+    ld (hl), a
     ret
 
 ; multi_record_done - Account for one transferred record
@@ -531,26 +423,23 @@ multi_init:
 ; @clobbers af,de,hl
 ; @end
 multi_record_done:
-    ld a, (ms_done)
-    inc a
-    ld (ms_done), a
-    ld a, (ms_left)
-    dec a
-    ld (ms_left), a
+    ld hl, ms_done
+    inc (hl)
     ld a, (ms_adv)
     or a
     jr z, .mrd_no_dma
     ld hl, (bdos_dma)
     ld de, 128
     add hl, de
-    ld (bdos_dma), hl
-    ld (scb_dma), hl
+    call set_user_dma
 .mrd_no_dma:
-    ld a, (ms_left)
-    or a
+    ld hl, ms_left
+    or a                       ; carry clear, for the last record
+    dec (hl)
     ret z
     scf
     ret
+
 
 
 ; ==========================================================================
@@ -560,6 +449,35 @@ multi_record_done:
 
 CON_MODE_PAGE    equ 0x01
 CON_MODE_DISPLAY equ 0x02
+
+; @proc bdos_con_out_text
+;   F9/F111 only, in system mode. Keep rendering the visible window while
+;   tracking automatic page changes separately. Finish before ESC so the
+;   parser can change modes, attributes or cursor position immediately.
+; @param %char:u8 c
+; @clobbers af,bc,de,hl,ix
+; @end
+bdos_con_out_text:
+    ld a, (mode80)
+    or a
+    jr z, bdos_con_out
+    ld a, (lg_pending)
+    or a
+    jr nz, .active
+    ld a, (esc_state)
+    or a
+    jr nz, bdos_con_out
+    ld a, (lg_off)
+    or 0x80
+    ld (lg_pending), a
+.active:
+    ld a, c
+    cp 0x1B
+    jr nz, bdos_con_out
+    push bc
+    call _lg_flush
+    pop bc
+    ; fall through
 
 ; bdos_con_out — BIOS con_out with optional page-break pause
 ;   In: C = char
@@ -571,34 +489,29 @@ CON_MODE_DISPLAY equ 0x02
 bdos_con_out:
     ld a, c
     cp 0x0A
-    jp nz, con_out             ; only LFs drive the page counter
+    jr nz, .out                ; only LFs drive the page counter
     ld a, (subin_active)
     or a
-    jp nz, con_out             ; a program is being fed: never page-pause
+    jr nz, .out                ; a program is being fed: never page-pause
     ld a, (con_mode)
     and CON_MODE_PAGE
-    jr z, .unpaged             ; paging disabled → emit, keep the count at 0
+    jr z, .count               ; paging disabled: keep the count at 0, so lines
+                               ; printed unpaged don't make the next paged one pause
     ld a, (bdos_page_row)
     ld hl, scb_conpage
     cp (hl)                    ; A < conpage (page not full)?
-    jr c, .tick
-    ; Page is full.  Emit this LF first so the prompt lands on a fresh row:
-    ; printing it before the LF would overwrite the line that was just
-    ; written when the prompt is erased.
-    ld c, 0x0A
-    call con_out
-    jr bdos_page_pause       ; page full → pause (resets counter)
-.unpaged:
-    ld (bdos_page_row), a      ; A = 0: lines printed unpaged must not make
-                               ; the next paged line pause at once
-    ld c, 0x0A
-    jp con_out
-.tick:
-    ld a, (bdos_page_row)
+    jr nc, .full
     inc a
+.count:
     ld (bdos_page_row), a
-    ld c, 0x0A
+.out:
     jp con_out
+.full:
+    ; Emit this LF first so the prompt lands on a fresh row: printing it
+    ; before the LF would overwrite the line that was just written when the
+    ; prompt is erased.
+    call con_out
+    ; fall through: pause (resets the counter)
 
 ; bdos_page_pause — show "-- More --", wait for key, erase, reset counter
 ;   Clobbers: AF, BC, DE, HL, IX
@@ -608,48 +521,23 @@ bdos_con_out:
 bdos_page_pause:
     call _lg_flush             ; prompt and keyboard input need the real page
     ld hl, bdos_pause_msg
-.msg_loop:
-    ld a, (hl)
-    or a
-    jr z, .wait_key
-    ld c, a
-    push hl
-    call con_out
-    pop hl
-    inc hl
-    jr .msg_loop
-.wait_key:
+    call print_str
     call con_in
     cp 0x03                    ; Ctrl-C aborts to warm boot
     jp z, fn_wboot
-    ; Erase prompt: CR, ESC, 'K' (clear to end of line)
-    ld c, 0x0D
-    call con_out
-    ld c, 0x1B
-    call con_out
-    ld c, 'K'
-    call con_out
+    ld hl, bdos_pause_erase
+    call print_str
     xor a
     ld (bdos_page_row), a
     ret
 
-bdos_pause_msg: db 'Press RETURN to continue.', 0
+bdos_pause_msg:   db 'Press RETURN to continue.', 0
+bdos_pause_erase: db 0x0D, 0x1B, 'K', 0     ; CR, clear to end of line
 
 
 ; ==========================================================================
 ; Console functions (F0-F12)
 ; ==========================================================================
-
-; F0: System Reset (warm boot)
-; @proc bf_f00
-; @param %param:u16 de
-; @param %func:u8   c
-; @clobbers af,bc,de,hl
-; @end
-bf_f00:
-    pop de
-    pop bc
-    jp fn_wboot
 
 ; @proc bf_f01
 ; @param %param:u16 de
@@ -659,8 +547,6 @@ bf_f00:
 ; @clobbers af,bc,de,hl,ix
 ; @end
 bf_f01:
-    pop de
-    pop bc
     xor a
     ld (bdos_page_row), a      ; input resets paging context
     call con_in
@@ -678,8 +564,6 @@ bf_f01:
 ; @clobbers af,bc,de,hl,ix
 ; @end
 bf_f02:
-    pop de
-    pop bc
     ld c, e
     call bdos_con_out
     jp bdos_eok
@@ -688,15 +572,11 @@ bf_f02:
 ;   Out: A = character from aux device
 ;   For now, returns 0x1A (Ctrl-Z / EOF) since we have no aux device
 ; @proc bf_f03
-; @param %param:u16 de
-; @param %func:u8   c
 ; @out   a
 ; @out   hl
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f03:
-    pop de
-    pop bc
     ld a, 0x1A
     jp bdos_ret_a
 
@@ -711,8 +591,6 @@ bf_f03:
 ; @clobbers af,bc,de,hl,ix
 ; @end
 bf_f04:
-    pop de
-    pop bc
     ld c, e
     call aux_out
     jp bdos_eok
@@ -728,8 +606,6 @@ bf_f04:
 ; @clobbers af,bc,de,hl,ix
 ; @end
 bf_f05:
-    pop de
-    pop bc
     ld c, e
     call list_out
     jp bdos_eok
@@ -742,37 +618,30 @@ bf_f05:
 ; @clobbers af,bc,de,hl,ix
 ; @end
 bf_f06:
-    pop de
-    pop bc
     ld a, e
-    cp 0xFF
-    jr z, .input
-    cp 0xFE
-    jr z, .status
-    cp 0xFD
-    jr z, .wait
+    inc a
+    jr z, .input               ; FFh
+    inc a
+    jp z, bf_f11               ; FEh: status
+    inc a
+    jr z, .wait                ; FDh
     ld c, e
     call con_out               ; direct I/O bypasses BDOS pagination
     jp bdos_eok
 .input:
-    xor a
-    ld (bdos_page_row), a
     call con_status
     or a
     jr z, .none
-    call con_in
-.none:
-    jp bdos_ret_a
 ; E=FDh: wait for a character and return it without echoing (CP/M 3).
 ; "Press any key" prompts use this, so returning 0 here would look like a
 ; keypress and the program would carry straight on.
 .wait:
     xor a
-    ld (bdos_page_row), a
+    ld (bdos_page_row), a      ; input resets paging context
     call con_in
     jp bdos_ret_a
-.status:
-    call con_status
+.none:
+    ld (bdos_page_row), a      ; A = 0
     jp bdos_ret_a
 
 ; F7: Auxiliary input status (CP/M 3).  A = L = 0FFh when a character is
@@ -786,8 +655,6 @@ bf_f06:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f07:
-    pop de
-    pop bc
     call aux_in_status
     jp bdos_ret_a
 
@@ -801,28 +668,22 @@ bf_f07:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f08:
-    pop de
-    pop bc
     call aux_out_status
     jp bdos_ret_a
 
 ; F9: Print up to out_delim. Finish any automatic 24x80 flip before return.
 ; @proc bf_f09
 ; @param %str:u16   de
-; @param %func:u8   c
 ; @out   a
 ; @clobbers af,bc,de,hl,ix
 ; @end
 bf_f09:
-    pop de
-    pop bc
 .ploop:
-    call read_user_byte(de) preserving %func        ; A = byte at (DE) in TPA
-    ld b, a
+    call read_user_byte(de)    ; A = byte at (DE) in TPA
+    ld c, a
     ld a, (out_delim)
-    cp b
+    cp c
     jr z, .done
-    ld c, b
     push de
     call bdos_con_out_text
     pop de
@@ -861,8 +722,7 @@ bf_f09:
 ; @clobbers af,bc,de,hl,ix
 ; @end
 bf_f10:
-    pop de
-    pop bc
+    ; lint-exempt: stack  ; the key handlers return to .loop
     call drop_directory_sector ; F10_WORK borrows 9E00
     xor a
     ld (bdos_page_row), a
@@ -881,11 +741,7 @@ bf_f10:
     jr nz, .loop
     inc de
     call read_user_byte        ; A = buffer[1], the initial line's length
-    ld hl, f10_max
-    cp (hl)
-    jr c, .pre_len
-    ld a, (hl)
-.pre_len:
+    call f10_clip              ; no more than the buffer holds
     ld (f10_len), a
     inc de
     ex de, hl                  ; HL = &buffer[2] in the TPA
@@ -897,51 +753,70 @@ bf_f10:
     call f10_to_end
 .loop:
     call con_in
-    cp 0x0D
-    jp z, .done
-    cp 0x7F
-    jp z, .bs
+    ld hl, .loop
+    push hl                    ; the key handlers return here
+    ld hl, .keys
+    ld b, (.keys_end - .keys) / 3
+.find:
+    cp (hl)
+    inc hl
+    jr z, .key
+    inc hl
+    inc hl
+    djnz .find
     cp 0x20
     jr nc, .ins
-    cp 0x08
-    jr z, .bs
-    cp 0x01
-    jp z, .left
-    cp 0x06
-    jp z, .right
-    cp 0x02
-    jp z, .home
-    cp 0x07
-    jp z, .delc
-    cp 0x0B
-    jp z, .kill
-    cp 0x18
-    jp z, .cut
-    cp 0x15
-    jp z, .discard
-    cp 0x12
-    jp z, .retype
-    cp 0x17
-    jp z, .recall
-    cp 0x1F
-    jp z, .recall
-    cp 0x03
-    jp z, .ctlc
-    cp 0x1B
-    jr nz, .loop
+    ret                        ; any other control character
+.key:
+    ld c, (hl)
+    inc hl
+    ld h, (hl)
+    ld l, c
+    jp (hl)                    ; A = the key
+
+.keys:
+    db 0x0D
+    dw .done
+    db 0x7F
+    dw .bs
+    db 0x08
+    dw .bs
+    db 0x01
+    dw f10_left
+    db 0x06
+    dw .right
+    db 0x02
+    dw .home
+    db 0x07
+    dw f10_del_at
+    db 0x0B
+    dw .kill
+    db 0x18
+    dw .cut
+    db 0x15
+    dw .discard
+    db 0x12
+    dw .retype
+    db 0x17
+    dw .recall
+    db 0x1F
+    dw .recall
+    db 0x03
+    dw .ctlc
     ; Let ESC reach the screen: the +3 manual changes screen size and
     ; colours by typing BREAK (ESC) sequences at the command prompt.  The
     ; characters that follow are echoed and also enter the command line,
     ; exactly as the manual describes.
-    call f10_putc
-    jr .loop
+    db 0x1B
+    dw f10_putc
+.keys_end:
 
 .ins:
     ld c, a                    ; C = character
     ld a, (f10_len)
     ld hl, f10_max
     cp (hl)
-    jr nc, .loop               ; the buffer is full
+    ret nc                     ; the buffer is full
     ld e, a                    ; E = length
     ld a, (f10_pos)
     ld b, a                    ; B = cursor
@@ -969,65 +844,50 @@ bf_f10:
     ld hl, f10_pos
     inc (hl)
     ld e, 0
-    call f10_redraw            ; the rest of the line moves right
-    jp .loop
+    jp f10_redraw              ; the rest of the line moves right
 
 .bs:
     call f10_left
-    jp z, .loop                ; already at the start
-    call f10_del_at
-    jp .loop
-
-.left:
-    call f10_left
-    jp .loop
+    ret z                      ; already at the start
+    jp f10_del_at
 
 .right:
     ld a, (f10_pos)
     ld hl, f10_len
     cp (hl)
-    jp nc, .loop
+    ret nc
     ld l, a
     ld h, F10_WORK >> 8
     ld a, (hl)
     call f10_putc              ; stepping right reprints the character
     ld hl, f10_pos
     inc (hl)
-    jp .loop
+    ret
 
 .home:
     ld a, (f10_pos)
     or a
-    jr z, .home_end
+    jp z, f10_to_end
     ld b, a
     xor a
     ld (f10_pos), a
-    call f10_bs
-    jp .loop
-.home_end:
-    call f10_to_end
-    jp .loop
-
-.delc:
-    call f10_del_at
-    jp .loop
+    jp f10_bs
 
 .kill:
     ld a, (f10_pos)
     ld b, a
     ld a, (f10_len)
     sub b
-    jp z, .loop
+    ret z
     ld e, a                    ; blank what was after the cursor
     ld a, b
     ld (f10_len), a
-    call f10_redraw
-    jp .loop
+    jp f10_redraw
 
 .cut:
     ld a, (f10_pos)
     or a
-    jp z, .loop
+    ret z
     ld e, a                    ; E = characters removed
     ld b, a
     call f10_bs                ; back to the start
@@ -1046,15 +906,14 @@ bf_f10:
 .cut_moved:
     xor a
     ld (f10_pos), a
-    call f10_redraw
-    jp .loop
+    jp f10_redraw
 
 .discard:
     call f10_hash
     xor a
     ld (f10_len), a
     ld (f10_pos), a
-    jp .loop
+    ret
 
 .retype:
     call f10_hash
@@ -1069,21 +928,16 @@ bf_f10:
     ld a, (f10_len)
     sub b
     ld b, a
-    call f10_bs                ; back to where the cursor was
-    jp .loop
+    jp f10_bs                  ; back to where the cursor was
 
 .recall:
     ld a, (f10_len)
     or a
     jr nz, .recall_end
     ld a, (F10_HIST)
-    ld hl, f10_max
-    cp (hl)
-    jr c, .recall_len
-    ld a, (hl)
-.recall_len:
+    call f10_clip
     or a
-    jp z, .loop
+    ret z
     ld (f10_len), a
     ld c, a
     ld b, 0
@@ -1091,15 +945,14 @@ bf_f10:
     ld de, F10_WORK
     ldir
 .recall_end:
-    call f10_to_end
-    jp .loop
+    jp f10_to_end
 
 .ctlc:
     ; ^C reboots only on an empty line, as in CP/M 3; mid-line it is
     ; ignored, so a stray ^C does not throw away a half-typed command.
     ld a, (f10_len)
     or a
-    jp nz, .loop
+    ret nz
     ld a, '^'
     call f10_putc
     ld a, 'C'
@@ -1130,6 +983,19 @@ bf_f10:
     call nz, copy_to_user
     call f10_crlf
     jp bdos_eok
+
+; f10_clip — A = the smaller of A and the buffer's size
+; @proc f10_clip
+; @param %len:u8 a
+; @out   a
+; @clobbers af,hl
+; @end
+f10_clip:
+    ld hl, f10_max
+    cp (hl)
+    ret c
+    ld a, (hl)
+    ret
 
 ; f10_putc — Echo one character, keeping BC, DE and HL
 ; @proc f10_putc
@@ -1288,8 +1154,6 @@ f10_del_at:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f11:
-    pop de
-    pop bc
     call con_status
     jp bdos_ret_a
 
@@ -1301,10 +1165,7 @@ bf_f11:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f12:
-    pop de
-    pop bc
     ld hl, 0x0031              ; CP/M 3.1, H=0 (CP/M system type, not MP/M)
-    ld a, l
     jp bdos_ret
 
 
@@ -1315,19 +1176,18 @@ bf_f12:
 ; logout_floppies — forget the detected format of the selected drives
 ;   In:       DE = drive vector (bit 0 = A:, bit 1 = B:)
 ;   Out:      the matching drives' fdc_detected flags cleared
-;   Clobbers: AF
+;   Clobbers: AF, HL
 logout_floppies:
+    ld hl, fdc_detected
     ld a, e
-    and 1
-    jr z, .no_a
-    xor a
-    ld (fdc_detected), a
+    rra
+    jr nc, .no_a
+    ld (hl), 0
 .no_a:
-    ld a, e
-    and 2
-    ret z
-    xor a
-    ld (fdc_detected + 1), a
+    inc hl                     ; fdc_detected + 1
+    rra
+    ret nc
+    ld (hl), 0
     ret
 
 ; F13: Reset disk system
@@ -1342,25 +1202,22 @@ logout_floppies:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f13:
-    pop de
-    pop bc
     ; The media may have changed while the drives were logged out, so let
     ; the next login probe the disc again instead of trusting the cached
     ; XDPB.
     ld de, 0xFFFF
     call logout_floppies
-    xor a
-    ld (cur_disk), a
     ld hl, 0
     ld (login_vec), hl
     ld (ro_vec), hl
-    ld hl, 0x0080
-    ld (bdos_dma), hl
-    ld (scb_dma), hl
+    ld l, 0x80
+    call set_user_dma
+    xor a
+    ld (cur_disk), a
     ; F44's multi-sector count is per-program state; a program that leaves
     ; it above 1 would make the next F_READ/F_WRITE transfer several
     ; records into a one-record buffer.  Reset it with the disk system.
-    ld a, 1
+    inc a
     ld (scb_multi), a
     ; Invalidate the drive cache so the select_drive below actually does
     ; the sel_disk + DPB refetch + ALV rebuild (disc may have changed).
@@ -1371,10 +1228,7 @@ bf_f13:
     ; a clean reset does not lose a pending write; a real disc change
     ; should be done while no writes are pending.
     call flush_deblock
-    ld a, 0xFF
-    ld (last_dir_sec), a
-    ld (last_dir_drv), a
-    call deblock_invalidate     ; drop the cached sector (A = 0 after)
+    call deblock_invalidate     ; drop the cached sectors and directory
 
     ; The CCP resets on every warm start. Leave virtual B: in the drive
     ; and defer the A: login to its first actual use in that case.
@@ -1402,8 +1256,6 @@ bf_f14:
     ; op (fn 15, 17, 19, etc.) will call select_drive and pick up the
     ; DPH/DPB/ALV for the new drive then.  A drive with no DPH at all is
     ; refused here (A = 0FFh, H = 4: invalid drive), leaving cur_disk.
-    pop de
-    pop bc
     ld a, e
     cp 16
     jr nc, .f14_bad
@@ -1420,9 +1272,7 @@ bf_f14:
     ld (cur_disk), a
     jp bdos_eok
 .f14_bad:
-    ld a, 0xFF
-    ld l, a
-    ld h, 4                    ; invalid drive
+    ld hl, 0x04FF              ; A = FFh, H = 4: invalid drive
     jp bdos_ret
 
 ; F24: Return login vector
@@ -1434,10 +1284,7 @@ bf_f14:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f24:
-    pop de
-    pop bc
     ld hl, (login_vec)
-    ld a, l
     jp bdos_ret
 
 ; F25: Return current disk
@@ -1449,8 +1296,6 @@ bf_f24:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f25:
-    pop de
-    pop bc
     ld a, (cur_disk)
     jp bdos_ret_a
 
@@ -1462,10 +1307,8 @@ bf_f25:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f26:
-    pop de
-    pop bc
-    ld (bdos_dma), de
-    ld (scb_dma), de
+    ex de, hl
+    call set_user_dma
     jp bdos_eok                 ; defined result (SETDMA has no return value)
 
 ; F27: Get allocation vector
@@ -1477,19 +1320,11 @@ bf_f26:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f27:
-    pop de
-    pop bc
     ; Refresh cached_* for the current drive; F14 deliberately does not
     ; select, so the last file operation may belong to another drive.
-    ld a, (cur_disk)
-    call select_drive
-    jr c, .f27_err
+    call select_cur_drive
+    jp c, bdos_eok              ; HL = 0
     ld hl, (cached_alv)
-    ld a, l
-    jp bdos_ret
-.f27_err:
-    ld hl, 0
-    xor a
     jp bdos_ret
 
 ; F28: Write Protect Disk
@@ -1504,27 +1339,10 @@ bf_f27:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f28:
-    pop de
-    pop bc
     ld a, (cur_disk)
-    ld b, a
-    ld de, 1
-    inc b
-.shift:
-    dec b
-    jr z, .done
-    sla e
-    rl d
-    jr .shift
-.done:
-    ld hl, (ro_vec)
-    ld a, l
-    or e
-    ld l, a
-    ld a, h
-    or d
-    ld h, a
-    ld (ro_vec), hl
+    call bit_mask
+    ld hl, ro_vec
+    call or_vec
     jp bdos_eok
 
 ; F29: Get read-only vector
@@ -1536,10 +1354,7 @@ bf_f28:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f29:
-    pop de
-    pop bc
     ld hl, (ro_vec)
-    ld a, l
     jp bdos_ret
 
 ; F30: Set File Attributes
@@ -1554,23 +1369,13 @@ bf_f29:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f30:
-    pop de
-    pop bc
-    ; Select drive from FCB (or cur_disk if FCB[0]=0). Don't touch cur_disk.
-    call setup_select_fcb(de)
-    jr c, .f30_not_found       ; invalid drive → not found
-    call is_fcb_readonly
-    jr nz, .f30_not_found      ; read-only → not found
+    call open_rw
 
     ; Scan directory for matching entries
     ld de, 0
-    ld bc, 0                   ; B = found flag, C = don't-care
+    ld b, d                    ; B = found flag
 .f30_scan:
-    push de
-    push bc
     call read_dir_entry
-    pop bc
-    pop de
     jr c, .f30_done
 
     push de
@@ -1607,16 +1412,29 @@ bf_f30:
 .f30_not_found:
     jp bdos_efail
 
-; F30 and F99 compare an exact name across all extents of this user.
+; F30, F35 and F99 compare an exact name across all extents of a user.
 ; @proc match_user_file
 ; @param %entry:u16 de
 ; @out zero
 ; @clobbers af,bc,hl
 ; @end
+; match_user_file — Z if the entry belongs to the current user's FCB file
 match_user_file:
+    ld a, (cur_user)
+    ld c, a
+    ; fall through
+
+; @proc match_file
+; @param %entry:u16 de
+; @param %user:u8   c
+; @out zero
+; @clobbers af,b,hl
+; @end
+; match_file — the same for user C
+match_file:
     push de
     ex de, hl
-    ld a, (cur_user)
+    ld a, c
     cp (hl)
     jr nz, .done
     inc hl
@@ -1643,18 +1461,10 @@ match_user_file:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f31:
-    pop de
-    pop bc
     ; Make sure cached_dpb belongs to cur_disk (F14 does not select).
-    ld a, (cur_disk)
-    call select_drive
-    jr c, .f31_err
+    call select_cur_drive
+    jp c, bdos_eok             ; HL = 0
     ld hl, (cached_dpb)
-    ld a, l
-    jp bdos_ret
-.f31_err:
-    ld hl, 0
-    xor a
     jp bdos_ret
 
 ; F32: Get/Set user code
@@ -1666,8 +1476,6 @@ bf_f31:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f32:
-    pop de
-    pop bc
     ld a, e
     cp 0xFF
     jr z, .get
@@ -1686,8 +1494,6 @@ bf_f32:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f37:
-    pop de
-    pop bc
     ; These drives are about to be logged out; force a fresh format probe
     ; when they are logged in again.
     call logout_floppies
@@ -1754,122 +1560,80 @@ select_drive:
     pop ix
     ret
 
-.select_body:
-    ; Check if already logged in
-    ld e, 0                    ; E=0: not logged in yet
-    ld hl, (login_vec)
-    ld b, a
-    inc b
-.shift:
-    srl h
-    rr l
-    djnz .shift
-    bit 0, l
-    jr z, .do_login
-    ld e, 1                    ; Already logged in
-.do_login:
-    push bc                    ; save drive in C — sel_disk clobbers BC on first-login
-    call sel_disk              ; first selection also probes the geometry
-    pop bc
-    ld a, h
-    or l
-    jr z, .sb_err
-    push hl                    ; keep this DPH while updating login_vec
-
-    ; Mark drive as logged in (C = drive, preserved)
-    ld a, c
-    ld b, a
-    ld de, 1
-    inc b
-.shift2:
-    dec b
-    jr z, .done_shift
-    sla e
-    rl d
-    jr .shift2
-.done_shift:
+.select_body:                  ; A = C = drive
+    call bit_mask              ; DE = this drive's bit
+    push de
     ld hl, (login_vec)
     ld a, l
-    or e
+    and e
     ld l, a
     ld a, h
-    or d
-    ld h, a
-    ld (login_vec), hl
+    and d
+    or l
+    ld e, 0                    ; E=0: not logged in yet
+    jr z, .do_login
+    inc e                      ; Already logged in
+.do_login:
+    call sel_disk              ; first selection also probes the geometry
+    pop de                     ; DE = drive bit
+    ld a, h
+    or l
+    scf
+    ret z                      ; no DPH: CF=1 → invalid drive
 
+    push hl                    ; keep this DPH while updating login_vec
+    ld hl, login_vec
+    call or_vec                ; mark the drive as logged in
     pop hl
 
     ; CP/M 3 DPH: XLT(2), scratch(9), MF(1), DPB(2) at +12, CSV(2) at +14,
     ; ALV(2) at +16, then DIRBCB, DTABCB, HASH and HBANK (unused here)
     ld de, 12                  ; Offset to DPB pointer
     add hl, de
-    ld e, (hl)
-    inc hl
-    ld d, (hl)                 ; DE = DPB address
-    inc hl
-    ld (cached_dpb), de
-    ld e, (hl)
-    inc hl
-    ld d, (hl)                 ; DE = CSV address
-    inc hl
-    ld (cached_csv), de
-    ld e, (hl)
-    inc hl
-    ld d, (hl)                 ; DE = ALV address
-    ld (cached_alv), de
+    ld de, cached_dpb
+    ld bc, 6
+    ldir                       ; DPB, CSV and ALV pointers
 
-    ; Cache DPB fields
+    ; Cache DPB fields (BC = 0 after each LDIR)
     ld hl, (cached_dpb)
-    ld e, (hl)
-    inc hl
-    ld d, (hl)
-    inc hl
-    ld (cached_spt), de        ; SPT
-    ld a, (hl)
-    inc hl
-    ld (cached_bsh), a         ; BSH
-    ld a, (hl)
-    inc hl
-    ld (cached_blm), a         ; BLM
+    ld de, cached_spt
+    ld c, 4
+    ldir                       ; SPT, BSH, BLM
     inc hl                     ; Skip EXM
-    ld e, (hl)
-    inc hl
-    ld d, (hl)
-    inc hl
-    ld (cached_dsm), de        ; DSM
-    ; 16-bit block numbers when DSM > 255 (CP/M 3 16-bit block format).
-    ld a, d
-    or a
-    ld a, 0
-    jr z, .dsm_is_8bit
-    ld a, 1
-.dsm_is_8bit:
-    ld (cached_blk16), a
-    ld e, (hl)
-    inc hl
-    ld d, (hl)
-    inc hl
-    ld (cached_drm), de        ; DRM
-    inc hl
-    inc hl                     ; Skip AL0, AL1
-    inc hl
-    inc hl                     ; Skip CKS
-    ld e, (hl)
-    inc hl
-    ld d, (hl)
-    ld (cached_off), de        ; OFF
+    ld c, 4
+    ldir                       ; DSM (its high byte is cached_blk16), DRM
+    ld c, 4
+    add hl, bc                 ; Skip AL0, AL1, CKS
+    ld c, 2
+    ldir                       ; OFF
 
     ; Build allocation vector from directory on this (first) login. select_drive's
     ; short-circuit means we only reach here when this drive isn't already cached,
     ; so doing build_alv here is correct and not hot-pathed.
     call build_alv
-
-    xor a                      ; CF=0 → success (also A=0)
+    xor a                      ; CF=0 → success
     ret
 
-.sb_err:
-    scf                        ; CF=1 → invalid drive
-    ret
+
+; ==========================================================================
+; @proc open_rw
+; @param %fcb:u16 de
+; @out   ix
+; @clobbers af,bc,de,hl,iy
+; @end
+; open_rw — setup_select_fcb for the functions that change the directory.
+;   An invalid or read-only drive ends the function with 00FFh, unless
+;   ro_error aborts to the CCP first.
+;   In:  DE = FCB in the TPA
+;   Out: IX = fcb_buf, drive selected and writable
+open_rw:
+    call setup_select_fcb(de)
+    jr c, .refused
+    call is_fcb_readonly
+    ret z
+.refused:
+    jp bdos_efail
+
 
 
 ; ==========================================================================
@@ -1897,14 +1661,23 @@ setup_select_fcb:
 ;   Out: CF=0 success, CF=1 invalid drive
 ;   Clobbers: AF, BC, DE, HL (IX preserved by select_drive)
 select_fcb_drive:
+    call fcb_drive
+    jr select_drive
+
+
+; ==========================================================================
+; @proc fcb_drive
+; @out   a
+; @clobbers af
+; @end
+; fcb_drive — A = the 0-based drive named by IX+0 (0 = current drive)
+fcb_drive:
     ld a, (ix + 0)
-    or a
-    jr nz, .has_drive
+    dec a
+    cp 0xFF
+    ret nz
     ld a, (cur_disk)
-    inc a
-.has_drive:
-    dec a                      ; A = 0-based drive
-    jp select_drive
+    ret
 
 
 ; ==========================================================================
@@ -1924,44 +1697,17 @@ select_fcb_drive:
 f17_select_drive:
     ld a, (ix + 0)
     cp '?'
-    jr z, .current
-    jr select_fcb_drive
-.current:
+    jr nz, select_fcb_drive
+    ; fall through
+
+; @proc select_cur_drive
+; @out   carry
+; @clobbers af,bc,de,hl,iy
+; @end
+; select_cur_drive — select the current drive
+select_cur_drive:
     ld a, (cur_disk)
     jp select_drive
-
-
-; ==========================================================================
-; @proc drive_ro_status
-; @param %drive:u8 a
-; @out   a
-; @clobbers af,bc,de,hl
-; @end
-; drive_ro_status — A = 0 if drive A is writable, A = 2 if read-only.
-drive_ro_status:
-    ld b, a
-    ld de, 1
-    inc b
-.shift:
-    dec b
-    jr z, .test
-    sla e
-    rl d
-    jr .shift
-.test:
-    ld hl, (ro_vec)
-    ld a, l
-    and e
-    ld c, a
-    ld a, h
-    and d
-    or c
-    jr z, .writable
-    ld a, 2
-    ret
-.writable:
-    xor a
-    ret
 
 
 ; ==========================================================================
@@ -1974,17 +1720,18 @@ drive_ro_status:
 ;   Calls ro_error so error_mode decides between returning 2 and aborting.
 ;   IX is preserved on the returning path.
 is_fcb_readonly:
-    ld a, (ix + 0)
-    or a
-    jr nz, .has_drive
-    ld a, (cur_disk)
-    inc a
-.has_drive:
-    dec a
-    call drive_ro_status
-    or a
+    call fcb_drive
+    call bit_mask
+    ld hl, (ro_vec)
+    ld a, l
+    and e
+    ld l, a
+    ld a, h
+    and d
+    or l
     ret z
-    jr ro_error
+    ld a, 2
+    ; fall through
 
 
 ; ==========================================================================
@@ -2010,8 +1757,7 @@ ro_error:
     pop bc
     ld a, (error_mode)
     cp 0xFE
-    jr z, .ro_ret              ; FEh: shown, then returned
-    jp warm_boot
+    jp nz, warm_boot           ; FEh: shown, then returned
 .ro_ret:
     ld a, c
     or a
@@ -2032,71 +1778,26 @@ msg_ro:
 build_alv:
     ; Invalidate directory sector cache
     ld a, 0xFF
-    ld (last_dir_sec), a
     ld (last_dir_drv), a
-    ; Clear ALV.  Size = (DSM >> 3) + 1, computed in 16 bits so DSM>255
-    ; (PCW 720K, DSM=351) gets 44 bytes instead of the low byte's 12.
-    ld hl, (cached_dsm)
-    srl h
-    rr l
-    srl h
-    rr l
-    srl h
-    rr l
-    inc hl
-    ld b, l
-    ld hl, (cached_alv)
-    xor a
-.clr:
-    ld (hl), a
-    inc hl
-    djnz .clr
+    inc a                      ; A = 0: every block free
+    call .fill_alv
 
 .mark_dir:
-    ; Mark directory blocks as used (AL0/AL1 from DPB)
+    ; Mark directory blocks as used.  AL0/AL1 in the DPB are the first two
+    ; bytes of the vector: bit 7 of AL0 is block 0.
     ld hl, (cached_dpb)
     ld de, 9                   ; Offset to AL0
     add hl, de
-    ld a, (hl)                 ; AL0
-    ld b, a
-    inc hl
-    ld a, (hl)                 ; AL1
-    ld c, a
-    ; AL0 bits 7-0 correspond to blocks 0-7
-    ; AL1 bits 7-0 correspond to blocks 8-15
-    ld d, 0                    ; Block counter
-.al_loop:
-    rlc b                      ; Rotate AL0 left, bit 7 → carry
-    jr nc, .al_skip0
-    ld h, 0
-    ld l, d
-    call set_alloc_bit
-.al_skip0:
-    inc d
-    ld a, d
-    cp 8
-    jr c, .al_loop
-
-.al1_loop:
-    rlc c
-    jr nc, .al_skip1
-    ld h, 0
-    ld l, d
-    call set_alloc_bit
-.al_skip1:
-    inc d
-    ld a, d
-    cp 16
-    jr c, .al1_loop
+    ld de, (cached_alv)
+    ldi
+    ldi
 
     ; Scan directory entries and mark their blocks
     ld de, 0                   ; DE = directory entry index
     ld (dir_end), de           ; no occupied slots yet
 .dir_scan:
-    push de
     call read_dir_entry        ; Read entry DE into dir_buf, HL = entry addr
-    pop de
-    jr c, .dir_done            ; Past end of directory
+    jr c, .dir_failed          ; the loop never passes DRM: a read error
 
     ; Only file entries (user 0-15) own blocks.  Deleted (E5h) entries,
     ; XFCBs (16-31), the disc label (20h), SFCB date stamps (21h) and
@@ -2112,31 +1813,8 @@ build_alv:
 
     ; Mark allocation blocks as used (8 or 16 slots, 8- or 16-bit each).
     push de
-    ld (map_base), hl
-    xor a
-    ld (map_idx), a
-.mark_blk:
-    ld a, (map_idx)
-    ld hl, (map_base)
-    call get_dir_block         ; HL = block, 0 = unused slot
-    ld a, h
-    or l
-    jr z, .skip_blk
-    ex de, hl
-    ld hl, (cached_dsm)
-    or a
-    sbc hl, de                 ; carry: block > DSM, a damaged entry
-    ex de, hl
-    call nc, set_alloc_bit     ; never write past the ALV
-.skip_blk:
-    ld a, (map_idx)
-    inc a
-    ld (map_idx), a
-    call map_count
-    ld b, a
-    ld a, (map_idx)
-    cp b
-    jr c, .mark_blk
+    ld de, set_alloc_bit
+    call walk_map
     pop de
 
 .dir_next:
@@ -2145,9 +1823,74 @@ build_alv:
     or a                       ; lint: ignore — clear carry for sbc, A value irrelevant
     sbc hl, de
     jr nz, .dir_scan
-
-.dir_done:
     ret
+
+.dir_failed:
+    ; Part of the directory is unreadable, so the blocks its files own are
+    ; unknown.  Report a full disc rather than allocate over them, and leave
+    ; directory searches unbounded.  The readable files stay readable.
+    ld hl, 0xFFFF
+    ld (dir_end), hl
+    ld a, l
+    ; Fill the ALV with A.  Size = (DSM >> 3) + 1, computed in 16 bits so
+    ; DSM>255 (PCW 720K, DSM=351) gets 44 bytes instead of the low byte's 12.
+.fill_alv:
+    ld hl, (cached_dsm)
+    call shr_hl_3
+    ld b, l
+    inc b
+    ld hl, (cached_alv)
+    jp fill_mem
+
+
+; ==========================================================================
+; @proc walk_map
+; @param %entry:u16 hl
+; @param %visit:u16 de
+; @clobbers af,bc,de,hl
+; @end
+; walk_map — Call DE for every block in the directory entry at HL
+;   The routine gets the block in HL, with its slot in map_idx and the entry
+;   in map_base. Empty slots and numbers past DSM (a damaged entry) are
+;   skipped, so the ALV is never accessed out of bounds.
+; ==========================================================================
+walk_map:
+    xor a
+    ; fall through
+
+; @proc walk_map_from
+; @param %entry:u16 hl
+; @param %visit:u16 de
+; @param %slot:u8   a
+; @clobbers af,bc,de,hl
+; @end
+; walk_map_from — walk_map from slot A (0 to map_count) on
+walk_map_from:
+    ld (map_base), hl
+    ld (.visit + 1), de
+.loop:
+    ld (map_idx), a
+    ld b, a
+    call map_count             ; 8 or 16 slots
+    cp b
+    ret z
+    ld a, b
+    ld hl, (map_base)
+    call get_dir_block         ; HL = block, 0 = unused slot
+    ld a, h
+    or l
+    jr z, .next
+    ex de, hl
+    ld hl, (cached_dsm)
+    or a
+    sbc hl, de                 ; carry: block > DSM, a damaged entry
+    ex de, hl
+.visit:
+    call nc, 0                 ; patched: the caller's routine
+.next:
+    ld a, (map_idx)
+    inc a
+    jr .loop
 
 
 ; ==========================================================================
@@ -2175,7 +1918,7 @@ map_count:
     or a
     ld a, 16
     ret z
-    ld a, 8
+    rrca                       ; 8
     ret
 
 
@@ -2183,6 +1926,7 @@ map_count:
 ; @param %base:u16  hl             ; FCB or directory entry
 ; @param %index:u8  a              ; slot number
 ; @out   hl                        ; address of the slot
+; @out   zero                      ; Z = one-byte slots, NZ = two
 ; @clobbers af,bc,hl
 ; @end
 map_block_addr:
@@ -2202,27 +1946,56 @@ map_block_addr:
     ret
 
 
-; @proc get_fcb_block
-; @param %index:u8  a
-; @out   hl                        ; block number, 0 = unallocated
-; @clobbers af,bc,hl
+; @proc record_block
+; @out   hl                        ; block number
+; @out   zero                      ; Z = unallocated
+; @clobbers af,bc
 ; @end
-get_fcb_block:
-    push ix
-    pop hl
-    call map_block_addr
-    ld a, (cached_blk16)
-    or a
-    jr z, .byte
-    ld a, (hl)                     ; low byte first
-    inc hl
-    ld h, (hl)                     ; high byte
-    ld l, a
+; record_block — The block holding the record at IX's CR.
+;   Leaves its slot number in map_idx.
+record_block:
+    ld a, (ix + 32)                ; CR
+    call shr_bsh                   ; A = CR >> BSH = block index in extent
+    ld (map_idx), a
+    call get_fcb_block
+    ld a, h
+    or l
     ret
-.byte:
-    ld a, (hl)
-    ld l, a
-    ld h, 0
+
+
+; @proc shr_bsh
+; @param %rec:u8    a
+; @out   a
+; @clobbers f,b,hl
+; @end
+; shr_bsh — A = A >> BSH: records to blocks
+shr_bsh:
+    ld hl, cached_bsh
+    ld b, (hl)
+    inc b
+    jr .test
+.shift:
+    srl a
+.test:
+    djnz .shift
+    ret
+
+
+; @proc shl_bsh
+; @param %block:u16 hl
+; @out   hl
+; @clobbers af,b
+; @end
+; shl_bsh — HL = HL << BSH: a block's first record
+shl_bsh:
+    ld a, (cached_bsh)
+    ld b, a
+    inc b
+    jr .test
+.shift:
+    add hl, hl
+.test:
+    djnz .shift
     ret
 
 
@@ -2232,24 +2005,24 @@ get_fcb_block:
 ; @clobbers af,bc,de,hl
 ; @end
 put_fcb_block:
-    push af
-    push hl
-    push ix
-    pop hl
-    pop de                         ; DE = block
-    pop af                         ; A = index
+    ex de, hl                      ; DE = block
+    ld hl, fcb_buf
     call map_block_addr
-    ld a, (cached_blk16)
-    or a
-    jr z, .byte
     ld (hl), e                     ; low byte first
+    ret z
     inc hl
     ld (hl), d
     ret
-.byte:
-    ld (hl), e
-    ret
 
+
+; @proc get_fcb_block
+; @param %index:u8  a
+; @out   hl                        ; block number, 0 = unallocated
+; @clobbers af,bc,hl
+; @end
+get_fcb_block:
+    ld hl, fcb_buf
+    ; fall through
 
 ; @proc get_dir_block
 ; @param %entry:u16 hl             ; 32-byte directory entry
@@ -2259,18 +2032,28 @@ put_fcb_block:
 ; @end
 get_dir_block:
     call map_block_addr
-    ld a, (cached_blk16)
-    or a
-    jr z, .byte
     ld a, (hl)                     ; low byte first
     inc hl
     ld h, (hl)                     ; high byte
     ld l, a
+    ret nz
+    ld h, 0                        ; one-byte slots
     ret
-.byte:
-    ld a, (hl)
-    ld l, a
-    ld h, 0
+
+
+; @proc shr_hl_3
+; @param %val:u16   hl
+; @out   hl
+; @clobbers f
+; @end
+; shr_hl_3 — HL = HL / 8
+shr_hl_3:
+    srl h
+    rr l
+    srl h
+    rr l
+    srl h
+    rr l
     ret
 
 
@@ -2278,7 +2061,7 @@ get_dir_block:
 ; @param %block:u16 hl
 ; @out   hl
 ; @out   a
-; @clobbers bc,de
+; @clobbers f,bc,de
 ; @end
 ; alv_bit_addr — Locate block HL's bit in the ALV
 ;   Out: HL = ALV byte, A = mask with only that block's bit set
@@ -2286,20 +2069,13 @@ alv_bit_addr:
     ld a, l
     and 0x07
     ld b, a                    ; bit within the ALV byte
-    srl h
-    rr l
-    srl h
-    rr l
-    srl h
-    rr l                       ; HL = block / 8
+    inc b
+    call shr_hl_3              ; HL = block / 8
     ld de, (cached_alv)
     add hl, de
-    ld a, b
-    or a
-    ld a, 0x80
-    ret z
+    ld a, 1
 .shift:
-    srl a
+    rrca                       ; bit 0 -> 80h, bit 7 -> 01h
     djnz .shift
     ret
 
@@ -2343,7 +2119,8 @@ clear_alloc_bit:
 
 ; F19: Delete File
 ;   In:  DE = FCB (filename may contain '?' wildcards in bytes 1-11)
-;   Out: HL = 0 (deleted ≥1 entry), 0xFF (not found)
+;   Out: HL = 0 (deleted ≥1 entry), 0xFF (not found), 0x01FF or 0x02FF
+;        (a directory write failed: disc error, write-protected)
 ;   Clobbers: AF, BC, DE, HL
 ; @proc bf_f19
 ; @param %fcb:u16   de
@@ -2353,36 +2130,25 @@ clear_alloc_bit:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f19:
-    pop de
-    pop bc
     ; Select drive from FCB (or cur_disk if FCB[0]=0). Don't touch cur_disk.
-    call setup_select_fcb(de)
-    jp c, .del_none            ; invalid drive → not found
-    call is_fcb_readonly
-    jr nz, .del_none           ; read-only → not deleted
+    call open_rw
     ld (ix + 12), '?'          ; delete every extent, whatever the FCB's EX
 
     ; Two passes: the first only checks that no matching file is R/O, so
     ; a wildcard delete stops before it has erased anything rather than
     ; part-way through; the second deletes.
     ld de, 0                   ; Directory entry index
-    ld bc, 0                   ; B = found count, C = 0: the checking pass
+    ld b, d                    ; B = found count, C = 0: the checking pass
+    ld c, d
 .del_scan:
-    push de
-    push bc                    ; B = found count, C = pass
     call read_dir_entry        ; HL = entry, carry = past end
-    pop bc
-    pop de
     jr c, .del_done
 
+    ; Call match_fcb: HL = entry, DE = FCB (with wildcard support)
     push de
     push bc
-    push hl
-    ; Call match_fcb: HL = entry, DE = FCB (with wildcard support)
-    push ix
-    pop de
-    call match_fcb             ; Z = match, NZ = no match (clobbers AF, BC)
-    pop hl
+    ld de, fcb_buf
+    call match_fcb             ; Z = match, NZ = no match
     pop bc
     pop de
     jr nz, .del_next
@@ -2405,31 +2171,15 @@ bf_f19:
     ; Match — free all blocks and mark entry as deleted
     push de
     push bc
-    ld (map_base), hl
-    xor a
-    ld (map_idx), a
-.del_free:
-    ld a, (map_idx)
-    ld hl, (map_base)
-    call get_dir_block         ; HL = block, 0 = unused slot
-    ld a, h
-    or l
-    jr z, .del_skip_blk
-    call clear_alloc_bit
-.del_skip_blk:
-    ld a, (map_idx)
-    inc a
-    ld (map_idx), a
-    call map_count
-    ld b, a
-    ld a, (map_idx)
-    cp b
-    jr c, .del_free
+    ld de, clear_alloc_bit
+    call walk_map              ; the entry keeps its map, for UNDELETE
     ld hl, (map_base)
     ld (hl), 0xE5              ; Mark entry as deleted
     call write_dir_entry
+    or a
     pop bc
     pop de
+    jr nz, dir_update_failed   ; still on the disc, and so are its blocks
 .del_counted:
     inc b                      ; B = found count++
 
@@ -2460,9 +2210,25 @@ bf_f19:
     jp bdos_ret_a
 
 
+; dir_update_failed — Leave F19/F99 when a directory write fails
+;   The blocks were released in the ALV before the write.  The entry on the
+;   disc still owns them, so forget the drive: the next select rebuilds the
+;   ALV from the directory and nothing can be allocated over the file.
+;   In:  A = write_dir_entry's result: 1 = disc error, 2 = write-protected
+;   Out: A = L = 0xFF, H = that result (CP/M 3's extended error codes)
+; lint-exempt: stack
+dir_update_failed:
+    ld h, a
+    ld l, 0xFF
+    ld a, l
+    ld (cached_drive), a
+    jp bdos_ret
+
+
 ; F20: Read Sequential
 ;   In:  DE = FCB
 ;   Out: A = 0 (OK), 1 (EOF), 0xFF (error); H = records transferred
+;   Clobbers: AF, BC, DE, HL, IX, IY
 ;   Reads up to F44's count records (default 1), advancing the DMA by 128
 ;   per record.  At EOF A=1 and H reports how many records arrived before
 ;   the end, so a short transfer is visible to the caller. Four aligned
@@ -2477,9 +2243,8 @@ bf_f19:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f20:
-    pop de
-    pop bc
-    jp multi_read
+    ld hl, f20_body
+    jp multi_run
 
 ; f20_body - read the requested records up to the next extent boundary
 ; @proc f20_body
@@ -2493,8 +2258,10 @@ f20_body:
     ; Cache DPB/ALV for the FCB's drive so cached_* is consistent with
     ; this operation (and unaffected by what some earlier BDOS call left
     ; cached for a different drive).
+    ld a, (ms_left)
+    ld (ms_result), a          ; detect a partial read if a later sector fails
     call setup_select_fcb(de)
-    jp c, bdos_efail_x
+    jr c, .read_err
 
     ; Get current position from FCB
     ; CR (byte 32) = current record within extent (0-127)
@@ -2503,37 +2270,19 @@ f20_body:
     ; The block = allocation_map[record / records_per_block]
     ; Where records_per_block = block_size / 128
 
-    ld a, (ms_left)
-    ld (ms_result), a          ; detect a partial read if a later sector fails
-
     ; Check if we've reached the end of this extent
     ld a, (ix + 32)            ; CR
-    ld b, a
-    ld a, (ix + 15)            ; RC (record count in extent)
-    cp b
-    jr z, .next_extent         ; CR == RC → try next extent
-    jr c, .next_extent
+    cp (ix + 15)               ; RC (record count in extent)
+    jr c, .do_read
+    ; Only a full extent continues in the next one.  A short extent ends
+    ; the file here, even when a random write left later extents behind it.
+    add a, a                   ; carry: CR >= 128
+    jr nc, .eof
+    jr .next_extent
 
 .do_read:
-    ; Calculate which block within extent contains this record
-    ; records_per_block = 2^BSH = 8 (for BSH=3, 1K blocks)
-    ; block_index = CR / records_per_block = CR >> BSH
-    ld a, (ix + 32)            ; CR
-    ld c, a                    ; Save CR
-    ld a, (cached_bsh)
-    ld b, a
-    or a
-    ld a, c
-    jr z, .shr_cr_done
-.shr_cr:
-    srl a
-    djnz .shr_cr               ; A = CR >> BSH = block index in extent
-.shr_cr_done:
-
-    ; Get block number from the allocation map (8- or 16-bit slots)
-    call get_fcb_block         ; HL = block number
-    ld a, h
-    or l
+    ; Get the record's block from the allocation map (8- or 16-bit slots)
+    call record_block
     jr z, .eof                 ; Block 0 = no more data
 
     ; Point the BIOS at this record (track, sector and DMA).  F21 and F33
@@ -2578,7 +2327,8 @@ f20_body:
     jr .do_read
 .publish:
     call writeback_fcb()
-    jp bdos_eok_x
+    xor a
+    ret
 
 ; ------------------------------------------------------------------
 ; Open next extent when current extent is exhausted
@@ -2591,12 +2341,14 @@ f20_body:
     call next_extent
     call find_fcb_extent
     jr z, .do_read
+    jr c, .read_err            ; the directory could not be read
 
 .eof:
     ld a, 1
     jr .read_stop
 .read_err:
     ld a, 0xFF
+    ld (ms_done), a            ; F20 reports a failure as HL = FFFFh
 .read_stop:
     ; On a short transfer the FCB must agree with the advanced DMA.
     ; With no data, leave the user's original EX, RC and map untouched.
@@ -2607,10 +2359,22 @@ f20_body:
     cp b
     call nz, writeback_fcb
     pop af
-    ld l, a
-    ld h, 0
-    jp bdos_exit
+    ret
 
+
+; ==========================================================================
+; F44 multi-sector transfer (F20/F21)
+; ==========================================================================
+;
+; F44 stores a count (1..128) in the SCB.  Each F20/F21 call then moves up
+; to that many 128-byte records.  With a count above 1 the DMA advances by
+; 128 per record, as CP/M 3 specifies; a count of 1 keeps the CP/M 2.2
+; fixed-buffer behaviour.  H reports how many records actually moved, so a
+; short transfer at EOF or a disk-full error is visible to the caller.
+; CP/M 3 permits short transfers; this implementation completes the whole
+; count when the data is available.  128 is a full 16K buffer, the largest
+; the range allows and the count DRI PIP asks for; Z80ASM asks for 8 and gets
+; its whole source block in one call.
 
 ; F21: Write Sequential
 ;   In:  DE = FCB
@@ -2630,9 +2394,50 @@ f20_body:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f21:
-    pop de
-    pop bc
-    jp multi_write
+    ld hl, f21_body
+    ; fall through
+
+; multi_run — Call a record body until F44's count is done or it fails
+;   In:  DE = FCB in the TPA, HL = f20_body or f21_body
+;   Out: A = HL = 0 when every record moved. Otherwise A = L = the body's
+;        error and H = the records moved before it. L must hold the status
+;        at EOF too: PIP takes L = 0 for success and would read on past the
+;        end. f20_body sets ms_done to FFh on a failure, so H is FFh there.
+; @proc multi_run
+; @param %fcb:u16   de
+; @param %body:u16  hl
+; @out   a
+; @out   hl
+; @clobbers af,bc,de,hl,ix,iy
+; @end
+multi_run:
+    ; lint-exempt: stack  ; returns through bdos_ret
+    ld (.body + 1), hl
+    ld (ms_fcb), de
+    ld a, (scb_multi)
+    or a
+    jr nz, .count_ok           ; a corrupt zero count is one, never 256
+    inc a
+.count_ok:
+    ld (ms_left), a
+    dec a
+    ld (ms_adv), a             ; count 1: do not advance the DMA
+    xor a
+    ld (ms_done), a
+.loop:
+    ld de, (ms_fcb)
+.body:
+    call 0                     ; patched: f20_body or f21_body
+    or a
+    jr nz, .stop
+    call multi_record_done
+    jr c, .loop
+    jp bdos_eok                ; H is the error field, so zero
+.stop:
+    ld l, a
+    ld a, (ms_done)
+    ld h, a
+    jp bdos_ret
 
 ; f21_body - write up to one extent of a sequential request
 ; @proc f21_body
@@ -2661,7 +2466,7 @@ bf_f21_core:
     call select_fcb_drive
     jp c, .wseq_error
     call check_write_access
-    jp nz, .wseq_ro
+    ret nz                     ; A = 2: read-only
 
     ; If CR == 128 this extent is full — create a new extent first
     ld a, (ix + 32)            ; CR
@@ -2679,24 +2484,8 @@ bf_f21_core:
 .wseq_next:
     ld hl, 0
     ld (write_block), hl       ; no new allocation unless the slot is empty
-    ; Compute block_index = CR >> BSH
-    ld a, (ix + 32)            ; CR
-    ld c, a
-    ld a, (cached_bsh)
-    ld b, a
-    or a
-    ld a, c
-    jr z, .wseq_shr_done
-.wseq_shr:
-    srl a
-    djnz .wseq_shr             ; A = CR >> BSH = block_index in alloc map
-.wseq_shr_done:
-
-    ; Get block number from the allocation map (8- or 16-bit slots)
-    ld (map_idx), a            ; slot index, used by .wseq_alloc
-    call get_fcb_block         ; HL = block number
-    ld a, h
-    or l
+    ; Get the record's block from the allocation map (8- or 16-bit slots)
+    call record_block          ; also leaves the slot in map_idx, for .wseq_alloc
     jp z, .wseq_alloc          ; Zero = unallocated, need a new block
 
 .wseq_have_block:
@@ -2743,7 +2532,7 @@ bf_f21_core:
     and WR_RANDOM
     jr nz, .wseq_no_adv
     ld (ix + 32), c
-    ; Stop at the extent boundary. multi_write can then publish this
+    ; Stop at the extent boundary. multi_run can then publish this
     ; extent before stepping to the next one, even if that step fails.
     ld a, (batch_left)
     sub b
@@ -2757,7 +2546,7 @@ bf_f21_core:
     jr nc, .wseq_no_adv        ; RAM disk uses its own record driver
     ld a, c
     cp 128
-    jp c, .wseq_next           ; look up each block, including fragmented files
+    jr c, .wseq_next           ; look up each block, including fragmented files
 
 .wseq_no_adv:
     ; Publish the extent only after its directory write succeeds.
@@ -2771,13 +2560,13 @@ bf_f21_core:
     dec b
     jr z, .wseq_publish
 .wseq_extra:
-    call multi_record_done     ; multi_write accounts for the final record
+    call multi_record_done     ; multi_run accounts for the final record
     djnz .wseq_extra
 .wseq_publish:
     call writeback_fcb()
     ld a, (ms_result)
     or a
-    jp z, bdos_eok_x
+    ret z
     ; A later allocation or write failed. The wrapper counts the last record
     ; on success, so count it here before returning the saved error.
     push af
@@ -2806,7 +2595,7 @@ bf_f21_core:
 
 .wseq_full:
     ld a, 1                    ; Directory full
-    jr .wseq_ret
+    ret
 
 .wseq_diskfull:
     ld a, 2                    ; Disk full
@@ -2818,20 +2607,8 @@ bf_f21_core:
     ld a, (ms_result)
     jr .wseq_error
 
-.wseq_ret:
-    ld l, a
-    ld h, 0
-    jp bdos_exit
-
-.wseq_ro:
-    ld l, a
-    ld h, 0
-    jp bdos_exit
-
 .wseq_error:
-    cp 2                       ; BIOS WRITE: 2 = read-only disk
-    jr z, .wseq_ro
-    jp bdos_efail_x
+    jp io_error                ; 2 = read-only disk, else FFh
 
 .wseq_new_extent:
     call wseq_close_cur        ; keep the current shadow until close succeeds
@@ -2863,17 +2640,11 @@ reserve_write_block:
     push bc
     call set_alloc_bit
     ld a, (map_idx)
+    push af
     call put_fcb_block
-    ld hl, 1
-    ld a, (map_idx)
-    or a
-    jr z, .mark
-    ld b, a
-.shift:
-    add hl, hl
-    djnz .shift
-.mark:
-    ld de, (batch_slots)
+    pop af
+    call bit_mask              ; DE = the slot's bit
+    ld hl, (batch_slots)
     add hl, de                 ; each newly filled slot is recorded once
     ld (batch_slots), hl
     pop bc
@@ -3048,13 +2819,8 @@ wseq_close_cur:
     call flush_deblock
     pop ix
     or a
-    jr z, .commit
-    cp 2
-    ret z
-    ld a, 0xFF
-    ret
-.commit:
-    xor a                      ; plain close preserves the archive bit
+    jp nz, io_error
+    ; A = 0: plain close preserves the archive bit
     jp close_dir_update
 
 ; zero_fill_block — Fill a newly allocated data block with zeros
@@ -3075,21 +2841,12 @@ zero_fill_block:
     ; Clear the common zero buffer (a stray write cannot poison the fill).
     ld hl, f40_zero
     ld b, 128
-.zf_clear:
-    ld (hl), 0
-    inc hl
-    djnz .zf_clear
+    xor a
+    call fill_mem
 
     ; First absolute record: block << BSH
     ld hl, (write_block)
-    ld a, (cached_bsh)
-    ld b, a
-    or a
-    jr z, .zf_base
-.zf_shl:
-    add hl, hl
-    djnz .zf_shl
-.zf_base:
+    call shl_bsh
     ld (f40_rec), hl
 
     ; Records per block = BLM + 1 (2^BSH)
@@ -3110,12 +2867,10 @@ zero_fill_block:
     ld hl, (f40_rec)
     inc hl
     ld (f40_rec), hl
-    ld a, (f40_left)
-    dec a
-    ld (f40_left), a
+    ld hl, f40_left
+    dec (hl)
     jr nz, .zf_loop
-    xor a
-    ret
+    ret                        ; A = 0
 
 
 ; F22: Make File
@@ -3131,32 +2886,23 @@ zero_fill_block:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f22:
-    pop de
-    pop bc
     ; Select drive from FCB (or cur_disk if FCB[0]=0). Don't touch cur_disk.
-    call setup_select_fcb(de)
-    jr c, .mk_full             ; invalid drive → error
-    call is_fcb_readonly
-    jr nz, .mk_full            ; read-only → error
+    call open_rw
 
     ; CP/M 3 refuses to make a file that already exists (extended error 8
     ; in H).  F22 zeroes the FCB's EX below, so '?' can stand in for it.
     ld (ix + 12), '?'
-    push ix
-    pop de
+    ld de, fcb_buf
     call find_name             ; Z = some extent of that name exists
     jr nz, .mk_new
-    ld a, 0xFF
-    ld l, a
-    ld h, 8                    ; file already exists
+.exists:
+    ld hl, 0x08FF              ; file already exists
     jp bdos_ret
 .mk_new:
     jr c, .mk_full             ; I/O error: cannot rule out a duplicate
     ld de, (free_entry)        ; recheck the slot, including a known-empty tail
 .mk_scan:
-    push de
     call read_dir_entry
-    pop de
     jr c, .mk_full
     ld a, (hl)
     cp 0xE5
@@ -3168,15 +2914,10 @@ bf_f22:
     jr nz, .mk_full
 
     ; Zero FCB fields: EX, S1, S2, RC, alloc map, CR, random record
-    push ix
-    pop hl
-    ld de, 12
-    add hl, de                 ; HL = &FCB[12]
+    ld hl, fcb_buf + 12
     ld b, 24                   ; Bytes 12-35
-.mk_zero_fcb:
-    ld (hl), 0
-    inc hl
-    djnz .mk_zero_fcb
+    xor a
+    call fill_mem
 
     call writeback_fcb()
     jp bdos_eok
@@ -3197,45 +2938,29 @@ bf_f22:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f23:
-    pop de
-    pop bc
     ; Select drive from FCB (or cur_disk if FCB[0]=0). Don't touch cur_disk.
-    call setup_select_fcb(de)
-    jr c, .ren_none            ; invalid drive → not found
-    call is_fcb_readonly
-    jr nz, .ren_none           ; read-only → not renamed
+    call open_rw
 
     ; The new name must not exist yet (extended error 8, as CP/M 3).
     ; Its EX slot (byte 28) is never copied, so '?' can stand in for it.
     ld (ix + 28), '?'
-    push ix
-    pop hl
-    ld de, 16
-    add hl, de
-    ex de, hl                  ; DE = FCB + 16: the new name as an FCB
+    ld de, fcb_buf + 16        ; the new name as an FCB
     call find_name
-    jr z, .ren_exists
+    jr z, bf_f22.exists
     jr c, .ren_none            ; I/O error: cannot rule out a duplicate
 
     ; Rename every extent of the old name
     ld (ix + 12), '?'
     ld de, 0
-    ld b, 0                    ; B = found count
+    ld b, d                    ; B = found count
 .ren_scan:
-    push de
-    push bc                    ; lint: ignore — only B matters, C is don't-care
     call read_dir_entry
-    pop bc
-    pop de
     jr c, .ren_done
 
     push de
     push bc
-    push hl
-    push ix
-    pop de
+    ld de, fcb_buf
     call match_fcb             ; Z = an extent of the old name
-    pop hl
     jr nz, .ren_skip
 
     ; A read-only file may not be renamed (filetype bit 7, entry offset 9).
@@ -3277,12 +3002,6 @@ bf_f23:
     inc de
     jr .ren_scan
 
-.ren_exists:
-    ld a, 0xFF
-    ld l, a
-    ld h, 8                    ; file already exists
-    jp bdos_ret
-
 .ren_done:
     ; read_dir_entry sets carry on both end of directory and read error.
     ; A short scan cannot confirm that every extent was renamed.
@@ -3297,11 +3016,7 @@ bf_f23:
 .ren_none:
     jp bdos_efail
 .ren_ro_err:
-    ; File R/O (same convention as delete: error_mode bit 0 -> A=0xFF,
-    ; otherwise print the classic message and warm boot).
-    ld a, 0xFF
-    call ro_error
-    jp bdos_ret_a
+    jp bf_f19.del_ro_err       ; File R/O, as for delete
 
 
 ; ==========================================================================
@@ -3381,68 +3096,42 @@ next_extent:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f33:
-    pop de
-    pop bc
     ; Cache DPB/ALV for the FCB's drive.
     call setup_select_fcb(de)
-    jr c, .rdrand_range
+    ld a, 6                    ; invalid drive / random record out of range
+    jr c, .rdrand_ret
 
     ; Convert random record to EX/CR
     call rand_to_seq
     or a
-    jr nz, .rdrand_err
+    jr nz, .rdrand_ret
 
     ; Load the target extent's RC and allocation map.  No extent: 4.  A
     ; record at or past its RC was never written: 1.
     call find_fcb_extent
-    jr nz, .rdrand_unwritten
+    jr c, .rdrand_read_err     ; the directory could not be read
+    ld a, 4
+    jr nz, .rdrand_ret
     ld a, (ix + 32)            ; CR
     cp (ix + 15)               ; RC
-    jr nc, .rdrand_past_rc
+    ld a, 1
+    jr nc, .rdrand_ret
 
     ; Now do the read: block lookup + BIOS read
-    push ix
-    ld a, (ix + 32)            ; CR
-    ld c, a
-    ld a, (cached_bsh)
-    ld b, a
-    or a
-    ld a, c
-    jr z, .rdrand_shr_done
-.rdrand_shr:
-    srl a
-    djnz .rdrand_shr
-.rdrand_shr_done:
-    call get_fcb_block         ; HL = block (8- or 16-bit slot)
-    ld a, h
-    or l
-    jr z, .rdrand_unwritten2
-
+    call record_block
+    ld a, 1
+    jr z, .rdrand_ret
     call map_record
     call disk_read
-    pop ix
     or a
     jr nz, .rdrand_read_err
     call writeback_fcb()
-    jp bdos_eok
+    xor a
+.rdrand_ret:
+    jp bdos_ret_a
 
 .rdrand_read_err:
     jp bdos_efail
-
-.rdrand_unwritten2:
-    pop ix
-.rdrand_past_rc:
-    ld a, 1
-    jp bdos_ret_a
-
-.rdrand_unwritten:
-    ld a, 4
-    jp bdos_ret_a
-
-.rdrand_range:
-    ld a, 6                    ; invalid drive / random record out of range
-.rdrand_err:
-    jp bdos_ret_a
 
 
 ; ==========================================================================
@@ -3460,19 +3149,9 @@ find_fcb_extent:
     ret nz
     ld de, 15
     add hl, de                 ; HL = &entry[15] (RC)
-    ld a, (hl)
-    ld (ix + 15), a
-    inc hl                     ; HL = &entry[16]
-    push ix
-    pop de
-    ld a, e
-    add a, 16
-    ld e, a
-    jr nc, .no_carry
-    inc d
-.no_carry:
-    ld bc, 16
-    ldir                       ; entry alloc map -> FCB[16..31]
+    ld de, fcb_buf + 15
+    ld bc, 17
+    ldir                       ; entry RC and alloc map -> FCB[15..31]
     xor a
     ret
 
@@ -3496,8 +3175,7 @@ find_fcb_entry:
     ld a, (disk_drive)
     cp b
     jr nz, .scan
-    push ix
-    pop hl
+    ld hl, fcb_buf
     ld bc, 13                  ; drive, name, type and EX
     ld a, '?'
     cpir
@@ -3540,17 +3218,22 @@ find_fcb_entry:
     or 1                       ; NZ, carry clear
     ret
 .match_fcb:
-    push de                    ; entry index across the read and the match
     call read_dir_entry
-    jr c, .return
-    push hl
+    ret c
+    ; fall through: Z = this entry is the extent
+
+; @proc match_open_fcb
+; @param %entry:u16 hl
+; @out   zero
+; @clobbers af,bc
+; @end
+; match_open_fcb — match_fcb_user for the user that owns fcb_buf's file
+match_open_fcb:
+    push de
     call fcb_user
     ld c, a
-    push ix
-    pop de
-    call match_fcb_user        ; Z = this entry is the extent
-    pop hl
-.return:
+    ld de, fcb_buf
+    call match_fcb_user
     pop de
     ret
 
@@ -3595,12 +3278,10 @@ find_name:
     or a
     sbc hl, bc
     jr z, .complete
-    push de                    ; FCB (search_fcb belongs to F17/F18)
-    push bc
+    push de                    ; FCB
     ld d, b
     ld e, c
     call read_dir_entry        ; HL = entry
-    pop bc
     pop de
     jr c, .check_end
     ; Keep scanning after a hole: the name may already exist after it.
@@ -3614,11 +3295,9 @@ find_name:
     ld (free_entry), bc
     jr .next
 .compare:
-    push de
     push bc
     call match_fcb             ; Z = match
     pop bc
-    pop de
     ret z
 .next:
     inc bc
@@ -3657,10 +3336,8 @@ init_dir_slot:
     ld a, (cur_user)
     ld (hl), a
     inc hl                     ; HL = &entry[1]
-    push ix
-    pop de
-    inc de                     ; DE = &fcb[1]
-    ex de, hl                  ; HL = &fcb[1], DE = &entry[1]
+    ex de, hl                  ; DE = &entry[1]
+    ld hl, fcb_buf + 1
     ld b, 11
 .copy:
     ld a, (hl)
@@ -3691,12 +3368,9 @@ init_dir_slot:
 ;        CF=0 = entry created, FCB RC/alloc cleared
 ;   Clobbers: AF, BC, DE, HL
 create_fcb_extent:
-    push ix
     ld de, 0
 .scan:
-    push de
     call read_dir_entry
-    pop de
     jr c, .full
     ld a, (hl)
     cp 0xE5
@@ -3717,21 +3391,10 @@ create_fcb_extent:
     jr nz, .io_error
 
     ; The new extent starts with no records and no allocated blocks.
-    xor a
-    ld (ix + 13), a            ; S1
-    ld (ix + 15), a            ; RC
-    push ix
-    pop hl
-    ld de, 16
-    add hl, de
-    ld b, 16
-.clear:
-    ld (hl), 0
-    inc hl
-    djnz .clear
-    pop ix
-    xor a                      ; CF=0
-    ret
+    ld (ix + 13), a            ; S1 (A = 0)
+    ld hl, fcb_buf + 15        ; RC and the allocation map
+    ld b, 17
+    jp fill_mem                ; A = 0, CF=0
 .full:
     ld hl, (cached_drm)
     xor a
@@ -3740,7 +3403,6 @@ create_fcb_extent:
 .io_error:
     ld a, 0xFF
 .failed:
-    pop ix
     scf
     ret
 
@@ -3771,8 +3433,7 @@ bf_f34:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 wr_random:
-    pop de
-    pop bc
+    ; lint-exempt: stack  ; bdos_ret rebases SP
     push af                    ; request flags, for bf_f21_core
     call setup_fcb(de)         ; IX = fcb_buf, copies 36 bytes from TPA
 
@@ -3802,7 +3463,7 @@ wr_random:
     ; Set the request only now, so an error above leaves none behind.
     pop af
     ld (f40_zfill), a
-    jp bf_f21_core
+    call bf_f21_core
 
 .wrrand_ret:
     jp bdos_ret_a              ; rebases SP, dropping the flags
@@ -3820,92 +3481,74 @@ wr_random:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f35:
-    pop de
-    pop bc
     ; Select drive from FCB (or cur_disk if FCB[0]=0). Don't touch cur_disk.
     call setup_select_fcb(de)
-    jr c, .fsz_bad             ; invalid drive
-
-    ; Initialize result to 0
-    ld (ix + 33), 0
-    ld (ix + 34), 0
-    ld (ix + 35), 0
-
-    ; Scan all directory entries for matching name
-    ld de, 0
-.fsz_scan:
-    push de
-    call read_dir_entry
-    pop de
-    jr c, .fsz_done
-
-    push de
-    push hl
-    ; Check user + name match
+    jp c, bdos_efail           ; invalid drive
     call fcb_user
-    cp (hl)
-    jr nz, .fsz_skip
+    call file_size             ; HL = records
+    jr store_random
 
-    push hl
-    inc hl
-    push ix
-    pop de
-    inc de
-    ld b, 11
-.fsz_cmp:
-    ld a, (hl)
-    and 0x7F
-    ld c, a
-    ld a, (de)
-    and 0x7F                   ; Open copies the attribute bits into the FCB
-    cp c
-    jr nz, .fsz_cmp_fail
-    inc hl
-    inc de
-    djnz .fsz_cmp
-    pop hl                     ; HL = entry base
+
+; @proc file_size
+; @param %user:u8   a
+; @out   hl
+; @out   zero
+; @clobbers af,bc,de,iy
+; @end
+; file_size — Length in records of user A's file named in fcb_buf
+;   Out: HL = last record + 1 of its highest extent, Z = no such file
+file_size:
+    ld c, %user
+    ld hl, 0
+    ld (f99_size), hl
+    ld d, h                    ; DE = directory entry
+    ld e, l
+    ld a, h
+.store_found:
+    ld (f99_found), a
+.scan:
+    call read_dir_entry
+    jr c, .done
+
+    push de
+    ex de, hl                  ; DE = entry
+    call match_file            ; the name, for user C
+    jr nz, .next
 
     ; Match — this extent ends at its first record + RC
-    ex de, hl                  ; DE = entry
     call extent_base           ; HL = (S2 * 32 + EX) * 128
-    ex de, hl
-    ld bc, 15
-    add hl, bc
-    ld c, (hl)                 ; BC = RC
-    ex de, hl
-    add hl, bc                 ; HL = last record + 1
+    push hl
+    ld hl, 15
+    add hl, de
+    ld e, (hl)
+    ld d, 0                    ; DE = RC
+    pop hl
+    add hl, de                 ; HL = last record + 1
 
-    ; Compare with current max in FCB[33-34]. Use SBC HL, DE as a
-    ; destructive compare, then ADD HL, DE to restore HL. The carry out
-    ; of the ADD mirrors the SBC borrow, so JR C means HL < DE.
-    ; Equal is harmless (falls through and re-stores the same value).
-    ld e, (ix + 33)
-    ld d, (ix + 34)            ; DE = current max
-    ; (carry is clear: base + RC cannot overflow)
+    ; Keep the maximum. SBC HL, DE is a destructive compare and ADD HL, DE
+    ; restores HL. The carry out of the ADD mirrors the SBC borrow, so JR C
+    ; means HL < DE. Equal is harmless (stores the same value).
+    ld de, (f99_size)
+    ; A file holding record 65535 carries out of base + RC (to 0); the
+    ; borrow then stores FFFFh, the largest size R0/R1 can report.
     sbc hl, de
     add hl, de                 ; restore HL
-    jr c, .fsz_skip            ; HL < DE, keep current max
-    ; HL >= DE, update
-    ld (ix + 33), l
-    ld (ix + 34), h
-
-.fsz_skip:
-    pop hl
+    jr c, .smaller
+    ld (f99_size), hl
+.smaller:
     pop de
     inc de
-    jr .fsz_scan
-
-.fsz_cmp_fail:
-    pop hl
-    jr .fsz_skip
-
-.fsz_bad:
-    jp bdos_efail
-
-.fsz_done:
-    call writeback_fcb()       ; bytes 0-32
-    call writeback_fcb_rrr()   ; bytes 33-35: R0/R1/R2 are the result
-    jp bdos_eok
+    ld a, 1
+    jr .store_found
+.next:
+    pop de
+    inc de
+    jr .scan
+.done:
+    ld hl, (f99_size)
+    ld a, (f99_found)
+    or a
+    ret
 
 
 ; F36: Set Random Record
@@ -3920,57 +3563,46 @@ bf_f35:
 ; @clobbers af,bc,de,hl,ix
 ; @end
 bf_f36:
-    pop de
-    pop bc
     call setup_fcb(de)         ; IX = fcb_buf, copies 36 bytes from TPA
 
     ; R = (S2 * 32 + EX) * 128 + CR
-    push ix
-    pop de
+    ld de, fcb_buf
     call extent_base           ; HL = first record of the extent
     ld c, (ix + 32)            ; CR
     ld b, 0
     add hl, bc
+    ; fall through
 
-    ld (ix + 33), l            ; R0
-    ld (ix + 34), h            ; R1
+; @proc store_random
+; @param %rec:u16   hl
+; @out   a
+; @out   hl
+; @clobbers af,bc,de,hl
+; @end
+; store_random — F35/F36: return HL as the FCB's random record, A = HL = 0
+store_random:
+    ld (fcb_buf + 33), hl      ; R0, R1
     ld (ix + 35), 0            ; R2
-
-    call writeback_fcb()       ; bytes 0-32
-    call writeback_fcb_rrr()   ; bytes 33-35: R0/R1/R2 are the result
-    jp bdos_eok                ; A=0, HL=0 on success
+    call writeback_fcb_rrr
+    jp bdos_eok
 
 
 ; ------------------------------------------------------------------
-; writeback_fcb_rrr — copy FCB[33..35] (R0/R1/R2) back to the TPA
+; writeback_fcb_rrr — copy the whole FCB, with R0/R1/R2, back to the TPA
 ;
 ; writeback_fcb stops at byte 32 so that a program can keep its own
 ; data directly after a 33-byte FCB (DRI's ED stores its record-buffer
 ; base at FCB+0x21).  The two calls that produce the random record
-; still publish it, one byte at a time.
+; still publish it.
 ;
 ; @proc writeback_fcb_rrr
 ; @clobbers af,bc,de,hl
 ; @end
 writeback_fcb_rrr:
-    push bc
-    ld de, (fcb_user_addr)
-    ld hl, 33
-    add hl, de                     ; HL = user FCB + 33
-    ex de, hl                      ; DE = user FCB + 33
+    call writeback_fcb()           ; leaves DE at the caller's byte 33
     ld hl, fcb_buf + 33
-    ld a, (hl)
-    call write_user_byte(a, de)
-    inc hl
-    inc de
-    ld a, (hl)
-    call write_user_byte(a, de)
-    inc hl
-    inc de
-    ld a, (hl)
-    call write_user_byte(a, de)
-    pop bc
-    ret
+    ld bc, 3
+    jp copy_to_user
 
 
 ; F40: Write Random with Zero Fill
@@ -4009,22 +3641,11 @@ bf_f40:
 ; @end
 map_record:
     ; record_in_block = CR & BLM
-    push hl
-    ld a, (ix + 32)            ; CR
-    ld b, a
     ld a, (cached_blm)
-    and b
+    and (ix + 32)              ; CR
     ld c, a
-    pop hl
     ; absolute record = (block << BSH) + record_in_block
-    ld a, (cached_bsh)
-    ld b, a
-    or a
-    jr z, .shifted
-.shift:
-    add hl, hl
-    djnz .shift
-.shifted:
+    call shl_bsh
     ld b, 0
     add hl, bc                 ; HL = absolute record in the data area
     call abs_to_bios
@@ -4063,7 +3684,7 @@ abs_to_bios:
 ; @clobbers af
 ; @end
 ; Utility: 16-bit division
-;   div_hl_bc — HL = HL / BC, DE = HL % BC (remainder)
+;   div_hl_bc — HL = HL / BC, DE = HL % BC (remainder). BC <= 8000h.
 ;   Clobbers: AF
 ; ==========================================================================
 div_hl_bc:
@@ -4072,22 +3693,15 @@ div_hl_bc:
 .loop:
     add hl, hl                 ; Shift dividend left
     rl e
-    rl d                       ; Shift into remainder
-    push hl
-    ld h, d
-    ld l, e
-    or a
+    rl d                       ; Shift into remainder (carry clear after)
+    ex de, hl
+    inc e                      ; Set quotient bit
     sbc hl, bc                 ; Try subtract divisor
-    jr c, .no_sub
-    ld d, h
-    ld e, l                    ; Keep subtracted remainder
-    pop hl
-    set 0, l                   ; Set quotient bit
-    dec a
-    jr nz, .loop
-    ret
-.no_sub:
-    pop hl
+    jr nc, .fits
+    add hl, bc
+    dec e
+.fits:
+    ex de, hl
     dec a
     jr nz, .loop
     ret
@@ -4101,6 +3715,7 @@ div_hl_bc:
 ; F44: Set Multi-Sector Count
 ;   In:  E = record count (1..128)
 ;   Out: A = 0 (accepted) or 0xFF (invalid)
+;   Clobbers: AF, BC, DE, HL
 ;   The count lives in the SCB (scb_multi, offset 0x4A) so that F49
 ;   reads and writes the same byte.  F20/F21 apply it; the random
 ;   functions always transfer a single record.  The whole 1..128 range is
@@ -4115,8 +3730,6 @@ div_hl_bc:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f44:
-    pop de
-    pop bc
     ld a, e
     or a
     jr z, .f44_bad
@@ -4144,8 +3757,6 @@ bf_f44:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f45:
-    pop de
-    pop bc
     ld a, e
     ld (error_mode), a
     ld (scb_errmode), a
@@ -4165,85 +3776,46 @@ bf_f45:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f46:
-    pop de
-    pop bc
     ld a, e
     cp 16
-    jp nc, .f46_err
+    jr nc, .f46_err
     call select_drive
     jr c, .f46_err
 
     ; Scan ALV bits 0..DSM.  Bit 7 of the first byte is block 0.
     ld hl, (cached_dsm)
-    inc hl
-    ld (f46_left), hl
-    ld hl, (cached_alv)
-    ld (f46_ptr), hl
-    ld a, (hl)
-    ld (f46_byte), a
-    ld a, 0x80
-    ld (f46_mask), a
-    ld bc, 0                    ; BC = free block count
-
-.f46_loop:
-    ld a, (f46_byte)
-    ld e, a
-    ld a, (f46_mask)
-    and e
-    jr nz, .f46_used
-    inc bc                      ; bit clear = block free
+    inc hl                      ; HL = blocks left
+    ld de, (cached_alv)
+    ld ix, 0                    ; IX = free block count
+.f46_byte:
+    ld a, (de)
+    inc de
+    ld b, 8
+.f46_bit:
+    rlca
+    jr c, .f46_used
+    inc ix                      ; bit clear = block free
 .f46_used:
-    ; Step the mask; fetch the next ALV byte when it runs out.
-    ld a, (f46_mask)
-    srl a
-    jr nc, .f46_store_mask
-    ld a, 0x80
-    ld (f46_mask), a
-    push bc
-    ld hl, (f46_ptr)
-    inc hl
-    ld (f46_ptr), hl
-    ld a, (hl)
-    ld (f46_byte), a
-    pop bc
-    jr .f46_next
-.f46_store_mask:
-    ld (f46_mask), a
-.f46_next:
-    ld hl, (f46_left)
     dec hl
-    ld (f46_left), hl
+    ld c, a
     ld a, h
     or l
-    jr nz, .f46_loop
-
-    ; records = free blocks << BSH (records per block = 2^BSH)
-    ld a, (cached_bsh)
-    or a
-    jr z, .f46_scaled
-.f46_shift:
-    sla c
-    rl b
-    dec a
-    jr nz, .f46_shift
-.f46_scaled:
-    ; Deliver three bytes at the DMA address: low, high, 0.
-    ld de, (bdos_dma)
     ld a, c
-    push bc
-    call write_user_byte
-    pop bc
-    push bc
-    ld de, (bdos_dma)
-    inc de
-    ld a, b
-    call write_user_byte
-    pop bc
-    ld de, (bdos_dma)
-    inc de
-    inc de
+    jr z, .f46_done
+    djnz .f46_bit
+    jr .f46_byte
+.f46_done:
+    push ix
+    pop hl
+    call shl_bsh                ; records = free blocks << BSH
+    ; Deliver three bytes at the DMA address: low, high, 0.
+    ld (f46_free), hl
     xor a
-    call write_user_byte
+    ld (f46_free + 2), a
+    ld hl, f46_free
+    ld de, (bdos_dma)
+    ld bc, 3
+    call copy_to_user
     jp bdos_eok
 
 .f46_err:
@@ -4265,8 +3837,6 @@ bf_f46:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f47:
-    pop de
-    pop bc
     ld a, 1
     ld (scb_chain), a
     jp fn_wboot
@@ -4283,8 +3853,6 @@ bf_f47:
 ; @clobbers af,bc,de,hl,ix
 ; @end
 bf_f48:
-    pop de
-    pop bc
     call flush_deblock
     or a
     jp nz, bdos_efail
@@ -4308,8 +3876,6 @@ bf_f48:
 ; @end
 bf_f59:
     ; lint-exempt: stack  ; pushes BC/DE for the inner core each pass
-    pop de
-    pop bc
     ld a, d
     or e
     jp z, bdos_eok              ; DE=0: nothing to load
@@ -4320,32 +3886,22 @@ bf_f59:
     ; Load address = word at FCB+21h
     ld hl, 33
     add hl, de
-    ex de, hl
-    call read_user_byte
-    ld (f59_dest), a
-    ld de, (f59_fcb)
-    ld hl, 34
-    add hl, de
-    ex de, hl
-    call read_user_byte
-    ld (f59_dest + 1), a
+    ld de, f59_dest
+    ld bc, 2
+    call copy_from_user
 
     ld a, 1
-    ld (ms_active), a
     ld (ms_left), a            ; F59 advances its own destination one record at a time
 .f59_loop:
     call overlay_dma
     jr c, .f59_err
-    ld (bdos_dma), hl
-    ld (scb_dma), hl
+    call set_user_dma
     ld de, (f59_fcb)
     call f20_body
-    or a
-    jr z, .f59_next
-    cp 1
-    jr z, .f59_ok
-    jr .f59_err
-.f59_next:
+    dec a
+    jr z, .f59_ret             ; 1 = end of file: A = 0
+    inc a
+    jr nz, .f59_err
     ld a, (bdos_dma+1)
     cp HIGH xfer_staging
     jr z, .f59_err
@@ -4354,32 +3910,13 @@ bf_f59:
     add hl, de
     ld (f59_dest), hl
     jr .f59_loop
-.f59_ok:
-    xor a
-    jr .f59_ret
 .f59_err:
     ld a, 0xFE
 .f59_ret:
-    ld (ms_result), a
-    xor a
-    ld (ms_active), a
     ld hl, (f59_dma)
-    ld (bdos_dma), hl
-    ld (scb_dma), hl
-    ld a, (ms_result)
+    call set_user_dma
     jp bdos_ret_a
 
-
-; F98: Clean Up Disc (called by the CCP when a program terminates)
-;   Our buffers are per-call, so there is nothing to purge.
-; @proc bf_f98
-; @param %func:u8 c
-; @out   a
-; @out   hl
-; @clobbers af,hl
-; @end
-bf_f98:
-    jp bdos_eok
 
 
 ; F124: submit-file program input (private CCP helper, not a CP/M 3 call)
@@ -4400,8 +3937,6 @@ bf_f98:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f124:
-    pop de
-    pop bc
     ld a, d
     or e
     jr nz, .append
@@ -4419,16 +3954,9 @@ bf_f124:
     push hl                     ; [2] destination (old end)
     add hl, bc                  ; new end
     push hl                     ; [3] new end
-    ld de, SUBIN_BUF + SUBIN_SIZE
-    ld a, h
-    cp d
-    jr c, .fits
-    jr nz, .full
-    ld a, l
-    cp e
-    jr c, .fits
-    jr nz, .full
-.fits:                          ; new end <= limit (equal is exactly full)
+    ld de, 0x10000 - (SUBIN_BUF + SUBIN_SIZE + 1)
+    add hl, de
+    jp c, bdos_efail            ; past the limit (equal is exactly full)
     pop hl
     ld (subin_end), hl
     dec hl
@@ -4439,14 +3967,7 @@ bf_f124:
     call copy_from_user
     ld a, 1
     ld (subin_active), a
-    xor a
-    jp bdos_ret_a
-.full:
-    pop hl
-    pop hl
-    pop de
-    ld a, 0xFF
-    jp bdos_ret_a
+    jp bdos_eok
 
 
 ; F125: the rest of a "cmd1!cmd2" line (private CCP helper, not a CP/M 3 call)
@@ -4466,8 +3987,6 @@ bf_f124:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f125:
-    pop de
-    pop bc
     ld a, b
     or a
     jr z, .fetch
@@ -4484,23 +4003,20 @@ bf_f125:
     ld a, (pend_len)
     jp bdos_ret_a
 .fetch:
-    ld a, (pend_len)
+    ld hl, pend_len
+    ld a, (hl)
+    ld (hl), b                  ; B = 0: nothing pending now
+    push af
+    ld c, a                     ; BC = length
+    inc hl                      ; HL = pend_buf
     or a
-    jp z, bdos_ret_a              ; nothing pending
-    ld c, a
-    ld b, 0
-    ld hl, pend_buf
-    call copy_to_user           ; DE is already the TPA destination
-    ld a, (pend_len)
-    ld c, a
-    xor a
-    ld (pend_len), a
-    ld a, c
+    call nz, copy_to_user       ; DE is already the TPA destination
+    pop af
     jp bdos_ret_a
 
 PEND_MAX equ 126
 pend_len:  db 0                 ; characters pending
-pend_buf:  ds PEND_MAX
+pend_buf:  ds PEND_MAX          ; directly behind pend_len
 
 
 ; F152: Parse Filename (CP/M 3)
@@ -4524,8 +4040,6 @@ pend_buf:  ds PEND_MAX
 ; @end
 bf_f152:
     ; lint-exempt: stack  ; errors in .field leave through bdos_ret
-    pop de
-    pop bc
     ex de, hl                   ; HL = PFCB in the TPA
     ld de, fcb_buf
     ld bc, 4
@@ -4537,14 +4051,14 @@ bf_f152:
     ld hl, fcb_buf
     ld b, 32
     xor a
-    call .fill                  ; bytes 0-31 zero
+    call fill_mem               ; bytes 0-31 zero
     ld hl, fcb_buf + 1
     ld a, ' '
     ld b, 11
-    call .fill                  ; blank name and type
+    call fill_mem               ; blank name and type
     ld hl, fcb_buf + 16
     ld b, 8
-    call .fill                  ; blank password
+    call fill_mem               ; blank password
     pop de                      ; DE = string in the TPA
     call .skip_blanks
     call .is_delim
@@ -4597,12 +4111,10 @@ bf_f152:
     push hl
     call writeback_fcb
     pop hl
-.done:
-    ld a, l
     jp bdos_ret
 .error:
     ld hl, 0xFFFF               ; the caller's FCB is left as it was
-    jr .done
+    jp bdos_ret
 
 ; .field — copy one field. In: HL = field in fcb_buf, B = its size,
 ;   DE = string.  Out: A = the delimiter, DE at it, B = bytes left unused.
@@ -4626,7 +4138,7 @@ bf_f152:
     ld a, '?'
     inc b
     dec b
-    call nz, .fill              ; the rest of the field matches anything
+    call nz, fill_mem           ; the rest of the field matches anything
     jr .field
 
 ; .skip_blanks — Out: A = the first character at DE that is not a blank
@@ -4667,13 +4179,6 @@ bf_f152:
     db " ", 9, 13, 0, ";=<>.:,[]/|"
 .delims_end:
 
-; .fill — store A at HL, B times (B > 0). Out: HL past the last, B = 0.
-.fill:
-    ld (hl), a
-    inc hl
-    djnz .fill
-    ret
-
 
 ; F49: Get/Set System Control Block
 ; @proc bf_f49
@@ -4689,22 +4194,10 @@ bf_f152:
 ;   Out: HL = word at SCB[offset] (for get)
 ;   Clobbers: AF, BC, DE, HL
 bf_f49:
-    pop de
-    pop bc
-    ; Read offset and operation from user parameter block
-    push de
-    call read_user_byte(de) preserving %func    ; A = PB[0] = offset
-    ld c, a                    ; C = offset
-    pop de
-    inc de
-    push de
-    push bc                    ; Save C (offset) — read_user_byte clobbers BC  ; lint: ignore
-    call read_user_byte(de) preserving %func    ; A = PB[1] = operation
-    pop bc                     ; Restore C = offset
-    ld b, a                    ; B = operation
-    pop de
-    inc de
-    ; DE now points to PB[2]
+    call read_pb
+    ld hl, (pb_buf)            ; L = offset, H = operation
+    ld de, (pb_buf + 2)        ; DE = value for a set
+    ld c, l                    ; C = offset
 
     ; The SCB is 100 bytes, offsets 0-99.  Offset 99 (0x63) is the high byte
     ; of scb_tpa, the last one: a word access there would reach the visible
@@ -4712,21 +4205,21 @@ bf_f49:
     ; set word stores only its low byte.  Offsets 100+ are invalid.
     ld a, c
     cp 100
-    jr nc, .scb_bad
+    jp nc, bdos_efail          ; A=0xFF, HL=0
 
-    ; Build the SCB value for this offset
-    ld a, b
+    ld a, h
     or a
     jr z, .scb_get
-    cp 0xFE
-    jr z, .scb_setbyte
-    cp 0xFF
-    jr z, .scb_setword
-    ; Unknown op, return 0
-    jp bdos_eok
+    inc a
+    jr z, .scb_setword         ; FFh
+    inc a
+    jp nz, bdos_eok            ; not FEh: unknown op, return 0
 
-.scb_bad:
-    jp bdos_efail              ; A=0xFF, HL=0
+    ; Set byte
+    call scb_write_field       ; C = offset, E = value
+    ld d, 0
+    ex de, hl
+    jp bdos_ret
 
 .scb_get:
     ; Get: return word from SCB at offset C
@@ -4736,36 +4229,11 @@ bf_f49:
     jr nz, .scb_got
     ld h, 0                    ; the last offset has no high byte
 .scb_got:
-    ld a, l
-    jp bdos_ret
-
-.scb_setbyte:
-    ; Set byte: read PB[2], write to SCB[offset]
-    push bc                    ; Save C = offset
-    call read_user_byte(de) preserving %func    ; A = PB[2]
-    pop bc
-    ld e, a                    ; E = value
-    call scb_write_field       ; C = offset, E = value
-    ld l, e
-    ld h, 0
-    ld a, l
     jp bdos_ret
 
 .scb_setword:
-    ; Set word: read PB[2..3], write to SCB[offset..offset+1]
-    push bc                    ; Save C = offset
+    ; Set word: write DE to SCB[offset..offset+1]
     push de
-    call read_user_byte(de) preserving %func    ; A = PB[2] (low byte)
-    ld b, a
-    pop de
-    inc de
-    push bc                    ; lint: ignore — only B matters, C is don't-care
-    call read_user_byte(de) preserving %func    ; A = PB[3] (high byte)
-    ld d, a                    ; D = high
-    pop bc                     ; B = low
-    ld e, b                    ; E = low
-    pop bc                     ; C = offset
-    push de                    ; Save value (D=high, E=low)
     call scb_write_field       ; Write low byte at offset C
     inc c
     ld a, c
@@ -4775,58 +4243,35 @@ bf_f49:
     call scb_write_field       ; Write high byte at offset C+1
 .scb_no_high:
     pop hl                     ; HL = value (H=high, L=low)
-    ld a, l
     jp bdos_ret
 
 
 ; @proc scb_read_field
 ; @param %offset:u8 c
 ; @out   hl
-; @clobbers af,de
+; @clobbers af
 ; @end
 ; scb_read_field — Read SCB word at offset C
 ;   In: C = offset
 ;   Out: HL = word (L=low, H=high)
-;   Clobbers: AF, DE
-;
-;   Syncs dynamic fields from BDOS state to the in-memory SCB,
-;   then reads directly from the SCB block in common memory.
+;   Clobbers: AF
 scb_read_field:
-    ; Sync dynamic BDOS state → SCB before reading
-    ld hl, (bdos_dma)
-    ld (scb_dma), hl
-    ld a, (cur_disk)
-    ld (scb_curdsk), a
-    ld a, (cur_user)
-    ld (scb_user), a
-    ld a, (error_mode)
-    ld (scb_errmode), a
-    ; Read word from scb_base + C
-    ld l, c
-    ld h, 0
-    ld de, scb_base
-    add hl, de                     ; HL = &scb_base[offset]
+    call scb_field
     ld a, (hl)
     inc hl
     ld h, (hl)
     ld l, a                        ; HL = word at SCB[offset]
     ret
-; @proc scb_write_field
-; @param %offset:u8  c
-; @param %value:u8   e
-; @out   e
-; @clobbers af,hl
+
+
+; @proc scb_field
+; @param %offset:u8 c
+; @out   hl
+; @clobbers af
 ; @end
-; scb_write_field — Write byte E to SCB at offset C
-;   In: C = offset, E = value
-;   Out: E preserved
-;   Clobbers: AF, HL
-;
-;   First refreshes the dynamic SCB fields from BDOS state (so a write to
-;   an unrelated field cannot copy stale state back), then writes the byte,
-;   then pulls back only the field that was actually written.
-scb_write_field:
-    ; Sync dynamic BDOS state -> SCB before writing.
+; scb_field — HL = the SCB byte at offset C, with the dynamic fields
+;   (DMA, drive, user, error mode) brought up to date from the BDOS state
+scb_field:
     ld hl, (bdos_dma)
     ld (scb_dma), hl
     ld a, (cur_disk)
@@ -4835,52 +4280,33 @@ scb_write_field:
     ld (scb_user), a
     ld a, (error_mode)
     ld (scb_errmode), a
-
-    ; Write byte to scb_base + C
+    ld h, HIGH scb_base
     ld l, c
-    ld h, 0
-    push de                        ; Save E (value)
-    ld de, scb_base
-    add hl, de                     ; HL = &scb_base[offset]
-    pop de
-    ld (hl), e                     ; Write value
+    ret
+    assert LOW scb_base == 0, "scb_field needs a page-aligned SCB"
 
-    ; Pull back only the field that was written.
-    ld a, c
-    cp scb_dma - scb_base
-    jr z, .dma_low
-    cp scb_dma - scb_base + 1
-    jr z, .dma_high
-    cp scb_curdsk - scb_base
-    jr z, .curdisk
-    cp scb_user - scb_base
-    jr z, .curuser
-    cp scb_errmode - scb_base
-    jr z, .errmode
-    ret
 
-.dma_low:
-    ld a, e
-    ld (bdos_dma), a
-    ld a, (scb_dma + 1)
-    ld (bdos_dma + 1), a
-    ret
-.dma_high:
-    ld a, (scb_dma)
-    ld (bdos_dma), a
-    ld a, e
-    ld (bdos_dma + 1), a
-    ret
-.curdisk:
-    ld a, e
+; @proc scb_write_field
+; @param %offset:u8  c
+; @param %value:u8   e
+; @clobbers af,hl
+; @end
+; scb_write_field — Write byte E to SCB at offset C
+;   In: C = offset, E = value
+;   Clobbers: AF, HL
+;
+;   The dynamic fields are synced before the write and read back after it,
+;   so only the one that was written (if any) changes the BDOS state.
+scb_write_field:
+    call scb_field
+    ld (hl), e
+    ld hl, (scb_dma)
+    ld (bdos_dma), hl
+    ld a, (scb_curdsk)
     ld (cur_disk), a
-    ret
-.curuser:
-    ld a, e
+    ld a, (scb_user)
     ld (cur_user), a
-    ret
-.errmode:
-    ld a, e
+    ld a, (scb_errmode)
     ld (error_mode), a
     ret
 
@@ -4902,32 +4328,7 @@ scb_write_field:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f50:
-    pop de
-    pop bc
-    ; Read 8-byte parameter block from TPA
-    call read_user_byte(de) preserving %func        ; PB[0] = func
-    ld (_f50_func), a
-    inc de
-    call read_user_byte(de) preserving %func        ; PB[1] = A
-    ld (_f50_a), a
-    inc de
-    call read_user_byte(de) preserving %func        ; PB[2] = C
-    ld (_f50_c), a
-    inc de
-    call read_user_byte(de) preserving %func        ; PB[3] = B
-    ld (_f50_b), a
-    inc de
-    call read_user_byte(de) preserving %func        ; PB[4] = E
-    ld (_f50_e), a
-    inc de
-    call read_user_byte(de) preserving %func        ; PB[5] = D
-    ld (_f50_d), a
-    inc de
-    call read_user_byte(de) preserving %func        ; PB[6] = L
-    ld (_f50_l), a
-    inc de
-    call read_user_byte(de) preserving %func        ; PB[7] = H
-    ld (_f50_h), a
+    call read_pb
 
     ; Map the public BIOS function number to a callable target.
     ; F50 is a TPA-facing BDOS service, so it follows the visible BIOS ABI:
@@ -4939,7 +4340,7 @@ bf_f50:
     ;     BDOS does the same, so it cannot corrupt the system's banks).
     ;   - fn 32 is SCRMODE via the bank-4 BIOS table.
     ;   - all other callable functions dispatch to the matching bank-4 slot.
-    ld a, (_f50_func)
+    ld a, (pb_buf)             ; PB[0] = func
     cp 33
     jr nc, .f50_bad
     cp 30
@@ -4949,47 +4350,25 @@ bf_f50:
     cp 27
     jr z, .f50_bad             ; SELMEM: intercepted, A = 0
     ld l, a
-    ld h, 0
-    ld d, h
-    ld e, l
-    add hl, hl
-    add hl, de                     ; HL = func * 3
-    ld de, BIOS4_BASE
-    add hl, de                     ; HL = BIOS4_BASE + func * 3
-    ld (_f50_target), hl
+    add a, a
+    add a, l                   ; A = func * 3
+    add a, LOW BIOS4_BASE
+    ld l, a
+    ld h, HIGH BIOS4_BASE      ; HL = BIOS4_BASE + func * 3
+    assert LOW BIOS4_BASE + 32 * 3 < 256, "bank-4 BIOS table must not cross a page"
+    ld (.f50_call + 1), hl
 
-    ; Set up registers from PB and call the resolved target via RET trick.
-    ; Push return address so the BIOS function RETs back to us.
-    ld a, (_f50_a)
-    ld bc, (_f50_bc)
-    ld de, (_f50_de)
-    ld hl, .f50_return
-    push hl                        ; Return address for BIOS function
-    ld hl, (_f50_hl)
-    push hl                        ; PB's HL value
-    ld hl, (_f50_target)
-    ex (sp), hl                    ; Stack: [target, .f50_return], HL = PB's HL
-    ret                            ; JP to BIOS function with all regs set
-
-.f50_return:
-    ; BIOS function returned. A, HL have results.
-    jp bdos_ret
+    ; Set up registers from PB and call the resolved target.
+    ld bc, (pb_buf + 2)
+    ld de, (pb_buf + 4)
+    ld hl, (pb_buf + 6)
+    ld a, (pb_buf + 1)
+.f50_call:
+    call 0                     ; patched: BIOS function
+    jp bdos_ret_raw            ; A and HL as the BIOS returned them
 
 .f50_bad:
     jp bdos_eok
-
-_f50_func:   db 0
-_f50_a:      db 0
-_f50_bc:
-_f50_c:      db 0
-_f50_b:      db 0
-_f50_de:
-_f50_e:      db 0
-_f50_d:      db 0
-_f50_hl:
-_f50_l:      db 0
-_f50_h:      db 0
-_f50_target: dw 0
 
 
 ; F104: Set Date and Time
@@ -5004,53 +4383,27 @@ _f50_target: dw 0
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f104:
-    pop de
-    pop bc
-    ; Read 4 bytes from TPA at DE
-    push de
-    call read_user_byte(de) preserving %func    ; A = days_lo
-    ld (scb_date), a
-    pop de
-    inc de
-    push de
-    call read_user_byte(de) preserving %func    ; A = days_hi
-    ld (scb_date+1), a
-    pop de
-    inc de
-    ; Read BCD hour → binary, multiply by 60
-    push de
-    call read_user_byte(de) preserving %func    ; A = BCD hour
-    call bcd_to_bin                              ; A = binary hour
-    pop de
-    inc de                         ; DE = minute pointer
-    push de                        ; preserve across the hour*60 math
+    call read_pb
+    ld hl, (pb_buf)            ; days
+    ld (scb_date), hl
+    ld a, (pb_buf + 3)         ; BCD minute
+    call bcd_to_bin
     ld l, a
-    ld h, 0                        ; HL = hour
-    add hl, hl
-    add hl, hl                     ; HL = hour * 4
-    push hl
-    add hl, hl
-    add hl, hl
-    add hl, hl                     ; HL = hour * 32
-    add hl, hl                     ; HL = hour * 64
-    pop de                         ; DE = hour * 4
-    or a
-    sbc hl, de                     ; HL = hour * 60
-    pop de                         ; DE = minute pointer (restored)
-    push hl                        ; save hour * 60
-    ; Read BCD min → binary, add to hour*60
-    call read_user_byte(de) preserving %func    ; A = BCD min
-    call bcd_to_bin                              ; A = binary min
-    ld e, a
-    ld d, 0
-    pop hl                         ; HL = hour * 60
-    add hl, de                     ; HL = minutes since midnight
-    ld (scb_minute), hl
+    ld h, 0
+    ld a, (pb_buf + 2)         ; BCD hour
+    call bcd_to_bin
+    ld b, a
+    inc b
+    ld de, 60
+    jr .hours
+.hour:
+    add hl, de
+.hours:
+    djnz .hour
+    ld (scb_minute), hl        ; minutes since midnight
     xor a
     ld (scb_sec), a
-    ld l, a
-    ld h, a
-    jp bdos_ret
+    jp bdos_eok
 
 
 ; F105: Get Date and Time
@@ -5066,28 +4419,24 @@ bf_f104:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f105:
-    pop de
-    pop bc
-    ld a, (scb_date)
-    call write_user_byte(a, de) preserving %func ; DAT[0] = days_lo
-    inc de
-    ld a, (scb_date+1)
-    call write_user_byte(a, de) preserving %func ; DAT[1] = days_hi
-    inc de
-    ; minutes → BCD hour + BCD minute
+    push de
+    ld hl, (scb_date)
+    ld (pb_buf), hl                 ; DAT[0..1] = days
     ld hl, (scb_minute)
     call div_hl_60                  ; A = hour, L = minute
-    ld b, l                         ; B = minute (bin_to_bcd preserves BC)
-    call bin_to_bcd                 ; A = BCD hour
-    call write_user_byte(a, de) preserving %func ; DAT[2] = BCD hour
-    inc de
-    ld a, b                         ; A = minute
-    call bin_to_bcd                 ; A = BCD minute
-    call write_user_byte(a, de) preserving %func ; DAT[3] = BCD minute
+    call bin_to_bcd
+    ld (pb_buf + 2), a              ; DAT[2] = BCD hour
+    ld a, l
+    call bin_to_bcd
+    ld (pb_buf + 3), a              ; DAT[3] = BCD minute
+    pop de
+    ld hl, pb_buf
+    ld bc, 4
+    call copy_to_user
     ld a, (scb_sec)
     call bin_to_bcd                 ; A = BCD second
     ld hl, (scb_date)
-    jp bdos_ret
+    jp bdos_ret_raw
 
 
 ; ------------------------------------------------------------------
@@ -5101,20 +4450,15 @@ bf_f105:
 bcd_to_bin:
     push bc
     ld b, a
-    and 0x0F
-    ld c, a                         ; C = units
+    and 0xF0                        ; tens * 16
+    rrca                            ; tens * 8
+    ld c, a
+    rrca
+    rrca                            ; tens * 2
+    add a, c
+    ld c, a                         ; C = tens * 10
     ld a, b
-    rrca
-    rrca
-    rrca
-    rrca
-    and 0x0F                        ; A = tens
-    ld b, a
-    add a, a
-    add a, a
-    add a, a                        ; tens * 8
-    add a, b
-    add a, b                        ; tens * 10
+    and 0x0F
     add a, c                        ; + units
     pop bc
     ret
@@ -5130,21 +4474,15 @@ bcd_to_bin:
 ; @end
 bin_to_bcd:
     push bc
-    ld b, 0
-.lp:
-    cp 10
-    jr c, .done
-    sub 10
+    ld b, a
     inc b
-    jr .lp
-.done:
-    ld c, a                         ; C = units
-    ld a, b                         ; A = tens
-    add a, a
-    add a, a
-    add a, a
-    add a, a                        ; tens << 4
-    or c                            ; (tens << 4) | units
+    xor a
+    jr .test
+.count:
+    inc a
+    daa
+.test:
+    djnz .count
     pop bc
     ret
 
@@ -5159,29 +4497,16 @@ bin_to_bcd:
 ; @clobbers af,h
 ; @end
 div_hl_60:
-    push bc
-    xor a
-.lp:
-    ld b, a
-    ld a, h
-    or a
-    jr nz, .sub
-    ld a, l
-    cp 60
-    jr c, .done
+    push de
+    ld de, 60
+    ld a, 0xFF
+    or a                            ; carry clear
 .sub:
-    ld a, l
-    sub 60
-    ld l, a
-    jr nc, .nb
-    dec h
-.nb:
-    ld a, b
     inc a
-    jr .lp
-.done:
-    ld a, b
-    pop bc
+    sbc hl, de
+    jr nc, .sub
+    add hl, de
+    pop de
     ret
 
 
@@ -5197,14 +4522,11 @@ div_hl_60:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f109:
-    pop de
-    pop bc
     ld a, d
     and e
-    cp 0xFF                    ; DE == 0xFFFF?
+    inc a                      ; DE == 0xFFFF?
     jr nz, .cm_set
     ld hl, (con_mode)
-    ld a, l
     jp bdos_ret
 .cm_set:
     ld (con_mode), de
@@ -5223,8 +4545,6 @@ bf_f109:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f110:
-    pop de
-    pop bc
     ld a, d
     and e
     inc a                      ; 0xFF -> DE was 0xFFFF (get)
@@ -5249,20 +4569,9 @@ bf_f110:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f107:
-    pop de
-    pop bc
     ld hl, f107_serial
-    ld b, 6
-.f107_loop:
-    ld a, (hl)
-    push hl
-    push bc
-    call write_user_byte
-    pop bc
-    pop hl
-    inc hl
-    inc de
-    djnz .f107_loop
+    ld bc, 6
+    call copy_to_user
     jp bdos_eok
 
 f107_serial: db 'OPNCP3'
@@ -5279,16 +4588,13 @@ f107_serial: db 'OPNCP3'
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f108:
-    pop de
-    pop bc
     ld a, d
     and e
-    cp 0xFF
+    inc a
     jr z, .f108_get
     ld (scb_rc), de
 .f108_get:
     ld hl, (scb_rc)
-    ld a, l
     jp bdos_ret
 
 
@@ -5304,26 +4610,7 @@ bf_f108:
 ; @clobbers af,bc,de,hl,ix
 ; @end
 bf_f111:
-    pop de
-    pop bc
-    ld (f111_cb), de
-    call read_user_byte         ; CB[0] = text address low
-    ld (f111_addr), a
-    ld de, (f111_cb)
-    inc de
-    call read_user_byte
-    ld (f111_addr + 1), a
-    ld de, (f111_cb)
-    inc de
-    inc de
-    call read_user_byte         ; CB[2] = length low
-    ld (f111_len), a
-    ld de, (f111_cb)
-    inc de
-    inc de
-    inc de
-    call read_user_byte
-    ld (f111_len + 1), a
+    call read_pb               ; text address and length
 .f111_loop:
     ld hl, (f111_len)
     ld a, h
@@ -5341,18 +4628,6 @@ bf_f111:
     jr .f111_loop
 .f111_done:
     call _lg_flush
-    jp bdos_eok
-
-; F112: Send Block of Text to the Printer
-;   No printer is fitted; the block is discarded.
-; @proc bf_f112
-; @param %cb:u16    de
-; @param %func:u8   c
-; @out   a
-; @out   hl
-; @clobbers af,bc,de,hl
-; @end
-bf_f112:
     jp bdos_eok
 
 
@@ -5377,20 +4652,14 @@ bf_f112:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f99:
-    pop de
-    pop bc
-    call setup_select_fcb(de)
-    jp c, .f99_err
-    call is_fcb_readonly
-    jp nz, .f99_err
+    call open_rw
 
     ; The new last record is R0/R1; R2 must be zero on this filesystem.  The
     ; length kept is that record plus one.
     ld a, (ix + 35)
     or a
     jp nz, .f99_err
-    ld h, (ix + 34)
-    ld l, (ix + 33)
+    ld hl, (fcb_buf + 33)
     inc hl
     ld a, h
     or l
@@ -5398,77 +4667,26 @@ bf_f99:
     ld (f99_target), hl
 
     ; --- pass 1: find the file and its current length -------------------
-    xor a
-    ld (f99_found), a
-    ld hl, 0
-    ld (f99_size), hl
-    ld (f99_pos), hl
-.p1_loop:
-    ld de, (f99_pos)
-    call read_dir_entry
-    jr c, .p1_done
-    ex de, hl                   ; DE = entry
-    call match_user_file
-    jr nz, .p1_next
-    ld a, 1
-    ld (f99_found), a
-    call extent_base            ; HL = extent base in records
-    push de
-    push hl
-    ld hl, de
-    ld bc, 15
-    add hl, bc
-    ld a, (hl)                  ; RC
-    pop hl
-    pop de
-    ld c, a
-    ld b, 0
-    add hl, bc                  ; base + RC = end record of this extent
-    ld de, (f99_size)
-    ld a, h
-    cp d
-    jr c, .p1_next
-    jr nz, .p1_set
-    ld a, l
-    cp e
-    jr c, .p1_next
-.p1_set:
-    ld (f99_size), hl
-.p1_next:
-    ld hl, (f99_pos)
-    inc hl
-    ld (f99_pos), hl
-    jr .p1_loop
-
-.p1_done:
-    ld a, (f99_found)
-    or a
+    ld a, (cur_user)
+    call file_size
     jp z, .f99_err
     ; Target must not exceed the current length (F99 cannot extend).
+    ex de, hl                   ; file_size left the carry clear
     ld hl, (f99_target)
-    ld de, (f99_size)
-    ld a, h
-    cp d
-    jr c, .p2_start
-    jp nz, .f99_err
-    ld a, l
-    cp e
-    jr c, .p2_start
-    jp z, .p2_done
-    jp .f99_err
+    sbc hl, de
+    jr z, .p2_done
+    jp nc, .f99_err
 
     ; --- pass 2: cut the extents ---------------------------------------
-.p2_start:
-    ld hl, 0
-    ld (f99_pos), hl
+    ld de, 0
 .p2_loop:
-    ld de, (f99_pos)
     call read_dir_entry
-    jp c, .p2_done
+    jr c, .p2_done
+    push de
     ex de, hl                   ; DE = entry
     ld (f99_entry), de
     call match_user_file
-    jp nz, .p2_next
+    jr nz, .p2_next
     call extent_base
     ld a, h
     or l
@@ -5481,99 +4699,51 @@ bf_f99:
     res 7, (hl)
     call write_dir_entry
     or a
-    jp nz, .f99_err
+    jp nz, bdos_efail
 .p2_zero:
     ld hl, 0
 .p2_cut:
-    ld de, (f99_target)
+    ex de, hl
+    ld hl, (f99_target)
+    or a
+    sbc hl, de                  ; HL = records to keep from this extent on
+    jr c, .p2_drop
+    jr z, .p2_drop
     ld a, h
-    cp d
-    jr c, .p2_below
-    jr nz, .p2_above
+    or a
+    jr nz, .p2_next
     ld a, l
-    cp e
-    jr c, .p2_below
-.p2_above:
-    ; base >= target: drop this extent, unless it is extent 0 and the
-    ; file is being truncated to nothing (keep an empty file).
-    ld a, h
-    or l
-    jr nz, .p2_drop
-    xor a
-    ld (f99_newrc), a
-    ld (f99_blocks), a
-    call f99_free_from
-    ld hl, (f99_entry)
-    ld de, 15
-    add hl, de
-    xor a
-    ld (hl), a                  ; RC = 0
-    call write_dir_entry
-    jr .p2_next
-.p2_below:
-    ; Is the cut inside this extent?  base + 128 > target?
-    push hl
-    ld de, 128
-    add hl, de
-    ld de, (f99_target)
-    ld a, h
-    cp d
-    jr c, .p2_keep
-    jr nz, .p2_partial
-    ld a, l
-    cp e
-    jr c, .p2_keep
-    jr z, .p2_keep
-.p2_partial:
-    pop hl                      ; HL = base
-    ; newrc = target - base
-    ld a, (f99_target)
-    sub l
+    cp 128
+    jr nc, .p2_next             ; the whole extent stays
     ld (f99_newrc), a
     ; blocks needed = (newrc + BLM) >> BSH
-    ld a, (cached_blm)
-    ld b, a
-    ld a, (f99_newrc)
-    add a, b
-    ld b, a
-    ld a, (cached_bsh)
-    or a
-    jr z, .p2_blk_ready
-    ld c, a
-    ld a, b
-.p2_blk_shift:
-    srl a
-    dec c
-    jr nz, .p2_blk_shift
-    ld b, a
-.p2_blk_ready:
-    ld a, b
-    ld (f99_blocks), a
+    ld hl, cached_blm
+    add a, (hl)
+    call shr_bsh
     call f99_free_from
     ld hl, (f99_entry)
     ld de, 15
     add hl, de
     ld a, (f99_newrc)
     ld (hl), a                  ; RC = records left in this extent
-    call write_dir_entry
-    jr .p2_next
-.p2_keep:
-    pop hl
-    jr .p2_next
+    jr .p2_write
 
 .p2_drop:
+    ; The extent starts at or past the target. Extent 0 never does, as the
+    ; target is at least one record.
     xor a
-    ld (f99_blocks), a
     call f99_free_from
     ld hl, (f99_entry)
     ld (hl), 0xE5               ; delete the entry
+.p2_write:
     call write_dir_entry
+    or a
+    jp nz, dir_update_failed
 
 .p2_next:
-    ld hl, (f99_pos)
-    inc hl
-    ld (f99_pos), hl
-    jp .p2_loop
+    pop de
+    inc de
+    jr .p2_loop
 
 .p2_done:
     ; Re-synchronise the FCB with extent 0, as an open would.
@@ -5582,16 +4752,10 @@ bf_f99:
     ld (ix + 32), 0
     call find_fcb_extent        ; fills RC and the allocation map for EX=0
     jr z, .f99_ok
-    ld (ix + 15), 0
-    push ix
-    pop hl
-    ld de, 16
-    add hl, de
-    ld b, 16
-.f99_clear_map:
-    ld (hl), 0
-    inc hl
-    djnz .f99_clear_map
+    ld hl, fcb_buf + 15
+    ld b, 17
+    xor a
+    call fill_mem
 .f99_ok:
     call writeback_fcb
     jp bdos_eok
@@ -5603,89 +4767,67 @@ bf_f99:
 ; @proc extent_base
 ; @param %entry:u16 de
 ; @out   hl
-; @out   de
-; @clobbers af,bc
+; @clobbers af
 ; @end
 ; extent_base — HL = first record of the extent whose directory entry (or
 ; FCB: EX and S2 sit at the same offsets) is DE: (S2 * 32 + EX) * 128.
+; S2 runs to 15 (65536 records); its flag bits shift out of the top.
 extent_base:
-    push de
-    ex de, hl
-    ld bc, 12
-    add hl, bc
+    ld hl, 12
+    add hl, de
     ld a, (hl)                  ; EX
     and 0x1F
-    ld e, a
+    add a, a
+    add a, a
+    add a, a
     inc hl
     inc hl                      ; +14 = S2
-    ld a, (hl)
-    and 0x07
-    rrca
-    rrca
-    rrca                        ; (S2 & 7) << 5
-    or e
-    ld l, a
-    ld h, 0
+    ld h, (hl)
+    ld l, a                     ; HL = S2 * 256 + EX * 8
     add hl, hl
     add hl, hl
     add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl                  ; * 128
-    pop de
+    add hl, hl                  ; * 16
     ret
 
 
 ; @proc f99_free_from
+; @param %slot:u8 a
 ; @clobbers af,bc,de,hl
 ; @end
-; f99_free_from — Free allocation slots (f99_blocks)..15 of the entry at
-; (f99_entry), clearing them in the directory entry.
+; f99_free_from — Free allocation slots A..15 of the entry at (f99_entry),
+; clearing them in the directory entry.
 f99_free_from:
-.loop:
-    call map_count
-    ld b, a
-    ld a, (f99_blocks)
-    cp b
-    ret nc
-    ld a, (f99_blocks)
     ld hl, (f99_entry)
-    call get_dir_block         ; HL = block, 0 = unused slot
-    ld a, h
-    or l
-    jr z, .next
+    ld de, f99_free_slot
+    jp walk_map_from
+
+; @proc f99_free_slot
+; @param %block:u16 hl
+; @clobbers af,bc,hl
+; @end
+; f99_free_slot — walk_map visitor: free the block and clear its slot
+; (one byte, or two in 16-bit block format)
+f99_free_slot:
     call clear_alloc_bit
-.next:
-    ; Clear the slot itself (one byte, or two in 16-bit block format).
-    ld a, (f99_blocks)
-    ld hl, (f99_entry)
+    ld a, (map_idx)
+    ld hl, (map_base)
     call map_block_addr
     ld (hl), 0
-    ld a, (cached_blk16)
-    or a
-    jr z, .advance
+    ret z
     inc hl
     ld (hl), 0
-.advance:
-    ld a, (f99_blocks)
-    inc a
-    ld (f99_blocks), a
-    jr .loop
+    ret
 
 
 ; F120: Get SETDEF order byte
 ;   Out: A = bdos_order (0=COM→SUB, 1=SUB→COM, 2=COM only, 3=SUB only)
 ; @proc bf_f120
-; @param %param:u16 de
-; @param %func:u8   c
 ; @out   a
 ; @out   hl
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f120:
-    pop de
-    pop bc
     ld a, (bdos_order)
     jp bdos_ret_a
 
@@ -5693,6 +4835,7 @@ bf_f120:
 ; F121: Set SETDEF order byte
 ;   In: E = new order value
 ;   Out: A = 0
+;   Clobbers: AF, BC, DE, HL
 ; @proc bf_f121
 ; @param %param:u16 de
 ; @param %func:u8   c
@@ -5701,8 +4844,6 @@ bf_f120:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f121:
-    pop de
-    pop bc
     ld a, e
     ld (bdos_order), a
     jp bdos_eok
@@ -5719,22 +4860,9 @@ bf_f121:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f122:
-    pop de
-    pop bc
     ld hl, bdos_search_path
-    ld b, 4
-.f122_loop:
-    push bc
-    push hl
-    push de
-    ld a, (hl)
-    call write_user_byte(a, de) preserving %func  ; byte → TPA[DE]
-    pop de
-    pop hl
-    pop bc
-    inc hl
-    inc de
-    djnz .f122_loop
+    ld bc, 4
+    call copy_to_user
     jp bdos_eok
 
 
@@ -5749,22 +4877,10 @@ bf_f122:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f123:
-    pop de
-    pop bc
-    ld hl, bdos_search_path
-    ld b, 4
-.f123_loop:
-    push bc
-    push hl
-    push de
-    call read_user_byte(de) preserving %func      ; A = TPA[DE]
-    pop de
-    pop hl
-    pop bc
-    ld (hl), a
-    inc hl
-    inc de
-    djnz .f123_loop
+    ex de, hl
+    ld de, bdos_search_path
+    ld bc, 4
+    call copy_from_user
     jp bdos_eok
 
 ; ==========================================================================
@@ -5778,54 +4894,32 @@ bf_f123:
 ; ==========================================================================
 
 ; @proc find_free_block
-; @out   hl                        ; first free block, 0 if none
+; @out   hl                        ; first free block
 ; @out   carry                     ; set when the disk is full
-; @clobbers af,bc,de,hl
+; @clobbers af,bc,de
 ; @end
 find_free_block:
-    ld hl, (cached_alv)
-    ld bc, 0                   ; BC = block number
-.byte_loop:
-    ld a, (hl)
-    cp 0xFF
-    jr z, .skip_byte
-    ld d, 0x80
-.bit_loop:
-    ld a, (hl)
-    and d
-    jr z, .found               ; bit clear = block free
-    inc bc
-    push hl
-    ld hl, (cached_dsm)
-    or a
-    sbc hl, bc
-    pop hl
-    jr c, .full                ; past DSM
-    srl d
-    jr nz, .bit_loop
+    ld de, (cached_alv)
+    ld hl, 0                   ; HL = block number
+.byte:
+    ld a, (de)
+    inc de
+    ld b, 8
+.bit:
+    rlca
+    jr nc, .found              ; bit clear = block free
     inc hl
-    jr .byte_loop
-.skip_byte:
-    ld a, c
-    add a, 8
-    ld c, a
-    jr nc, .skip_nc
-    inc b
-.skip_nc:
-    inc hl
-    push hl
-    ld hl, (cached_dsm)
-    or a
-    sbc hl, bc
-    pop hl
-    jr nc, .byte_loop
-.full:
-    scf
+    djnz .bit
+    call .found                ; the next byte's first block
+    jr nc, .byte
     ret
 .found:
-    ld h, b
-    ld l, c
-    or a                       ; clear carry
+    ; Carry if HL is past DSM: the vector's last byte has spare clear bits.
+    ld bc, (cached_dsm)
+    ld a, c
+    sub l
+    ld a, b
+    sbc a, h
     ret
 
 
@@ -5836,23 +4930,36 @@ find_free_block:
 ; @proc read_dir_entry
 ; @param %entry:u16 de
 ; @out   hl
-; @clobbers af,bc,de,hl,iy
+; @out   carry
+; @clobbers af,iy
 ; @end
 ; read_dir_entry — Read directory sector containing entry N, return pointer
 ;   In:  DE = directory entry number (0-based)
 ;   Out: HL = pointer to 32-byte entry within dir sector buffer
-;        Carry set if entry beyond DRM
-;   Clobbers: AF, BC
+;        Carry set if entry beyond DRM, or if its sector cannot be read
+;   Clobbers: AF
+;   The scan loops rely on the index and their counters surviving.
 read_dir_entry:
-    ; Check bounds
+    push bc
     push de
+    call dir_entry_ptr
+    pop de
+    pop bc
+    ret
+
+; @proc dir_entry_ptr
+; @param %entry:u16 de
+; @out   hl
+; @out   carry
+; @clobbers af,bc,de,iy
+; @end
+; dir_entry_ptr — read_dir_entry without the register saves
+dir_entry_ptr:
+    ; Check bounds
     ld hl, (cached_drm)
-    inc hl
     or a
     sbc hl, de
-    pop de
-    jr z, .out_of_range
-    jr c, .out_of_range
+    ret c
 
     ; Directory sector = entry / 4 (4 entries per 128-byte sector)
     ; Offset within sector = (entry % 4) * 32
@@ -5866,9 +4973,8 @@ read_dir_entry:
     ; Check if this sector is already cached in dirbuf
     ld b, a                    ; B = sector number
     ld a, (disk_drive)
-    ld c, a                    ; C = currently selected BIOS drive
-    ld a, (last_dir_drv)
-    cp c
+    ld hl, last_dir_drv
+    cp (hl)
     jr nz, .need_read
     ld a, (last_dir_sec)
     cp b
@@ -5878,57 +4984,34 @@ read_dir_entry:
 .need_read:
     ld a, b
     push af                    ; Save directory sector (BIOS calls clobber BC)
-    call dir_sector_to_bios    ; Set BIOS track/sector
-
-    ; Save user DMA, then redirect to our internal directory buffer
-    ld hl, (bdos_dma)
-    push hl
-    ld bc, dirbuf
-    call set_dma
-
-    ; Read via BIOS
+    call dir_sector_to_bios    ; Set BIOS track, sector and DMA (dirbuf)
     call disk_read
     or a
-    jr nz, .read_error_dma
+    pop bc                     ; B = directory sector saved above
+    jr nz, .read_error
 
     ; Cache is valid only after a successful read.
-    pop hl                     ; Saved user DMA (pushed last)
-    ld (bdos_dma), hl
-    pop bc                     ; B = directory sector saved above
     ld a, b
     ld (last_dir_sec), a       ; Save sector number for write_dir_entry
     ld a, (disk_drive)
     ld (last_dir_drv), a
 
 .dir_cached:
-    pop af                     ; A = original entry number (from line 913)
+    pop af                     ; A = original entry number
     and 0x03                   ; Entry within sector (0-3)
-    ; Multiply by 32
+    rrca
+    rrca
+    rrca                       ; * 32
     ld l, a
     ld h, 0
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl                ; HL = (entry%4) * 32
     ld de, dirbuf
-    add hl, de                 ; HL = &dirbuf[offset]
-    or a                       ; Clear carry
+    add hl, de                 ; HL = &dirbuf[offset], carry clear
     ret
 
-.out_of_range:
-    ; Reached before any pushes — stack is clean, just return with carry
-    scf
-    ret
-
-.read_error_dma:
-    pop hl                     ; saved bdos_dma
-    ld (bdos_dma), hl          ; Restore user DMA before returning
+.read_error:
     ld a, 0xFF
-    ld (last_dir_sec), a
     ld (last_dir_drv), a
     ld (dir_end + 1), a        ; a partial allocation scan proves no upper bound
-    pop bc                     ; discard saved directory sector
     pop af                     ; entry-number af pushed at top of routine
     scf
     ret
@@ -5945,8 +5028,6 @@ read_dir_entry:
 write_dir_entry:
     ld a, (last_dir_sec)       ; Re-establish correct track/sector
     call dir_sector_to_bios
-    ld bc, dirbuf
-    call set_dma
     call disk_write
     or a
     ret z
@@ -5959,31 +5040,17 @@ write_dir_entry:
 ; @param %sector:u8 a
 ; @clobbers af,bc,de,hl
 ; @end
-; dir_sector_to_bios — Set BIOS track/sector for directory sector N
+; dir_sector_to_bios — Set BIOS track/sector for directory sector N, and
+;   the DMA address to dirbuf
 ;   In: A = directory sector number (0-based within directory area)
-;   The directory starts at logical sector 0 of the first data track.
+;   The directory starts at record 0 of the data area.
 ;   Clobbers: AF, BC, DE, HL
 dir_sector_to_bios:
-    ; Directory sector N maps to:
-    ;   absolute_record = N (directory starts at record 0 of data area)
-    ;   track = absolute_record / SPT + OFF
-    ;   sector = absolute_record % SPT
     ld l, a
     ld h, 0                    ; HL = directory record number
-    ld de, (cached_off)
-    ; Track = OFF + record / SPT
-    ; Since SPT=36 and records are small, this is just track=OFF for early records
-    ld bc, (cached_spt)
-    call div_hl_bc             ; HL = quotient (track offset), DE = remainder (sector)
-    push de                    ; Save sector
-    ld de, (cached_off)
-    add hl, de                 ; HL = track
-    ld b, h
-    ld c, l
-    call set_trk               ; BIOS set track
-
-    pop bc                     ; BC = sector
-    jp set_sec               ; BIOS set sector
+    call abs_to_bios
+    ld bc, dirbuf
+    jp set_dma
 
 
 ; ==========================================================================
@@ -5999,8 +5066,6 @@ dir_sector_to_bios:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f17:
-    pop de
-    pop bc
     ; DE = FCB pointer in TPA — copy to fcb_buf for system-side access
     call setup_fcb(de)         ; Copy 36 bytes from TPA to fcb_buf, IX = fcb_buf
     ; CP/M zeroes S2 before the search unless EX is '?' (DRI's clr$modnum),
@@ -6011,8 +5076,6 @@ bf_f17:
     jr z, .any_module
     ld (ix + 14), 0
 .any_module:
-    ld de, fcb_buf
-    ld (search_fcb), de        ; Point search at system copy
     ld hl, 0
     ld (search_pos), hl        ; Start from entry 0
 
@@ -6027,9 +5090,7 @@ bf_f17:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f18:
-    pop de
-    pop bc
-    ld ix, (search_fcb)
+    ld ix, fcb_buf             ; F17's copy of the search FCB
 
 ; search_next_entry — IX = search FCB. Select its drive and scan from search_pos.
 ; @proc search_next_entry
@@ -6044,17 +5105,13 @@ search_next_entry:
     jr c, .not_found
     ld de, (search_pos)
 .loop:
-    push de
     call read_dir_entry        ; HL = entry, carry if past end
-    pop de
     jr c, .not_found
 
     ; Compare entry with search FCB
     push de
-    push hl                    ; Save entry pointer
-    ld de, (search_fcb)
+    ld de, fcb_buf
     call match_fcb             ; Z = match
-    pop hl
     pop de
     jr z, .found
 
@@ -6067,22 +5124,17 @@ search_next_entry:
 
 .found:
     ; Store position for Search Next
+    push de
     inc de
     ld (search_pos), de
-    dec de
 
-    ; Copy the directory sector to the user's DMA area
-    ; The matching entry is at position (entry % 4) within the sector.
-    ; CP/M convention: copy 128-byte directory sector to DMA,
-    ; return A = index (0-3) of matching entry within it.
+    ; CP/M convention: copy the 128-byte directory sector to the user's DMA
+    ; area and return A = index (0-3) of the matching entry within it.
     ld hl, dirbuf                  ; Source: common memory
     ld de, (bdos_dma)              ; Dest: user DMA in TPA
-    ld bc, 128
-    call copy_to_user(hl, de, bc)  ; Inter-bank copy
+    call copy_record_to_tpa(hl, de)
 
-    ; Return index of match within sector
-    ld de, (search_pos)
-    dec de                     ; Back to the matched entry
+    pop de                     ; the matched entry
     ld a, e
     and 0x03                   ; Index within 128-byte sector (0-3)
     jp bdos_ret_a
@@ -6092,13 +5144,14 @@ search_next_entry:
 ; @param %entry:u16 hl
 ; @param %fcb:u16   de
 ; @out   zero
-; @clobbers af,bc,de,hl
+; @clobbers af,bc
 ; @end
 ; match_fcb — Compare directory entry at HL with FCB at DE
 ;   Compares the current user, filename, EX and S2.
 ;   '?' in the FCB matches any character.
-;   Out: Z = match, NZ = no match
-;   Clobbers: AF, BC, DE, HL
+;   Out: Z = match, NZ = no match. The carry is clear either way, so it
+;        still tells find_fcb_entry only about read_dir_entry.
+;   Clobbers: AF, BC
 match_fcb:
     ld a, (cur_user)
     ld c, a
@@ -6109,7 +5162,7 @@ match_fcb:
 ; @param %fcb:u16   de
 ; @param %user:u8   c
 ; @out   zero
-; @clobbers af,bc,de,hl
+; @clobbers af,bc
 ; @end
 ; match_fcb_user — match_fcb for the files of user C (0-15)
 match_fcb_user:
@@ -6119,15 +5172,15 @@ match_fcb_user:
     ; whole directory in one pass.
     ld a, (de)
     cp '?'
-    jr z, .match_all
+    ret z
 
     ; Byte 0 of directory entry = user number.  Valid values 0-15 are
     ; real user areas; 0x10-0x1F are reserved for disc labels / timestamps
     ; in CP/M 3; 0xE5 means "deleted"; anything else is garbage (e.g. a
     ; never-written entry on a BFORMAT disc).  None of those equals C.
     ld a, (hl)
-    cp c
-    jr nz, .no_match
+    xor c
+    ret nz
 
     push hl
     push de
@@ -6139,12 +5192,9 @@ match_fcb_user:
     ld a, (de)                 ; FCB char
     cp '?'
     jr z, .cmp_next            ; Wildcard matches anything
-    and 0x7F                   ; Mask off attribute bit from FCB
-    ld c, a
-    ld a, (hl)                 ; Directory char
-    and 0x7F                   ; Mask off attribute bit from directory
-    cp c
-    jr nz, .no_match_pop
+    xor (hl)                   ; Directory char
+    and 0x7F                   ; Ignore the attribute bits
+    jr nz, .done
 .cmp_next:
     inc hl
     inc de
@@ -6158,10 +5208,10 @@ match_fcb_user:
     ; so S2 must match too, as in CP/M's own search.
     ld a, (de)
     cp '?'
-    jr z, .ex_ok
+    jr z, .done
     xor (hl)
     and 0x1F
-    jr nz, .no_match_pop
+    jr nz, .done
     inc hl
     inc de
     inc hl
@@ -6169,24 +5219,9 @@ match_fcb_user:
     ld a, (de)
     xor (hl)
     and 0x3F
-    jr nz, .no_match_pop
-.ex_ok:
-
-    ; Match!
-    pop de
+.done:
+    pop de                     ; the last comparison's Z is the answer
     pop hl
-    xor a                      ; Set Z
-    ret
-
-.no_match_pop:
-    pop de
-    pop hl
-.no_match:
-    or 1                       ; Clear Z
-    ret
-
-.match_all:
-    xor a                      ; Set Z
     ret
 
 
@@ -6199,8 +5234,6 @@ match_fcb_user:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f15:
-    pop de
-    pop bc
     call setup_fcb(de)         ; IX = fcb_buf
     call select_fcb_drive
     jr c, .none                ; invalid drive → "file not found"
@@ -6211,17 +5244,9 @@ bf_f15:
 .restart:
     ld de, 0
 .search:
-    push de
     call read_dir_entry
     jr c, .not_found
-    push hl
-    call fcb_user
-    ld c, a
-    push ix
-    pop de
-    call match_fcb_user
-    pop hl
-    pop de
+    call match_open_fcb
     jr nz, .next
     ; In user 0 only a system file (t2', entry byte 10) will do.
     bit 7, (ix + 8)
@@ -6237,7 +5262,6 @@ bf_f15:
     jr .search
 
 .not_found:
-    pop de
     ; CP/M 3: a file that is not in the current user may be a system file
     ; in user 0.
     bit 7, (ix + 8)
@@ -6255,10 +5279,8 @@ bf_f15:
     ; The directory entry, after the user byte, becomes FCB bytes 1-31.
     ld a, (ix + 8)             ; bit 7: found in user 0
     push af
-    push ix
-    pop de
+    ld de, fcb_buf + 1
     inc hl
-    inc de
     ld bc, 31
     ldir
     pop af
@@ -6287,14 +5309,12 @@ bf_f15:
 ; @clobbers af,bc,de,hl,ix,iy
 ; @end
 bf_f16:
-    pop de
-    pop bc
     call setup_fcb(de)         ; IX = fcb_buf, copies 36 bytes from TPA
 
     ; Cache DPB/ALV for the FCB's drive — close_dir_update walks the
     ; directory using cached_*.
     call select_fcb_drive
-    jr c, .f16_err
+    jp c, bdos_efail
 
     ; A = 0, 2 (read-only drive) or 0xFF (write error).  An FCB whose
     ; extent is not in the directory closes successfully, as CP/M's does
@@ -6306,10 +5326,6 @@ bf_f16:
     xor a
 .f16_ret:
     jp bdos_ret_a
-
-.f16_err:
-    ld a, 0xFF
-    jr .f16_ret
 
 ; ------------------------------------------------------------------
 ; @proc close_dir_update
@@ -6344,14 +5360,7 @@ close_dir_update:
 .cl_rc:
     ld de, 4
     add hl, de                 ; HL = &entry[15] (RC)
-    push ix
-    pop de
-    ld a, e
-    add a, 15
-    ld e, a
-    jr nc, .cl_nc
-    inc d                      ; DE = &FCB[15]
-.cl_nc:
+    ld de, fcb_buf + 15
     ; Only an extent whose archive bit, RC or allocation changed is written,
     ; so closing a file that was only read never writes the directory
     ; (and works on a read-only drive).
@@ -6382,8 +5391,26 @@ close_dir_update:
     ld bc, 17
     ldir                       ; FCB RC + allocation map -> directory entry
     call write_dir_entry       ; A = BIOS WRITE result
+    ; fall through
+
+; @proc io_status
+; @param %code:u8 a
+; @out   a
+; @clobbers f
+; @end
+; io_status — BIOS write result to BDOS code: 0, 2 (read-only disc) or FFh
+io_status:
     or a
     ret z
+    ; fall through
+
+; @proc io_error
+; @param %code:u8 a
+; @out   a
+; @clobbers f
+; @end
+; io_error — the same after a failure: any code but 2, even 0, is FFh
+io_error:
     cp 2
     ret z                      ; 2 = read-only disc
     ld a, 0xFF

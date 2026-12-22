@@ -136,9 +136,7 @@ Checks:
    `jp X` (a byte and 17 T-states shorter).  The two differ only when `X`
    reads or drops its own return address, or pages out the memory holding
    the `ret`; mark such a call (or its `ret`, since ZPA drops comments on
-   `call proc(args)` lines) `; keep call`.  The one such call in common
-   memory below `ccp_run_prog` is kept because shrinking it would move pinned
-   addresses.
+   `call proc(args)` lines) `; keep call`.
 
 `jp` that could be `jr` is checked after assembly by `tools/jp2jr.py`
 (it needs real addresses), and also fails the build.
@@ -262,7 +260,7 @@ The common stub bridges TPA and system banks:
 - `isr_handler` — IM 1 interrupt handler (tick counter)
 - `start_tpa` — sets up page zero, switches to TPA, starts CCP
 - `bank_sel` — BIOS function 27 (must be in common since it switches banks)
-- Inter-bank copy routines: `copy_record_to_tpa`, `copy_record_from_tpa`, `copy_block_to_tpa`
+- Inter-bank copy routines: `copy_record_to_tpa`, `copy_record_from_tpa`
 - User memory helpers: `read_user_byte`, `write_user_byte`, `copy_from_user`, `copy_to_user`
 - FCB shadowing: `setup_fcb`, `writeback_fcb` (the buffer itself, `fcb_buf`, is
   in bank 6 at `AD80h`)
@@ -480,7 +478,8 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   `XTETEST` T7 checks a PSF2AMS partial load across the font boundary
   and SETFONT readback and restore through `SCR_RUN_ROUTINE`.
   `FIXTEST` X1 checks F22 duplicate detection
-  beyond a deleted directory slot.. The smoke runner checks both directions of
+  beyond a deleted directory slot. X13 to X15 cover records above 32767
+  and sparse files. The smoke runner checks both directions of
   the `TERMTEST` 24x80 flip across all rows, including a lone glyph in
   logical column 79. `TERMTEST` checks F9 and F111 page crossings,
   overlapping windows and the last text row with the status line off.
@@ -491,6 +490,9 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   short read and all 2,688 bytes on disk. The smoke runner checks for one
   extent update and a pre-read only for the partial sector. T30 checks
   that F20 and F18 still access B: after a BIOS SELDSK of A:.
+- `tools/zx84_edge_test.py` — emulator cases that need crafted discs,
+  simulated disc faults or key sequences (`SYSGEN`, `UNDELETE`, `STAT`,
+  `SETKEYS`, `EDIT`, the terminal and failed deletes)
 - `tests/test_*.py` — the host-side suite (no emulator needed).  Run it with
   `python3 -m unittest discover -s tests -t .`; CI runs the same command.
   Several tests read the docs and assert on their text, so a doc edit can

@@ -622,7 +622,7 @@ class Smoke:
     # A880-A881 is f111_addr, A890-A8BF is the loader-staged row table and
     # A8C0 is the status-line flag, so the old A870-A8FF gap is split.
     # A8E0-A8E6 holds the clock state (clk_shown and clk_text).
-    BANK6_GAPS = ((0xA6FC, 4), (0xA83D, 3), (0xA870, 0x10),
+    BANK6_GAPS = ((0xA6FD, 3), (0xA83D, 3), (0xA870, 0x10),
                   (0xA882, 0x0E), (0xA8E7, 0x19), (0xADA4, 0x25C))
 
     def run_bank6_sentinels(self) -> None:
@@ -2700,7 +2700,7 @@ class Smoke:
         else:
             raise SmokeError("FIXTEST did not finish:\n" + self.text())
         lines = [l for l in self.history if re.match(r"^X\d+ ", l.strip())]
-        missing = [n for n in range(1, 13)
+        missing = [n for n in range(1, 16)
                    if not any(l.strip().startswith(f"X{n} ") and "PASS" in l
                               for l in lines)]
         if missing:

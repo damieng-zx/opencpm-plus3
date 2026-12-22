@@ -16,6 +16,7 @@
 BDOS        equ 0x0005
 F_CONOUT    equ 2
 F_OPEN      equ 15
+F_SEARCH    equ 17
 F_CLOSE     equ 16
 F_DELETE    equ 19
 F_READ      equ 20
@@ -27,6 +28,7 @@ F_SETDMA    equ 26
 F_RREAD     equ 33
 F_SIZE      equ 35
 F_MULTI     equ 44
+F_ERRMODE   equ 45
 F_SCB       equ 49
 
 ESC         equ 0x1B
@@ -66,6 +68,12 @@ start:
     ld de, 30 * 3
     add hl, de
     ld (userf_trampoline + 1), hl
+
+    ; Return disc and read-only errors here: the default mode would print
+    ; them and warm boot, losing the document.
+    ld e, 0xFF
+    ld c, F_ERRMODE
+    call BDOS
 
     ; Status line off, autowrap off.
     ld a, ESC
@@ -465,6 +473,9 @@ cmd_quit:
     call confirm_save
     ret nc
     call restore_terminal
+    ld e, 0
+    ld c, F_ERRMODE
+    call BDOS
     jp 0
 
 ; ==========================================================================
@@ -644,6 +655,7 @@ buffer_delete:
 ; ==========================================================================
 insert_char:
     ld (edit_char), a
+    call note_segments
     ld a, (mode_ins)
     or a
     jr nz, .insert
@@ -671,18 +683,7 @@ insert_char:
     call buffer_delete
     ld a, (edit_char)
     call buffer_insert
-    jr c, .full
-    ld a, (edit_char)
-    cp TAB
-    jr z, .tab
-    call inc_col
-    jr .done
-.tab:
-    call tab_col
-.done:
-    ld a, 1
-    ld (modified), a
-    ret
+    jr .advance
 .insert:
     ld a, UNDO_INS
     ld (undo_type), a
@@ -691,6 +692,7 @@ insert_char:
     ld a, (edit_char)
     ld (undo_char), a
     call buffer_insert
+.advance:
     jr c, .full
     ld hl, (cur_pos)
     inc hl
@@ -754,6 +756,7 @@ do_newline:
     ret
 
 do_backspace:
+    call note_segments
     ld hl, (cur_pos)
     ld a, h
     or l
@@ -810,6 +813,7 @@ do_backspace:
     ld (join_old_start), hl
     ; record the break bytes
     ld hl, (cur_pos)
+    ld (undo_pos), hl
     call peek
     ld (undo_char), a
     xor a
@@ -859,6 +863,7 @@ do_backspace:
     ret
 
 do_delete:
+    call note_segments
     ld hl, (cur_pos)
     ld de, (len)
     call cmp16
@@ -1110,23 +1115,16 @@ prev_line_start:
     ret z
     dec hl
     ld (pls_p), hl
+    ; pls_p = the first byte of the line break
     call peek
     cp LF
-    jr nz, .maybe_cr
+    jr nz, .walk
     ld hl, (pls_p)
     ld a, h
     or l
     jr z, .walk
     dec hl
     call peek
-    cp CR
-    jr nz, .walk
-    ld hl, (pls_p)
-    dec hl
-    dec hl
-    ld (pls_p), hl
-    jr .walk
-.maybe_cr:
     cp CR
     jr nz, .walk
     ld hl, (pls_p)
@@ -1197,6 +1195,14 @@ line_segments:
     call div16
     inc hl
     ld a, l
+    ret
+
+; note_segments - remember how many rows the current line fills, so that
+; after_edit can tell when an edit moved the lines below it.
+note_segments:
+    ld hl, (line_start)
+    call line_segments
+    ld (edit_segs), a
     ret
 
 move_left:
@@ -1443,7 +1449,7 @@ draw_rows:
 .row_loop:
     ld a, (draw_row)
     cp TEXT_ROWS
-    jr nc, .rows_done
+    jr nc, .end_rows           ; every row holds text
     ; compare draw_pos with len
     ld hl, (draw_pos)
     ld de, (len)
@@ -1522,10 +1528,7 @@ draw_from_current:
     jr c, .full
     ld hl, (redraw_line)
     ld de, (top_line)
-    xor a
-    sbc hl, de
-    ld a, l
-    cp TEXT_ROWS
+    call rows_apart
     jr nc, .full
     ld (draw_row), a
     xor a
@@ -2110,10 +2113,7 @@ place_cursor:
     jr nz, .wrap
     ld hl, (cur_line)
     ld de, (top_line)
-    or a
-    sbc hl, de
-    ld a, l
-    cp TEXT_ROWS
+    call rows_apart
     jr nc, .hide
     ld (cursor_row), a
     ld hl, (cur_col)
@@ -2201,9 +2201,10 @@ compute_cursor_row:
     ret
 
 ensure_visible:
+    call line_visible
     ld a, (wrap_mode)
     or a
-    jr z, .nowrap
+    jp z, .horiz
     xor a
     ld (left_col), a
     ld (left_col + 1), a
@@ -2231,45 +2232,6 @@ ensure_visible:
 .down:
     call scroll_down_seg
     jr .loop
-.nowrap:
-    ld hl, (cur_line)
-    ld de, (top_line)
-    call cmp16
-    jr c, .above
-    ld hl, (cur_line)
-    ld de, (top_line)
-    xor a
-    sbc hl, de
-    ld a, l
-    cp TEXT_ROWS
-    jr nc, .below
-    jr .horiz
-.above:
-    ld hl, (cur_line)
-    ld (top_line), hl
-    ld hl, (line_start)
-    ld (top_pos), hl
-    xor a
-    ld (top_seg), a
-    ld a, 1
-    ld (view_moved), a
-    jr .horiz
-.below:
-    ld hl, (cur_line)
-    ld de, TEXT_ROWS - 1
-    or a
-    sbc hl, de
-    ld (top_line), hl
-    ld hl, (line_start)
-    ld b, TEXT_ROWS - 1
-.walk:
-    call prev_line_start
-    djnz .walk
-    ld (top_pos), hl
-    xor a
-    ld (top_seg), a
-    ld a, 1
-    ld (view_moved), a
 .horiz:
     ld hl, (cur_col)
     ld de, (left_col)
@@ -2302,6 +2264,55 @@ ensure_visible:
     ld (left_col), hl
     ld a, 1
     ld (view_moved), a
+    ret
+
+; line_visible - put the current line's first row within a screen of the top
+;   Every line fills at least one row, so this holds in wrap mode as well;
+;   ensure_visible then scrolls by display rows.
+line_visible:
+    ld hl, (cur_line)
+    ld de, (top_line)
+    call cmp16
+    jr c, .above
+    call rows_apart
+    ret c
+    ; below the window: make it the bottom row
+    ld hl, (cur_line)
+    ld de, TEXT_ROWS - 1
+    or a
+    sbc hl, de
+    ld (top_line), hl
+    ld hl, (line_start)
+    ld b, TEXT_ROWS - 1
+.walk:
+    push bc
+    call prev_line_start
+    pop bc
+    djnz .walk
+    jr .set
+.above:
+    ld hl, (cur_line)
+    ld (top_line), hl
+    ld hl, (line_start)
+.set:
+    ld (top_pos), hl
+    xor a
+    ld (top_seg), a
+    inc a
+    ld (view_moved), a
+    ret
+
+; rows_apart - HL - DE, where HL >= DE
+;   Out:      carry set and A = the difference if it is under TEXT_ROWS
+;   Clobbers: AF, HL
+rows_apart:
+    or a
+    sbc hl, de
+    inc h
+    dec h
+    ret nz                     ; 256 or more: carry is still clear
+    ld a, l
+    cp TEXT_ROWS
     ret
 
 scroll_up_seg:
@@ -2366,6 +2377,14 @@ after_edit:
     ld a, (structural)
     or a
     jr nz, .structural
+    ld hl, (line_start)
+    ld (redraw_pos), hl
+    call line_segments
+    ld hl, edit_segs
+    cp (hl)
+    ld hl, (cur_line)
+    ld (redraw_line), hl
+    jr nz, .structural         ; the lines below moved
     call redraw_current_line
     call draw_status
     jp place_cursor
@@ -2398,10 +2417,7 @@ redraw_current_line:
     jr nz, .wrap
     ld hl, (cur_line)
     ld de, (top_line)
-    or a
-    sbc hl, de
-    ld a, l
-    cp TEXT_ROWS
+    call rows_apart
     jp nc, .full
     ld (r_row), a
     ld hl, (line_start)
@@ -2813,6 +2829,20 @@ parse_filename:
     scf
     ret
 
+; has_wildcard - Z set if the name in work_fcb is ambiguous
+has_wildcard:
+    ld hl, work_fcb + 1
+    ld b, 11
+.loop:
+    ld a, (hl)
+    cp '?'
+    ret z
+    cp '*'
+    ret z
+    inc hl
+    djnz .loop
+    ret
+
 to_upper:
     cp 'a'
     ret c
@@ -2956,6 +2986,9 @@ check_file_size:
 ;   Out:      carry set on success
 ;   Clobbers: AF, BC, DE, HL
 open_work_fcb:
+    call has_wildcard
+    ld de, msg_badname
+    jp z, .bad_name
     ld de, work_fcb
     ld c, F_OPEN
     call BDOS
@@ -3066,6 +3099,7 @@ open_work_fcb:
     ret
 .fail:
     ld de, msg_nofile
+.bad_name:
     call show_error
     or a
     ret
@@ -3140,6 +3174,9 @@ save_file:
     ld hl, name_buf
     call parse_filename
     ret nc
+    call has_wildcard
+    ld de, msg_badname
+    jp z, show_error           ; the delete below would take every match
     ld hl, work_fcb
     ld de, file_fcb
     ld bc, 36
@@ -3260,14 +3297,17 @@ save_file:
     ld de, check_fcb
     ld bc, 36
     ldir
+    xor a
+    ld (check_fcb + 12), a
+    ld de, iobuf
+    ld c, F_SETDMA
+    call BDOS
+    ; Search, not Open: Open also finds a SYS file of this name in user 0.
     ld de, check_fcb
-    ld c, F_OPEN
+    ld c, F_SEARCH
     call BDOS
     cp 0xFF
     jr z, .target_gone
-    ld de, check_fcb
-    ld c, F_CLOSE
-    call BDOS
     ld de, work_fcb
     ld c, F_DELETE
     call BDOS
@@ -3574,8 +3614,7 @@ cmd_replace:
     ld (prompt_max), a
     call prompt_string
     ret nc
-    ld hl, (cur_pos)
-    inc hl
+    ld hl, (cur_pos)           ; a match at the cursor counts
     ld (search_start), hl
 .loop:
     call search_from_start
@@ -3610,6 +3649,7 @@ cmd_replace:
     jr .ask
 .yes:
     call replace_current
+    jr c, .no_room
     ld hl, (cur_pos)
     ld (search_start), hl
     jr .loop
@@ -3622,13 +3662,18 @@ cmd_replace:
     jr .loop
 .all:
     call replace_current
+    jr c, .no_room
 .ra_loop:
     ld hl, (cur_pos)
     ld (search_start), hl
     call search_from_start
     jr nc, .done
     call replace_current
-    jr .ra_loop
+    jr nc, .ra_loop
+.no_room:
+    call refresh_all
+    ld de, msg_full
+    jp show_error
 .done:
     jp refresh_all
     ret
@@ -3731,6 +3776,8 @@ match_at:
     or a
     ret
 
+; replace_current - replace the match at cur_pos
+;   Out:      carry set = no room for the longer text, nothing changed
 replace_current:
     ld de, find_buf
     call str_len
@@ -3741,6 +3788,17 @@ replace_current:
     ld de, repl_buf
     call str_len
     ld (repl_len), hl
+    ld de, (needle_len)
+    or a
+    sbc hl, de                 ; growth
+    jr c, .fits
+    ex de, hl
+    ld hl, (gap_end)
+    ld bc, (gap_start)
+    sbc hl, bc                 ; room left (carry is clear)
+    sbc hl, de
+    ret c
+.fits:
     ; delete the match
     ld hl, (cur_pos)
     ld (rep_pos), hl
@@ -4153,6 +4211,7 @@ view_moved:   db 0
 redraw_line:  dw 0
 redraw_pos:   dw 0
 ev_count:     db 0
+edit_segs:    db 0
 
 file_fcb:    ds 36
 work_fcb:    ds 36
@@ -4160,8 +4219,8 @@ target_fcb:  ds 36
 rename_fcb:  ds 36
 check_fcb:   ds 36
 temp_fcb_template:
-    db 0, '$$$$$$$', 'TMP'
-    ds 25
+    db 0, '$$$$$$$$', 'TMP'
+    ds 24
 file_disp:   ds 24
 msg_text:    ds 64
 stat_buf:    ds 82
@@ -4187,6 +4246,7 @@ msg_repl_i:  db 'Repl[aa]: ', 0
 msg_saveq:   db 'Save changes? (Y/N/C)', 0
 msg_replaceq: db 'Replace? (Y/N/A/Q)', 0
 msg_saved:   db 'Saved.', 0
+msg_badname: db 'Bad file name', 0
 msg_nofile:  db 'No file', 0
 msg_full:    db 'Buffer full', 0
 msg_large:   db 'File too large', 0

@@ -680,8 +680,12 @@ class Pip(unittest.TestCase):
             "address": "0F00", "mode": "read", "length": 1})
         try:
             self.mcp.call("key", {"name": "enter"})
-            hit = self.mcp.call("continue", {"max_frames": 1500})
-            self.assertIn("Memory watchpoint", hit)
+            # The CCP's own code reaches this address before PIP is loaded.
+            for _ in range(200):
+                hit = self.mcp.call("continue", {"max_frames": 1500})
+                self.assertIn("Memory watchpoint", hit)
+                if self.smoke.memory(0, 0x0f00, 3) == b"one":
+                    break
             self.assertEqual(self.smoke.memory(0, 0x0f00, 3), b"one")
             self.mcp.call("write_memory", {
                 "bank": 0, "address": "0F01", "hex_bytes": "FF"})
