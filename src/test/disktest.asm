@@ -1,6 +1,14 @@
 ; DISKTEST.COM — BDOS disk function tester
 ;
-; Tests disk BDOS functions in isolation. Each test prints PASS or FAIL.
+; Tests the disk BDOS functions. Each test prints PASS, FAIL or SKIP, and
+; the last line gives the number of failures.
+;
+; DISKTEST runs everything, DISKTEST n runs one test. T4 and T5 use the file
+; T3 leaves, T8 the one from T7, T9 the one from T8 and T13 the one from T12.
+;
+; The drive it is run from is the one tested (T30 uses B:, T21 and T28 use
+; C:). It needs CPM3.SYS and SMOKE.TXT there in user 0, and room for a 25K
+; file. Scratch files left by an interrupted run are deleted at the start.
 ;
 ; Build: sjasmplus --raw=build/disktest.com src/test/disktest.asm
 
@@ -10,7 +18,7 @@ BDOS    EQU 0005h
 FCB1    EQU 005Ch
 DMA     EQU 0080h
 ; 16K scratch buffer for the F44 test, addressed absolutely so it costs no
-; image space.  DISKTEST is ~10K at 0100h, so 8000h..BFFFh is free TPA.
+; image space.  The program ends well below 8000h, so 8000h..BFFFh is free TPA.
 t44_buf EQU 8000h
 
 start:
@@ -18,6 +26,13 @@ start:
     ld c, 25                   ; F25: current disc
     call BDOS
     ld (home), a
+    ld e, 0xFF                 ; the files under test are in user 0
+    ld c, 32
+    call BDOS
+    ld (start_user), a
+    ld e, 0
+    ld c, 32
+    call BDOS
 
     ; Is this our CP/M 3?  F120 (the SETDEF order byte) is ours, 0-3; any other
     ; CP/M 3 answers an unknown function with FFh.
@@ -30,6 +45,21 @@ start:
     inc a
 .foreign:
     ld (ours), a
+
+    ; Is there a C:?  F14 returns FFh for a drive that does not exist once
+    ; F45 stops the error from ending the program.
+    ld e, 0xFF
+    ld c, 45
+    call BDOS
+    ld e, 2
+    ld c, 14
+    call BDOS
+    inc a
+    ld (have_c), a             ; 0 = no C:
+    call reselect_home
+    ld e, 0
+    ld c, 45
+    call BDOS
 
     ; Print header
     ld de, msg_hdr
@@ -71,12 +101,17 @@ start:
     add a, a                   ; ×10
     add a, c                   ; + second digit
     ld b, a
+    inc hl
+    ld a, (hl)
+    sub '0'
+    cp 10
+    jp c, .run_all             ; three digits: out of range
 .single_digit:
-    ; B = test number (1-30)
+    ; B = test number (1-31)
     ld a, b
     or a
     jp z, .run_all
-    cp 31
+    cp 32
     jp nc, .run_all            ; Out of range → run all
     ; Jump to the specific test via table
     dec a                      ; 0-based index
@@ -97,7 +132,7 @@ start:
     dw .run_t14, .run_t15, .run_t16, .run_t17
     dw .run_t18, .run_t19, .run_t20, .run_t21, .run_t22
     dw .run_t23, .run_t24, .run_t25, .run_t26, .run_t27, .run_t28
-    dw .run_t29, .run_t30
+    dw .run_t29, .run_t30, .run_t31
 
     ; Single-test runners: run the test then exit
 .run_t1:  call test1
@@ -160,8 +195,11 @@ start:
     jp done
 .run_t30: call test30
     jp done
+.run_t31: call test31
+    jp done
 
 .run_all:
+    call wipe_all
     call test1
     call test2
     call test3
@@ -192,6 +230,7 @@ start:
     call test28
     call test29
     call test30
+    call test31
     jp done
 
 test1:
@@ -226,10 +265,7 @@ test1:
     ret
 
 .t1_fail:
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test2:
     ; === T2: Open SMOKE.TXT and read ===
@@ -271,10 +307,7 @@ test2:
     ret
 
 .t2_fail:
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test3:
     ; === T3: Make, write, close TEST.TMP ===
@@ -282,16 +315,10 @@ test3:
     ld c, 9
     call BDOS
 
-    call clear_fcb
+    ld hl, fn_test             ; no leftover, whatever its attributes
+    call wipe_name
     ld hl, fn_test
-    ld de, FCB1 + 1
-    ld bc, 11
-    ldir
-
-    ; Delete first (ignore error)
-    ld de, FCB1
-    ld c, 19
-    call BDOS
+    call set_fcb
 
     ; Make
     ld de, FCB1
@@ -333,10 +360,7 @@ test3:
     ret
 
 .t3_fail:
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test4:
     ; === T4: Reopen TEST.TMP and verify ===
@@ -389,10 +413,7 @@ test4:
     ret
 
 .t4_fail:
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test5:
     ; === T5: Delete TEST.TMP ===
@@ -418,10 +439,7 @@ test5:
     ret
 
 .t5_fail:
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test6:
     ; === T6: Verify originals still searchable ===
@@ -451,10 +469,7 @@ test6:
     ret
 
 .t6_fail:
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test7:
     ; === T7: Make file, write 3 records, close, check file size ===
@@ -537,10 +552,7 @@ test7:
     ret
 
 .t7_fail:
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test8:
     ; === T8: Rename TEST.TMP → TEST2.TMP, verify findable ===
@@ -603,10 +615,7 @@ test8:
     ret
 
 .t8_fail:
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test9:
     ; === T9: Clean up — delete TEST2.TMP ===
@@ -632,10 +641,7 @@ test9:
     ret
 
 .t9_fail:
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test10:
     ; === T10: F46 Get Free Space ===
@@ -760,10 +766,7 @@ test10:
 .t10_fail:
     ld hl, fn_test
     call delete_name
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test11:
     ; === T11: Random write + random read ===
@@ -773,16 +776,8 @@ test11:
     ld c, 9
     call BDOS
 
-    call clear_fcb
-    ld hl, fn_test
-    ld de, FCB1 + 1
-    ld bc, 11
-    ldir
-
-    ; Delete old (ignore error)
-    ld de, FCB1
-    ld c, 19
-    call BDOS
+    ld hl, fn_test             ; no leftover, whatever its attributes
+    call wipe_name
 
     ; Make
     call clear_fcb
@@ -989,10 +984,7 @@ test11:
     ret
 
 .t11_fail:
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test12:
     ; === T12: Multi-extent write + read (136 records = 17K, 2 extents) ===
@@ -1000,16 +992,8 @@ test12:
     ld c, 9
     call BDOS
 
-    call clear_fcb
-    ld hl, fn_test
-    ld de, FCB1 + 1
-    ld bc, 11
-    ldir
-
-    ; Delete old (ignore error)
-    ld de, FCB1
-    ld c, 19
-    call BDOS
+    ld hl, fn_test             ; no leftover, whatever its attributes
+    call wipe_name
 
     ; Make
     call clear_fcb
@@ -1198,6 +1182,7 @@ test12:
     xor a
     ld (FCB1 + 34), a
     ld (FCB1 + 35), a
+    ld (DMA), a             ; the loop above left record 135 here
     ld de, FCB1
     ld c, 33                ; F33: Read Random
     call BDOS
@@ -1219,13 +1204,10 @@ test12:
     call BDOS
     ld a, (rec_counter)
     call print_hex_a
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test13:
-    ; === T13: R/O protection, then cleanup ===
+    ; === T13: a read-only file is protected ===
     ; T12 leaves TEST.TMP read-only with extents 0 and 1. Delete, rename
     ; and random writes must leave its directory entries unchanged.
     ld de, msg_t13
@@ -1344,18 +1326,24 @@ test13:
     ld e, 0
     ld c, 45                ; restore the normal error mode
     call BDOS
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    ld hl, fn_test          ; it is still read-only
+    call wipe_name
+    jp fail
 
 test14:
     ; === T14: F31 tracks the drive selected by F14 ===
-    ; F31 used to return cached_dpb for the last drive used by a file
-    ; operation, so A: and C: reported the same DPB.
+    ; F31 must follow F14, not the last drive a file operation used.
     ld de, msg_t14
     ld c, 9
     call BDOS
+    ld a, (have_c)
+    or a
+    jr nz, .t14_here
+    ld de, msg_skip
+    ld c, 9
+    call BDOS
+    ret
+.t14_here:
 
     ; Save current drive
     ld c, 25
@@ -1403,87 +1391,91 @@ test14:
     ld e, a
     ld c, 14
     call BDOS
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test15:
+    ld hl, fn_ro
+    call wipe_name             ; a file already there would also give FFh
+
     ; F45 = FEh first: the error is returned and also displayed, so the
     ; system's message lands before T15's own line.
     ld e, 0xFE
-    ld c, 45
-    call BDOS
-    ld c, 28
-    call BDOS                  ; F28: write-protect the current drive
-    call clear_fcb
-    ld hl, fn_ro
-    ld de, FCB1 + 1
-    ld bc, 11
-    ldir
-    ld de, FCB1
-    ld c, 22
-    call BDOS                  ; F22 Make must fail with 0xFF
-    ld (t15_fe), a
-    ld c, 13
-    call BDOS                  ; reset: the drive is writable again
-    call reselect_home
-    ld e, 0
-    ld c, 45
-    call BDOS
+    call t15_try
+    ld (t15_fe), hl
 
     ; === T15: F28 write-protect is enforced; F45 return mode ===
     ld de, msg_t15
     ld c, 9
     call BDOS
 
-    ; F45 = FFh: return errors instead of aborting
-    ld e, 0xFF
-    ld c, 45
-    call BDOS
+    ld e, 0xFF                 ; F45 = FFh: the same without the message
+    call t15_try
 
-    ; F28: write-protect the current drive (A:)
-    ld c, 28
-    call BDOS
+    ; Both must fail with A = FFh, and not because the file exists (H = 8).
+    call .t15_refused
+    jr nz, .t15_fail
+    ld hl, (t15_fe)            ; the FEh half, run before the label
+    call .t15_refused
+    jr nz, .t15_fail
 
-    ; F22 Make must fail with 0xFF
-    call clear_fcb
+    ; F13 has cleared the bit, so the same Make succeeds now.  That also
+    ; shows that a full directory was not what stopped it.
     ld hl, fn_ro
-    ld de, FCB1 + 1
-    ld bc, 11
-    ldir
+    call set_fcb
     ld de, FCB1
     ld c, 22
     call BDOS
-    cp 0xFF
-    jr nz, .t15_fail
-
-    ld a, (t15_fe)             ; the FEh half, run before the label
-    cp 0xFF
-    jr nz, .t15_fail
-
-    ; Clear the R/O bit and restore error mode
-    ld c, 13
+    inc a
+    jr z, .t15_fail
+    ld de, FCB1
+    ld c, 19
     call BDOS
-    call reselect_home         ; F13 leaves A: selected
-    ld e, 0
-    ld c, 45
-    call BDOS
+    inc a
+    jr z, .t15_fail
     ld de, msg_pass
     ld c, 9
     call BDOS
     ret
 
 .t15_fail:
-    ld c, 13
+    ld hl, fn_ro
+    call wipe_name
+    jp fail
+
+; .t15_refused - HL = t15_try's result.  Z = refused.
+.t15_refused:
+    ld a, h
+    cp 8
+    jr z, .t15_exists
+    inc l
+    ret
+.t15_exists:
+    or a
+    ret
+
+; t15_try - F22 on the write-protected drive under test
+;   In:       E = F45 error mode
+;   Out:      H = F22's extended error, L = its A; mode 0, drive writable
+;   Clobbers: AF, BC, DE
+t15_try:
+    ld c, 45
+    call BDOS
+    ld c, 28                   ; F28: write-protect the current drive
+    call BDOS
+    ld hl, fn_ro
+    call set_fcb
+    ld de, FCB1
+    ld c, 22                   ; F22: Make
+    call BDOS
+    ld l, a
+    push hl
+    ld c, 13                   ; F13: the drive is writable again
     call BDOS
     call reselect_home         ; F13 leaves A: selected
     ld e, 0
     ld c, 45
     call BDOS
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
+    pop hl
     ret
 
 test16:
@@ -1492,7 +1484,7 @@ test16:
     ld c, 9
     call BDOS
 
-    ; F45 = 1: return errors
+    ; F45 = FFh: return errors
     ld e, 0xFF
     ld c, 45
     call BDOS
@@ -1563,10 +1555,7 @@ test16:
     ld e, 0
     ld c, 45
     call BDOS
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test17:
     ; === T17: F30 respects the current user area ===
@@ -1578,14 +1567,8 @@ test17:
     ld e, 0
     ld c, 32
     call BDOS
-    call clear_fcb
     ld hl, fn_test
-    ld de, FCB1 + 1
-    ld bc, 11
-    ldir
-    ld de, FCB1
-    ld c, 19
-    call BDOS                ; delete stale (ignore)
+    call wipe_name           ; delete stale
     call clear_fcb
     ld hl, fn_test
     ld de, FCB1 + 1
@@ -1649,18 +1632,9 @@ test17:
     ld e, 0
     ld c, 32
     call BDOS
-    call clear_fcb
     ld hl, fn_test
-    ld de, FCB1 + 1
-    ld bc, 11
-    ldir
-    ld de, FCB1
-    ld c, 19
-    call BDOS
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    call wipe_name           ; F30 may have made it read-only
+    jp fail
 
 test18:
     ; === T18: extended BDOS info functions ===
@@ -1668,27 +1642,38 @@ test18:
     ld c, 9
     call BDOS
 
-    ; Safe restore values for the failure path
-    ld hl, 0x0003
+    ; The settings the failure path puts back
+    ld de, 0xFFFF
+    ld c, 109
+    call BDOS
     ld (save_mode), hl
-    xor a
+    ld a, (ours)
+    or a
+    jr z, .t18_saved
+    ld c, 120
+    call BDOS
     ld (save_order), a
-    ld hl, default_path
     ld de, path_save
-    ld bc, 4
-    ldir
+    ld c, 122
+    call BDOS
+.t18_saved:
 
-    ; F36: R = EX*128 + CR
+    ; F36: R = (S2*32 + EX)*128 + CR
     call clear_fcb
+    ld a, 1
+    ld (FCB1 + 12), a          ; EX = 1
+    ld (FCB1 + 14), a          ; S2 = 1
     ld a, 10
-    ld (FCB1 + 32), a
+    ld (FCB1 + 32), a          ; CR = 10
     ld de, FCB1
     ld c, 36
     call BDOS
-    ld a, (FCB1 + 33)
-    cp 10
+    ld hl, (FCB1 + 33)
+    ld de, (32 + 1) * 128 + 10
+    or a
+    sbc hl, de
     jp nz, .t18_fail
-    ld a, (FCB1 + 34)
+    ld a, (FCB1 + 35)
     or a
     jp nz, .t18_fail
 
@@ -1877,6 +1862,9 @@ test18:
     ld de, (save_mode)
     ld c, 109
     call BDOS
+    ld a, (ours)
+    or a
+    jp z, fail                 ; F121 and F123 are ours
     ld a, (save_order)
     ld e, a
     ld c, 121
@@ -1888,10 +1876,7 @@ test18:
     ld de, path_buf
     ld c, 123
     call BDOS
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test19:
     ; === T19: file functions reject an invalid drive ===
@@ -1911,85 +1896,34 @@ test19:
     ld a, 4
     ld (FCB1), a
 
-    ld a, 1
-    ld (t19_step), a
-    ld c, 15                 ; F15 open
-    call BDOS
-    cp 0xFF
-    jp nz, .t19_fail
-
-    ld de, FCB1
-    ld a, 2
-    ld (t19_step), a
-    ld c, 17                 ; F17 search first
-    call BDOS
-    cp 0xFF
-    jp nz, .t19_fail
-
-    ld de, FCB1
-    ld a, 3
-    ld (t19_step), a
-    ld c, 16                 ; F16 close
-    call BDOS
-    cp 0xFF
-    jp nz, .t19_fail
-
-    ld de, FCB1
-    ld a, 4
-    ld (t19_step), a
-    ld c, 19                 ; F19 delete
-    call BDOS
-    cp 0xFF
-    jp nz, .t19_fail
-
-    ld de, FCB1
-    ld a, 5
-    ld (t19_step), a
-    ld c, 21                 ; F21 write
-    call BDOS
+    ; F99 and F40 take a record number: the one set_fcb leaves, 0, is valid.
+    ld hl, t19_table
+.t19_next:
+    ld a, (hl)                 ; the function, 0 at the end
     or a
-    jp z, .t19_fail
-
-    ld de, FCB1
-    ld a, 6
+    jr z, .t19_end
     ld (t19_step), a
-    ld c, 22                 ; F22 make
-    call BDOS
-    cp 0xFF
-    jp nz, .t19_fail
-
+    inc hl
+    push hl
+    ld c, a
     ld de, FCB1
-    ld a, 7
-    ld (t19_step), a
-    ld c, 23                 ; F23 rename
+    cp 46
+    jr nz, .t19_call
+    ld e, 3                    ; F46 takes the drive in E
+.t19_call:
     call BDOS
-    cp 0xFF
-    jp nz, .t19_fail
-
-    ld de, FCB1
-    ld a, 8
-    ld (t19_step), a
-    ld c, 30                 ; F30 set attributes
-    call BDOS
-    cp 0xFF
-    jp nz, .t19_fail
-
-    ld de, FCB1
-    ld a, 9
-    ld (t19_step), a
-    ld c, 33                 ; F33 read random
-    call BDOS
+    pop hl
+    ld b, (hl)                 ; FFh = A must be FFh, 0 = not zero
+    inc hl
     or a
-    jp z, .t19_fail
+    jr z, .t19_fail
+    inc b
+    jr nz, .t19_next
+    inc a
+    jr z, .t19_next
+    jr .t19_fail
 
-    ld de, FCB1
-    ld a, 10
-    ld (t19_step), a
-    ld c, 34                 ; F34 write random
-    call BDOS
-    or a
-    jp z, .t19_fail
-
+.t19_end:
     ld e, 0                  ; the normal error mode again
     ld c, 45
     call BDOS
@@ -2002,15 +1936,19 @@ test19:
     ld e, 0
     ld c, 45
     call BDOS
-    ld de, msg_step
+    ld de, msg_t19_f
     ld c, 9
     call BDOS
     ld a, (t19_step)
     call print_hex_a
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
+
+; Function, then FFh if A must be FFh or 0 if any non-zero A will do.
+t19_table:
+    db 15, 0xFF, 16, 0xFF, 17, 0xFF, 19, 0xFF, 20, 0, 21, 0
+    db 22, 0xFF, 23, 0xFF, 30, 0xFF, 33, 0, 34, 0, 35, 0xFF
+    db 40, 0, 46, 0xFF, 99, 0xFF
+    db 0
 
 ; reselect_home - F14 to the drive under test (F13 selects A: again)
 reselect_home:
@@ -2028,6 +1966,47 @@ test20:
     ; Remove leftovers from an interrupted run
     ld hl, fn_fill_all
     call delete_name
+
+    ; Count the free entries: DRM + 1 less those in use.  A '?' drive byte
+    ; makes F17/F18 return every entry, whatever its user or state.
+    ld de, DMA
+    ld c, 26
+    call BDOS
+    ld c, 31
+    call BDOS
+    ld de, 7
+    add hl, de                 ; DRM
+    ld e, (hl)
+    inc hl
+    ld d, (hl)
+    inc de
+    ld (t20_free), de
+    call clear_fcb
+    ld a, '?'
+    ld (FCB1), a
+    ld de, FCB1
+    ld c, 17
+.t20_scan:
+    call BDOS
+    cp 0xFF
+    jr z, .t20_counted
+    rrca
+    rrca
+    rrca                       ; index x 32
+    ld l, a
+    ld h, 0
+    ld de, DMA
+    add hl, de
+    ld a, (hl)
+    cp 0xE5
+    jr z, .t20_deleted
+    ld hl, (t20_free)
+    dec hl
+    ld (t20_free), hl
+.t20_deleted:
+    ld c, 18
+    jr .t20_scan
+.t20_counted:
 
     xor a
     ld (fill_i), a
@@ -2062,17 +2041,25 @@ test20:
     ld a, (fill_i)
     inc a
     ld (fill_i), a
-    ; 256 names (FILL00..FILLFF) is more than any directory this system
-    ; builds has entries (64 on the 180K layout, 128 on 720K), so the loop
-    ; must have taken the full-directory branch above if it gets here.
+    ; 256 names (FILL00..FILLFF) is more than the directories of the discs
+    ; this runs on have entries (64 on the 180K layout, 128 on 720K), so the
+    ; loop must have taken the full-directory branch above if it gets here.
     or a
     jp nz, .t20_loop
     jp .t20_fail
 
 .t20_full:
-    ld a, (fill_count)
+    ; H = 0 is a full directory (8 would be a name that exists, 1 or 2 a
+    ; disc error), and every free entry must have been used first.
+    ld a, h
     or a
-    jp z, .t20_fail
+    jp nz, .t20_fail
+    ld a, (fill_count)
+    ld e, a
+    ld d, 0
+    ld hl, (t20_free)
+    sbc hl, de
+    jp nz, .t20_fail
 
     ; Delete every FILLxx.TMP and confirm the wildcard search is empty
     ld hl, fn_fill_all
@@ -2105,10 +2092,7 @@ test20:
 .t20_fail:
     ld hl, fn_fill_all
     call delete_name
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test21:
     ; === T21: C: ramdisk file I/O ===
@@ -2120,14 +2104,12 @@ test21:
     call BDOS
     ld (save_drive), a
 
+    ld a, (have_c)
+    or a
+    jp z, .t21_skip
     ld e, 2
     ld c, 14                 ; select C:
     call BDOS
-    ld c, 31                 ; F31: is C: present?
-    call BDOS
-    ld a, h
-    or l
-    jp z, .t21_skip
 
     ld hl, fn_ram
     call delete_name
@@ -2202,10 +2184,6 @@ test21:
     ret
 
 .t21_skip:
-    ld a, (save_drive)
-    ld e, a
-    ld c, 14
-    call BDOS
     ld de, msg_skip
     ld c, 9
     call BDOS
@@ -2222,10 +2200,7 @@ test21:
     ld e, a
     ld c, 14
     call BDOS
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test22:
     ; === T22: F40 random write with zero fill ===
@@ -2245,6 +2220,8 @@ test22:
     ; --- 1. A fresh block: F40 zeroes the records around the target.
     ld hl, fn_test3
     call delete_name
+    ld a, 3
+    ld (t22_rec), a
     ld hl, fn_test3
     call t22_new
     jp z, .t22_fail
@@ -2268,20 +2245,24 @@ test22:
     cp 'Q'
     jp nz, .t22_fail
     xor a                    ; records 0-2 must read back as zeros
-    call t22_all_zero
-    jp nz, .t22_fail
-    ld a, 1
-    call t22_all_zero
-    jp nz, .t22_fail
-    ld a, 2
-    call t22_all_zero
+    call t22_gap
     jp nz, .t22_fail
 
     ld de, FCB1
     ld c, 19                 ; delete: the block is free again
     call BDOS
 
-    ; --- 2. A reused block: the stale bytes must become zeros.
+    ; --- 2. A reused block: the stale bytes must become zeros.  The
+    ; record written is the last of the block, so every sector is checked.
+    call get_bsh
+    ld b, a
+    ld a, 1
+.t22_blk:
+    add a, a
+    djnz .t22_blk
+    ld (t22_rpb), a          ; records in a block
+    dec a
+    ld (t22_rec), a
     ld hl, fn_test2
     call delete_name
     ld hl, fn_test2
@@ -2289,7 +2270,8 @@ test22:
     jp z, .t22_fail
     ld a, 0xAA
     call t22_fill_dma
-    ld b, 8                  ; one 1K block of 0xAA
+    ld a, (t22_rpb)          ; one block of 0xAA
+    ld b, a
 .t22_aa_wr:
     push bc
     ld de, FCB1
@@ -2316,10 +2298,10 @@ test22:
     ld hl, fn_test3
     call t22_open
     jp z, .t22_fail
-    xor a                    ; record 0 is zero, not the old 0xAA
-    call t22_all_zero
+    xor a                    ; the records before it are zero, not 0xAA
+    call t22_gap
     jp nz, .t22_fail
-    ld a, 3
+    ld a, (t22_rec)
     call t22_read
     jp nz, .t22_fail
     ld a, (DMA)
@@ -2335,7 +2317,8 @@ test22:
     jp z, .t22_fail
     ld a, 0xAA
     call t22_fill_dma
-    ld b, 8
+    ld a, (t22_rpb)
+    ld b, a
 .t22_aa_wr2:
     push bc
     ld de, FCB1
@@ -2362,11 +2345,8 @@ test22:
     ld hl, fn_test3
     call t22_open
     jp z, .t22_fail
-    xor a
-    call t22_read
-    jp nz, .t22_fail
-    ld a, (DMA)
-    cp 0xAA                  ; F34 left the previous contents in place
+    ld a, 0xAA               ; F34 left the previous contents in place
+    call t22_gap
     jp nz, .t22_fail
     ld de, FCB1
     ld c, 19
@@ -2382,10 +2362,7 @@ test22:
     call delete_name
     ld hl, fn_test2
     call delete_name
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 ; t22_new: HL = 11-byte name; create it.  NZ = success.
 t22_new:
@@ -2423,10 +2400,10 @@ t22_fill_dma:
     ld c, 26
     jp BDOS
 
-; t22_rand_write: write record 3 via the BDOS function in C.
+; t22_rand_write: write record (t22_rec) via the BDOS function in C.
 ;   Out: A = BDOS result (Z = success).
 t22_rand_write:
-    ld a, 3
+    ld a, (t22_rec)
     ld (FCB1 + 33), a
     xor a
     ld (FCB1 + 34), a
@@ -2436,9 +2413,14 @@ t22_rand_write:
     or a
     ret
 
-; t22_read: A = random record number; read it into DMA via F33.
+; t22_read: A = random record number; read it into DMA via F33.  The DMA
+; is filled with 55h first, so a read that delivers nothing is noticed.
 ;   Out: A = BDOS result (Z = success).
 t22_read:
+    push af
+    ld a, 0x55
+    call t22_fill_dma
+    pop af
     ld (FCB1 + 33), a
     xor a
     ld (FCB1 + 34), a
@@ -2449,20 +2431,27 @@ t22_read:
     or a
     ret
 
-; t22_all_zero: A = random record number; require 128 zero bytes.
-;   Out: Z = the record is all zeros.
-t22_all_zero:
+; t22_gap: A = byte; require all of records 0..(t22_rec)-1 to hold it.
+;   Out: Z = they do.
+t22_gap:
+    ld (t22_want), a
+    ld a, (t22_rec)
+.t22_gap_rec:
+    dec a
+    ld (t22_n), a
     call t22_read
     ret nz
     ld hl, DMA
     ld b, 128
-.t22_zero_loop:
-    ld a, (hl)
-    or a
+    ld a, (t22_want)
+.t22_gap_byte:
+    cp (hl)
     ret nz
     inc hl
-    djnz .t22_zero_loop
-    xor a
+    djnz .t22_gap_byte
+    ld a, (t22_n)
+    or a
+    jr nz, .t22_gap_rec
     ret
 
 ; --- T23-T26: CP/M 3 extended BDOS functions ---
@@ -2476,14 +2465,10 @@ test23:
     ; The whole range is 1..128 (128 is a full 16K buffer, the count PIP
     ; asks for).  0 and 129 are rejected and reset the count to 1.
     ld e, 0
-    ld c, 44
-    call BDOS
-    cp 0xFF
+    call .t23_bad
     jp nz, .t23_fail
     ld e, 129
-    ld c, 44
-    call BDOS
-    cp 0xFF
+    call .t23_bad
     jp nz, .t23_fail
     ld e, 127
     ld c, 44
@@ -2586,8 +2571,20 @@ test23:
 
     ; --- a count of 128 moves the whole remaining file in one call -------
     ; 128 is a full 16K buffer and the largest CP/M 3 allows.  CPM3.SYS is
-    ; over 100 records, so one F20 must transfer it all, report EOF and
-    ; leave nothing for a second call.
+    ; over 100 records, so one F20 must transfer it all and leave nothing
+    ; for a second call.
+    ld hl, fn_cpm3
+    call set_fcb
+    ld de, FCB1
+    ld c, 35                     ; F35: how many records that is
+    call BDOS
+    ld hl, (FCB1 + 33)
+    ld (t23_recs), hl
+    ld hl, t44_buf               ; an earlier run may have left it here
+    ld de, t44_buf + 1
+    ld bc, 0x3FFF
+    ld (hl), 0
+    ldir
     ld e, 128
     ld c, 44
     call BDOS
@@ -2612,9 +2609,9 @@ test23:
     jr z, .t23_whole
     cp 1                         ; the file ended inside the count
     jp nz, .t23_fail
-    ld a, h
-    cp 64                        ; well past a single block's worth
-    jp c, .t23_fail
+    ld a, (t23_recs)
+    cp h                         ; H = the records moved: all of them
+    jp nz, .t23_fail
 .t23_whole:
     ; Nothing may be left: a further read returns EOF with no records.
     ld de, FCB1
@@ -2626,7 +2623,7 @@ test23:
     or a
     jp nz, .t23_fail
 
-    ; The first record of that transfer must match a single-record read.
+    ; The first and the last record must match single-record reads.
     ld de, FCB1
     ld c, 16
     call BDOS
@@ -2649,15 +2646,28 @@ test23:
     or a
     jp nz, .t23_fail
     ld hl, t44_buf
-    ld de, t23_buf
-    ld b, 128
-.t23_big_cmp:
-    ld a, (de)
-    cp (hl)
+    call .t23_same
     jp nz, .t23_fail
-    inc hl
-    inc de
-    djnz .t23_big_cmp
+    ld hl, (t23_recs)
+    dec hl
+    ld (FCB1 + 33), hl
+    xor a
+    ld (FCB1 + 35), a
+    ld de, FCB1
+    ld c, 33                     ; F33: the last record, into t23_buf
+    call BDOS
+    or a
+    jp nz, .t23_fail
+    ld hl, (t23_recs)
+    dec hl
+    ld h, l                      ; L x 128
+    ld l, 0
+    srl h
+    rr l
+    ld de, t44_buf
+    add hl, de
+    call .t23_same
+    jp nz, .t23_fail
     ld de, FCB1
     ld c, 16
     call BDOS
@@ -2674,9 +2684,42 @@ test23:
     ld e, 1
     ld c, 44
     call BDOS
-    ld de, msg_fail
-    ld c, 9
+    jp fail
+
+; .t23_same - compare the 128 bytes at HL with t23_buf.  Z = the same.
+.t23_same:
+    ld de, t23_buf
+    ld b, 128
+.t23_big_cmp:
+    ld a, (de)
+    cp (hl)
+    ret nz
+    inc hl
+    inc de
+    djnz .t23_big_cmp
+    ret
+
+; .t23_bad - F44 with the invalid count E must return FFh, and on this
+; system it resets the count in the SCB from 4 to 1.  Z = as expected.
+.t23_bad:
+    push de
+    ld e, 4
+    ld c, 44
     call BDOS
+    pop de
+    ld c, 44
+    call BDOS
+    cp 0xFF
+    ret nz
+    ld a, (ours)
+    or a
+    ret z
+    ld hl, 0x004A                ; F49 get, offset 4Ah: the count
+    ld (scb_pb), hl
+    ld de, scb_pb
+    ld c, 49
+    call BDOS
+    cp 1
     ret
 
 test24:
@@ -2727,10 +2770,7 @@ test24:
     ld de, 0
     ld c, 108
     call BDOS
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test25:
     ; === T25: F111 send block to console ===
@@ -2750,10 +2790,7 @@ test25:
     ret
 
 .t25_fail:
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test26:
     ; === T26: F59 load overlay ===
@@ -2815,10 +2852,7 @@ test26:
     ld de, DMA
     ld c, 26
     call BDOS
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test27:
     ; === T27: multi-sector write round trip ===
@@ -2978,10 +3012,7 @@ test27:
     ld de, DMA
     ld c, 26
     call BDOS
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 test28:
     ; === T28: multi-sector write round trip on C: (ramdisk) ====
@@ -2990,9 +3021,16 @@ test28:
     ld de, msg_t28
     ld c, 9
     call BDOS
+    ld a, (have_c)
+    or a
+    jr nz, .t28_here
+    ld de, msg_skip
+    ld c, 9
+    call BDOS
+    ret
+.t28_here:
 
-    ld hl, fn_test5
-    call delete_name
+    call t28_delete
 
     ld hl, fn_test5
     call set_fcb
@@ -3008,16 +3046,16 @@ test28:
     ld hl, t28_buf
     ld b, 4
     ld c, 'A'
-.t27_fill:
+.t28_fill:
     push bc
     ld b, 128
-.t27_fill_in:
+.t28_fill_in:
     ld (hl), c
     inc hl
-    djnz .t27_fill_in
+    djnz .t28_fill_in
     pop bc
     inc c
-    djnz .t27_fill
+    djnz .t28_fill
 
     ld e, 4
     ld c, 44
@@ -3060,7 +3098,7 @@ test28:
 
     ld b, 4
     ld c, 'A'
-.t27_check:
+.t28_check:
     push bc
     ld de, t28_chk
     ld c, 26
@@ -3078,13 +3116,12 @@ test28:
     cp c
     jp nz, .t28_fail
     inc c
-    djnz .t27_check
+    djnz .t28_check
 
     ld de, FCB1
     ld c, 16
     call BDOS
-    ld hl, fn_test5
-    call delete_name
+    call t28_delete
     ld de, DMA
     ld c, 26
     call BDOS
@@ -3098,15 +3135,22 @@ test28:
     ld e, 1
     ld c, 44
     call BDOS
-    ld hl, fn_test5
-    call delete_name
+    call t28_delete
     ld de, DMA
     ld c, 26
     call BDOS
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
+
+; t28_delete - delete C:TEST5.TMP
+;   Clobbers: AF, BC, DE, HL
+t28_delete:
+    ld hl, fn_test5
+    call set_fcb
+    ld a, 3
+    ld (FCB1), a
+    ld de, FCB1
+    ld c, 19
+    jp BDOS
 
 test29:
     ; === T29: F99 truncate file ===
@@ -3145,18 +3189,12 @@ test29:
     cp 0xFF
     jp z, .t29_fail
 
-    ld de, DMA
-    ld c, 26
-    call BDOS
-    ld hl, DMA
-    ld b, 128
-.t29_fill:
-    ld (hl), 'Z'
-    inc hl
-    djnz .t29_fill
-    ld b, 40
+    ld b, 40                   ; record n is filled with 80h + n
 .t29_write:
     push bc
+    ld a, 0x80 + 40
+    sub b
+    call t22_fill_dma
     ld de, FCB1
     ld c, 21                   ; write sequential
     call BDOS
@@ -3180,6 +3218,24 @@ test29:
     jp nz, .t29_fail
     ld hl, (DMA)
     ld (t29_written), hl
+
+    ; F13 makes the next login count the blocks from the directory again:
+    ; the total must agree with the one kept up while writing.
+    ld a, 0x10
+    ld (t29_step), a
+    ld c, 13
+    call BDOS
+    call reselect_home
+    ld a, (home)
+    ld e, a
+    ld c, 46
+    call BDOS
+    or a
+    jp nz, .t29_fail
+    ld hl, (t29_written)
+    ld de, (DMA)
+    sbc hl, de
+    jp nz, .t29_fail
 
     ld a, 1
     ld (t29_step), a
@@ -3261,14 +3317,17 @@ test29:
     ld b, 20
 .t29_read:
     push bc
+    ld a, 0x55
+    call t22_fill_dma
     ld de, FCB1
     ld c, 20
     call BDOS
     pop bc
     or a
     jp nz, .t29_fail
-    ld a, (DMA)
-    cp 'Z'
+    ld a, 0x80 + 20
+    sub b
+    call dma_is
     jp nz, .t29_fail
     djnz .t29_read
     ld a, 6
@@ -3339,7 +3398,6 @@ test29:
     ret
 
 .t29_fail:
-    push af
     ld hl, fn_test6
     call delete_name
     ld de, DMA
@@ -3350,11 +3408,7 @@ test29:
     call BDOS
     ld a, (t29_step)
     call print_hex_a
-    pop af
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 ; t29_f99 - F99 on fn_test6 with a fresh FCB and R = A (R1 = R2 = 0)
 ;   In:       A = R0
@@ -3433,18 +3487,14 @@ test30:
     cp 0xFF
     jp z, .t30_fail_make
 
-    ld hl, DMA
-    ld b, 128
-.t30_fill:
-    ld (hl), 0x5A
-    inc hl
-    djnz .t30_fill
-
     ld a, 3
     ld (t30_step), a
-    ld b, 20
+    ld b, 20                   ; record n is filled with 80h + n
 .t30_write:
     push bc
+    ld a, 0x80 + 20
+    sub b
+    call t22_fill_dma
     ld de, FCB1
     ld c, 21                   ; write sequential
     call BDOS
@@ -3514,20 +3564,20 @@ test30:
     call BDOS
     or a
     jp nz, .t30_fail
-    ld a, (DMA)
-    cp 0x5A
+    ld a, 0x80
+    call dma_is
     jp nz, .t30_fail
     xor a
     call .t30_read
     jp nz, .t30_fail
-    ld a, (DMA)
-    cp 0x5A
+    ld a, 0x80
+    call dma_is
     jp nz, .t30_fail
     ld a, 19
     call .t30_read
     jp nz, .t30_fail
-    ld a, (DMA)
-    cp 0x5A
+    ld a, 0x80 + 19
+    call dma_is
     jp nz, .t30_fail
 
     ld a, 8
@@ -3589,8 +3639,8 @@ test30:
     ld a, 4
     call .t30_read
     jp nz, .t30_fail
-    ld a, (DMA)
-    cp 0x5A
+    ld a, 0x80 + 4
+    call dma_is
     jp nz, .t30_fail
     ld a, 100                  ; past the new EOF
     call .t30_read
@@ -3698,10 +3748,7 @@ test30:
     ld e, a
     ld c, 14
     call BDOS
-    ld de, msg_fail
-    ld c, 9
-    call BDOS
-    ret
+    jp fail
 
 ; .t30_select_a - BIOS SELDSK via F50, leaving the BDOS default at B:.
 ;   In:       none
@@ -3731,7 +3778,6 @@ test30:
     scf
     ret
 
-; .t30_read - read random record A of FCB1; Z = success.
 .t30_fcb:                      ; FCB1 = fn_b16 on B:, nothing else set
     ld hl, fn_b16
     call set_fcb
@@ -3739,18 +3785,228 @@ test30:
     ld (FCB1), a
     ret
 
-.t30_read:
-    ld (FCB1 + 33), a
-    xor a
-    ld (FCB1 + 34), a
-    ld (FCB1 + 35), a
-    ld de, FCB1
-    ld c, 33
+.t30_read equ t22_read         ; random record A of FCB1; Z = success
+
+test31:
+    ; === T31: F99 across extents, and what it refuses ===
+    ; 200 records make extents 0 and 1.  A cut inside extent 1 keeps it, a
+    ; cut inside extent 0 removes it.  A read-only and a missing file are
+    ; refused.
+    ld de, msg_t31
+    ld c, 9
     call BDOS
+
+    ld hl, fn_test6
+    call wipe_name
+    ld hl, fn_test6
+    call set_fcb
+    ld de, FCB1
+    ld c, 22                   ; make
+    call BDOS
+    ld b, 1
+    inc a
+    jp z, .t31_fail
+    xor a
+.t31_write:
+    ld (rec_counter), a        ; record n is filled with n
+    call t22_fill_dma
+    ld de, FCB1
+    ld c, 21
+    call BDOS
+    ld b, 2
     or a
+    jp nz, .t31_fail
+    ld a, (rec_counter)
+    inc a
+    cp 200
+    jr nz, .t31_write
+    ld de, FCB1
+    ld c, 16
+    call BDOS
+
+    ; Read-only: refused, and the size is unchanged.
+    ld e, 0xFF
+    ld c, 45
+    call BDOS
+    ld a, 0x80
+    call .t31_attr
+    ld a, 149
+    call t29_f99
+    ld b, 3
+    inc a
+    jp nz, .t31_fail
+    ld a, 200
+    call .t31_size
+    ld b, 4
+    jp nz, .t31_fail
+    xor a
+    call .t31_attr
+
+    ld a, 149                  ; inside extent 1
+    call t29_f99
+    ld b, 5
+    or a
+    jp nz, .t31_fail
+    ld a, 150
+    call .t31_check
+    ld b, 6
+    jp nz, .t31_fail
+
+    ld a, 100                  ; inside extent 0
+    call t29_f99
+    ld b, 7
+    or a
+    jp nz, .t31_fail
+    ld a, 101
+    call .t31_check
+    ld b, 8
+    jp nz, .t31_fail
+    ld hl, fn_test6            ; extent 1 has no entry any more
+    call set_fcb
+    ld a, 1
+    ld (FCB1 + 12), a
+    ld de, FCB1
+    ld c, 17
+    call BDOS
+    ld b, 9
+    inc a
+    jp nz, .t31_fail
+
+    ld hl, fn_test6
+    call delete_name
+    xor a                      ; a file that is not there
+    call t29_f99
+    ld b, 10
+    inc a
+    jp nz, .t31_fail
+
+    ld e, 0
+    ld c, 45
+    call BDOS
+    ld de, msg_pass
+    ld c, 9
+    call BDOS
     ret
 
-; --- shared helpers for T18-T22 ---
+.t31_fail:
+    push bc
+    ld hl, fn_test6
+    call wipe_name             ; also restores the error mode
+    ld de, msg_step
+    ld c, 9
+    call BDOS
+    pop af
+    call print_hex_a
+    jp fail
+
+; .t31_attr - F30 on fn_test6 with A (0 or 80h) as its R/O bit.
+.t31_attr:
+    push af
+    ld hl, fn_test6
+    call set_fcb
+    pop af
+    ld hl, FCB1 + 9
+    or (hl)
+    ld (hl), a
+    ld de, FCB1
+    ld c, 30
+    jp BDOS
+
+; .t31_size - F35 must give fn_test6 A records (R1 = 0).  Z = it does.
+.t31_size:
+    push af
+    ld hl, fn_test6
+    call set_fcb
+    ld de, FCB1
+    ld c, 35
+    call BDOS
+    pop bc
+    ld hl, (FCB1 + 33)
+    ld a, h
+    or a
+    ret nz
+    ld a, l
+    cp b
+    ret
+
+; .t31_check - fn_test6 has exactly A records: the size, the last record
+; and the one behind it.  Z = as expected.
+.t31_check:
+    ld (rec_counter), a
+    call .t31_size
+    ret nz
+    ld hl, fn_test6
+    call set_fcb
+    ld de, FCB1
+    ld c, 15
+    call BDOS
+    inc a
+    jr z, .t31_no
+    ld a, (rec_counter)
+    dec a
+    call t22_read
+    ret nz
+    ld a, (rec_counter)
+    dec a
+    call dma_is
+    ret nz
+    ld a, (rec_counter)
+    call t22_read              ; 1 or 4: nothing there
+    jr z, .t31_no
+    xor a
+    ret
+.t31_no:
+    or 1
+    ret
+
+; --- shared helpers ---
+; dma_is: A = byte.  Z = the record in the DMA buffer starts and ends with
+; it.  Clobbers: F, C
+dma_is:
+    ld c, a
+    ld a, (DMA)
+    cp c
+    ret nz
+    ld a, (DMA + 127)
+    cp c
+    ret
+
+; wipe_name: HL = 11-byte name; delete it from the current drive even if it
+; is read-only.  Leaves the normal error mode.
+;   Clobbers: AF, BC, DE, HL
+wipe_name:
+    push hl
+    ld e, 0xFF                 ; return errors: the file may not exist
+    ld c, 45
+    call BDOS
+    pop hl
+    push hl
+    call set_fcb               ; no attribute bits set
+    ld de, FCB1
+    ld c, 30
+    call BDOS
+    pop hl
+    call delete_name
+    ld e, 0
+    ld c, 45
+    jp BDOS
+
+; wipe_all: delete every scratch file an interrupted run can leave on the
+; drive under test.  T20, T21, T28 and T30 look after their own.
+;   Clobbers: AF, BC, DE, HL
+wipe_all:
+    ld hl, scratch_names
+.wipe_next:
+    ld a, (hl)
+    or a
+    ret z
+    push hl
+    call wipe_name
+    pop hl
+    ld de, 11
+    add hl, de
+    jr .wipe_next
+
 ; get_bsh: A = BSH of the currently selected drive, from its XDPB (F31).
 ;   Clobbers: AF, BC, DE, HL
 get_bsh:
@@ -3788,10 +4044,38 @@ nibble_to_ascii:
     add a, 7
     ret
 
+; fail: print " FAIL" and count it.  The tests leave through here.
+fail:
+    ld hl, failures
+    inc (hl)
+    ld de, msg_fail
+    ld c, 9
+    jp BDOS
+
 done:
+    ld a, (start_user)
+    ld e, a
+    ld c, 32
+    call BDOS
     ld de, msg_end
     ld c, 9
     call BDOS
+    ld a, (failures)
+    or a
+    jr z, .exit
+    ld b, a
+    xor a
+.decimal:
+    add a, 1
+    daa
+    djnz .decimal
+    push af
+    ld de, msg_failures
+    ld c, 9
+    call BDOS
+    pop af
+    call print_hex_a
+.exit:
     rst 0
 
 ; print_hex_a — Print A as 2 hex digits
@@ -3831,37 +4115,46 @@ save_drive14: db 0
 dpb_a14: dw 0
 dpb_c14: dw 0
 scb_pb: ds 4
-save_mode: dw 0x0003
+save_mode: dw 0
 save_order: db 0
 save_drive: db 0
 t19_step: db 0
 t18_conwidth: db 0
 fill_i: db 0
 fill_count: db 0
+t20_free: dw 0
 path_save: ds 4
 path_set: db 1, 0, 0, 0
 path_get: ds 4
 path_buf: ds 4
 f50_pb: ds 8
-default_path: db 0xFF, 0, 0, 0
 
-fn_cpm3:  db "CPM3    SYS"
-fn_smoke: db "SMOKE   TXT"
+scratch_names:                 ; ends with a 0
 fn_test:  db "TEST    TMP"
 fn_test2: db "TEST2   TMP"
 fn_ro:    db "TEST    RO "
 fn_test3: db "TEST3   TMP"
+fn_test4: db "TEST4   TMP"
+fn_test6: db "TEST6   TMP"
+          db 0
+fn_cpm3:  db "CPM3    SYS"
+fn_smoke: db "SMOKE   TXT"
 fn_fill:  db "FILL00  TMP"
 fn_fill_all: db "FILL????TMP"
 fn_ram:   db "RAMTEST TMP"
-fn_test4: db "TEST4   TMP"
 fn_test5: db "TEST5   TMP"
-fn_test6: db "TEST6   TMP"
 fn_b16:   db "B16A    TMP"
 t10_before: dw 0
 home: db 0                    ; the drive under test
+start_user: db 0              ; the user number to go back to
+have_c: db 0                  ; 0 = there is no C:
+failures: db 0
 ours: db 0                    ; 1 = this is our CP/M 3
 t10_recs: dw 0
+t22_rec: db 0                 ; the record written
+t22_rpb: db 0                 ; records in a block
+t22_want: db 0
+t22_n: db 0
 t25_cb:   dw t25_text
           dw t25_end - t25_text
 t25_text: db ' [BLOCKIO OK]'
@@ -3873,8 +4166,7 @@ t27_chk:  ds 128
 t28_buf:  ds 512
 t28_chk:  ds 128
 t23_ptr:  dw 0
-t27_ptr:  dw 0
-t28_ptr:  dw 0
+t23_recs: dw 0
 t29_before: dw 0
 t29_written: dw 0
 t29_step: db 0
@@ -3882,11 +4174,12 @@ t30_before: dw 0
 t30_step: db 0
 t30_save_drive: db 0
 
-msg_hdr:  db "DISKTEST v7", 13, 10, "$"
+msg_hdr:  db "DISKTEST v8", 13, 10, "$"
 msg_pass: db " PASS", 13, 10, "$"
 msg_fail: db " FAIL", 13, 10, "$"
 msg_skip_ours: db " SKIP (this system only)", 13, 10, "$"
 msg_end:  db "All tests done.", 13, 10, "$"
+msg_failures: db "Failures: $"
 msg_t1:   db "T1 Search$"
 msg_t2:   db "T2 Open+Read$"
 msg_t3:   db "T3 Make+Write+Close$"
@@ -3897,19 +4190,19 @@ msg_t7:   db "T7 FileSize (3 recs)$"
 msg_t8:   db "T8 Rename$"
 msg_t9:   db "T9 Cleanup$"
 msg_t10:  db "T10 F46 free space$"
-msg_free: db " free=0x$"
 msg_t11:  db "T11 RandomR/W$"
 msg_t12:  db "T12 MultiExtent 17K$"
 msg_rec:  db " rec=$"
-msg_t13:  db "T13 Cleanup$"
+msg_t13:  db "T13 R/O file$"
 msg_t14:  db "T14 F31 tracks drive$"
 msg_t15:  db "T15 R/O protect+F45$"
-t15_fe:   db 0
+t15_fe:   dw 0
 msg_t16:  db "T16 SCB write isolation$"
 msg_t17:  db "T17 F30 user area$"
 msg_t18:  db "T18 Extended BDOS$"
 msg_t18_cw: db " conwidth=0x$"
 msg_t19:  db "T19 Invalid drives$"
+msg_t19_f: db " fn=0x$"
 msg_t20:  db "T20 Directory full$"
 msg_t21:  db "T21 C: ramdisk$"
 msg_t22:  db "T22 F40 zero fill$"
@@ -3921,5 +4214,6 @@ msg_t27:  db "T27 F44 multi write$"
 msg_t28:  db "T28 F44 multi write C:$"
 msg_t29:  db "T29 F99 truncate$"
 msg_t30:  db "T30 B16 16-bit blocks$"
+msg_t31:  db "T31 F99 extents$"
 msg_step: db " step=0x$"
 msg_skip: db " SKIP", 13, 10, "$"

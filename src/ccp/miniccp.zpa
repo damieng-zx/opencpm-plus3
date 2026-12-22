@@ -30,6 +30,7 @@ CCP_ERR_ADDR   equ 0xF64B      ; SCB[0x4B]: F45 error mode
 CCP_COLD_ADDR  equ 0xF60A      ; SCB[0x0A]: 1 = cold start, PROFILE.SUB due
 CCP_SUB_ADDR   equ 0xF60B      ; SCB[0x0B]: drive (1-16) of the running $$$.SUB, 0 = none
 CCP_SWAP_ADDR  equ 0xF60E      ; SCB[0x0E]: unmounted floppy (FCB number), 0 = none
+CCP_DU_ADDR    equ 0xF60F      ; SCB[0x0F]: the CCP's user << 4 | drive, for F47
 CCP_SUBU_ADDR  equ 0xF60C      ; SCB[0x0C]: the user number it is in
 
 ; BDOS function numbers
@@ -180,7 +181,8 @@ print_prompt:
     ; Prompt: CRLF + user number (when not 0) + drive letter + '>', as in
     ; "3A>".  Page-zero byte 0004h (user << 4 | drive) is the CCP's to
     ; maintain, as in CP/M 3: the BDOS never touches it, so it is refreshed
-    ; here, before each command runs.
+    ; here, before each command runs.  F47 restores the drive and user from
+    ; the SCB copy, which a program does not write.
     ld c, 25                   ; F25: Return Current Disk
     call BDOS                  ; A = current drive (0-15)
     push af
@@ -195,6 +197,7 @@ print_prompt:
     add a, a
     or d
     ld (0x0004), a
+    ld (CCP_DU_ADDR), a
     ld a, b
     push de
     or a

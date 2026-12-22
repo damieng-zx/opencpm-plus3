@@ -64,11 +64,10 @@ DIR_BLOCKS      equ 16
 BLOCKS_PER_ENT  equ 16
 
 ; DPB / XDPB field offsets (the XDPB begins with the 17-byte DPB)
-XDPB_SPT        equ 0
 XDPB_DSM        equ 5
 XDPB_DRM        equ 7
 XDPB_OFF        equ 13
-XDPB_PSH        equ 15
+XDPB_SECTS      equ 19
 XDPB_SIDES      equ 17
 
 ; Buffers live at D200 upwards: C000-FFFF is bank 3 in both TPA and system
@@ -495,12 +494,12 @@ read_directory:
     xor a
     ld (dir_sec), a
 .sector:
-    call dir_sector_address       ; HL = DIRBUF + n*512, E = record number
+    call dir_sector_address       ; HL = DIRBUF + n*512
     ld (xfer_ptr), hl
     ld hl, DD_READ_SECTOR
     ld (userf_dw), hl
     ld a, (dir_sec)
-    call dir_track_sector         ; D = track, E = record within it
+    call dir_track_sector         ; D = track, E = sector within it
     ld (xfer_track), de
     ld hl, (xfer_ptr)
     ld a, (drive)
@@ -563,36 +562,23 @@ dir_sector_address:
 
 ; dir_track_sector - map a directory sector to the XBIOS D/E pair
 ;   In:       A = directory sector index
-;   Out:      D = logical track, E = 128-byte record within the track
+;   Out:      D = logical track, E = sector within the track
 ;   Clobbers: AF, BC, HL
 ;
-; The XBIOS takes E as a record number and D as a logical track.  A
-; directory sector is 512 bytes = 4 records when PSH is 2, and the directory
-; starts at record 0 of the first data track (track OFF).  The directory is
+; The directory starts at sector 0 of the first data track (track OFF).  It is
 ; small (4 sectors on a 180K disc, 8 on a 720K one), so it cannot span a
 ; track, but the division is done properly rather than assumed.
 dir_track_sector:
     ld l, a
     ld h, 0                       ; HL = sector index
-    ld a, (XDPB + XDPB_PSH)
-    ld b, a
-    or a
-    jr z, .scaled
-.scale:
-    add hl, hl                    ; record = sector << PSH
-    djnz .scale
-.scaled:
-    ; HL = record number.  E = record % SPT, C = record / SPT.  The directory
-    ; is a few sectors at the start of the data area, so this is a short
-    ; repeated subtraction in practice; doing it properly keeps it correct
-    ; for any layout.
-    ld a, (XDPB + XDPB_SPT)
+    ; A short repeated subtraction: E = index % sectors, C = index / sectors.
+    ld a, (XDPB + XDPB_SECTS)
     ld e, a
-    ld d, 0                       ; DE = SPT
+    ld d, 0
     ld c, 0
     ld a, e
     or d
-    jr z, .divided                ; SPT of 0 cannot divide; leave as-is
+    jr z, .divided                ; no sectors: cannot divide, leave as-is
 .divide:
     or a
     sbc hl, de
@@ -601,7 +587,7 @@ dir_track_sector:
     jr .divide
 .remainder:
     add hl, de                    ; undo the last subtraction
-    ld e, l                       ; E = record within the track
+    ld e, l                       ; E = sector within the track
     ld a, (XDPB + XDPB_OFF)
     add a, c
     ld d, a                       ; D = OFF + track offset

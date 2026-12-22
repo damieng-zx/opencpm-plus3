@@ -2260,50 +2260,35 @@ _insert_line:
     jp _lg_redraw
 .il_vis:
     ld a, (cursor_row)
-    ld (_il_row), a
     ld b, a
     ld a, (vp_height)
     dec a
+    ld c, a                     ; C = last viewport row
     sub b                       ; rows below the cursor
     jr z, .il_blank
-    call _mul_row_scr_cols      ; HL = rows * scr_cols
-    ld b, h
-    ld c, l
-    push bc
-    ; source end = char_buffer + (vp_top+vp_height-1)*scr_cols - 1
-    ld a, (vp_top)
-    ld b, a
-    ld a, (vp_height)
-    dec a
-    add a, b
-    call _mul_row_scr_cols
-    ld de, char_buffer - 1
-    add hl, de
+    push af
+    ld a, c
+    call _vp_row_addr           ; HL = the last viewport row
+    pop af
+.il_row:
+    ld d, h                     ; DE = this row, HL = the one above
+    ld e, l
+    ld bc, (scr_cols)
+    ld b, 0
+    or a                        ; no borrow
+    sbc hl, bc
     push hl
-    ; dest end = source end + scr_cols
-    ld a, (scr_cols)
-    ld e, a
-    ld d, 0
+    call _vp_row_copy
     pop hl
-    ex de, hl
-    add hl, de
-    ex de, hl
-    pop bc
-    lddr
+    dec a
+    jr nz, .il_row
 
 .il_blank:
     ; Blank the cursor row inside the viewport
     ld a, (vp_top)
     ld b, a
-    ld a, (_il_row)
-    add a, b
-    call _clear_vp_row_a
-
-    call _page_in
-    call _redraw_all_screenpaged
-    jp _page_out
-
-_il_row: db 0
+    ld a, (cursor_row)
+    jr _blank_and_redraw
 
 
 ; ==========================================================================
@@ -2322,29 +2307,25 @@ _delete_line:
     jp _lg_redraw
 .dl_vis:
     ld a, (cursor_row)
-    ld (_dl_row), a
     ld b, a
     ld a, (vp_height)
     dec a
     sub b                       ; rows below the cursor
     jr z, .dl_blank
-    call _mul_row_scr_cols      ; HL = rows * scr_cols
-    ld (_dl_count), hl
-
-    ; dest = &char_buffer[(vp_top+cursor_row) * scr_cols]
-    ld a, (vp_top)
-    ld b, a
-    ld a, (_dl_row)
-    add a, b
-    call _row_buf_addr   ; HL = dest
-    ld d, h
-    ld e, l
-    ld a, (scr_cols)
-    ld c, a
-    ld b, 0
-    add hl, bc                  ; HL = source = dest + scr_cols
-    ld bc, (_dl_count)
-    ldir
+    push af
+    ld a, b
+    call _vp_row_addr           ; HL = the cursor row
+    pop af
+.dl_row:
+    ex de, hl                   ; DE = this row, HL = the one below
+    ld hl, (scr_cols)
+    ld h, 0
+    add hl, de
+    push hl
+    call _vp_row_copy
+    pop hl
+    dec a
+    jr nz, .dl_row
 
 .dl_blank:
     ; Blank the last viewport row
@@ -2352,15 +2333,60 @@ _delete_line:
     ld b, a
     ld a, (vp_height)
     dec a
+    ; fall through
+
+; _blank_and_redraw - Blank a viewport row, then redraw the screen
+;   In:       A + B = absolute row
+;   Clobbers: AF, BC, DE, HL, IX, IY
+; @proc _blank_and_redraw
+; @param %row:u8 a
+; @param %top:u8 b
+; @clobbers af,bc,de,hl,ix,iy
+; @end
+_blank_and_redraw:
     add a, b
     call _clear_vp_row_a
-
     call _page_in
     call _redraw_all_screenpaged
     jp _page_out
 
-_dl_row: db 0
-_dl_count: dw 0
+
+; ==========================================================================
+; _vp_row_addr - Address of a viewport row in char_buffer
+;   In:       A = row, relative to the viewport
+;   Out:      HL = &char_buffer[(vp_top + A) * scr_cols + vp_left]
+;   Clobbers: AF, BC, DE
+; ==========================================================================
+; @proc _vp_row_addr
+; @param %row:u8 a
+; @out   hl
+; @clobbers af,bc,de
+; @end
+_vp_row_addr:
+    ld hl, vp_top
+    add a, (hl)
+    call _row_buf_addr
+    ld de, (vp_left)
+    ld d, 0
+    add hl, de
+    ret
+
+
+; ==========================================================================
+; _vp_row_copy - Copy vp_width characters between two buffer rows
+;   In:       HL = source, DE = destination
+;   Clobbers: F, BC, DE, HL (A is kept)
+; ==========================================================================
+; @proc _vp_row_copy
+; @param %src:u16 hl
+; @param %dst:u16 de
+; @clobbers f,bc,de,hl
+; @end
+_vp_row_copy:
+    ld bc, (vp_width)
+    ld b, 0
+    ldir
+    ret
 
 
 ; ##########################################################################

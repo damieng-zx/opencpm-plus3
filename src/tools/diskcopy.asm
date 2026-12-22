@@ -478,16 +478,7 @@ transfer_sectors:
     ld hl, (buf_ptr)
 .address:
     push hl
-    ; E = sector index << PSH
-    ld a, (psh)
-    or a
-    ld b, a
     ld a, (s_idx)
-    jr z, .have_e
-.shift:
-    add a, a
-    djnz .shift
-.have_e:
     ld e, a
     ld a, (sector_op)
     ld l, a
@@ -1138,7 +1129,6 @@ same_drive:    db 0
 tracks:        db 0
 sides:         db 0
 sectors:       db 0
-psh:           db 0
 total_tracks:  db 0
 xdpb_ptr:      dw 0
 buf_limit:     db 0
@@ -1337,20 +1327,6 @@ start:
     ld a, (ix + XDPB_PSH)
     cp 4
     jp nc, bad_geometry
-    ld (psh), a
-    ; The XBIOS takes a 128-byte record number in E, so
-    ; sectors << psh has to stay inside a byte.
-    ld c, a
-    ld a, b
-.psh_scale:
-    dec c
-    jp m, .psh_done
-    sla a
-    jp c, bad_geometry
-    jr .psh_scale
-.psh_done:
-    or a
-    jp z, bad_geometry
 
     ; total logical tracks = tracks per side << sides
     ld a, (tracks)

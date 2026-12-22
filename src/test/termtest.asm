@@ -3,6 +3,8 @@
 ; Covers the BIOS terminal-emulation escapes and the screen modes:
 ;
 ;   * cursor:   ESC Y, ESC H, ESC A/B/C/D (with clamping), ESC j/k
+;   * ADM-3A:   ESC =, ESC +, ESC T and ESC *
+;   * ignored:  ESC e/f/p/q/r/u and ESC 2 with its parameter
 ;   * geometry: ESC 3 0/1/2 widths, ESC 3 cancels page mode, ESC 4
 ;   * status:   ESC 0/1 (TE_STL_ASK + the 23-row viewport) and the
 ;               23-row scroll path
@@ -10,8 +12,9 @@
 ;   * control:  BS (non-destructive cursor motion)
 ;   * erasing:  ESC E/J/K/d/l/o
 ;   * editing:  ESC L/M/N and ESC I (reverse index)
-;   * 24x80:    ESC x/y, TE_ASK width 80, LG_BUF writes, auto-flip and the
-;               visible-window mapping
+;   * viewport: ESC X, and that K/J/L/M/N/E leave the rest of the screen
+;   * 24x80:    ESC x/y, TE_ASK width 80, LG_BUF writes, auto-flip, the
+;               visible-window mapping and ESC K/N/M past the window
 ;
 ; Screen *contents* are read back through SCR_RUN_ROUTINE (XBIOS 0x00E9),
 ; which runs a small position-independent reader with banks 5 and 6 paged
@@ -23,8 +26,9 @@
 ; renders the reference from the character buffer and compares the visible
 ; bitmap.  A failure prints "TERMTEST..FAIL <name>" and warm boots.
 ;
-; Exits with "TERMTEST..OK" on screen (24x80 flip phase) and leaves 51
-; columns when a key is pressed.
+; Exits with "TERMTEST..OK" on screen (24x80 flip phase).  A key then leaves
+; 51 columns, wrapping on, the status line and auto-flip off, and the console
+; mode (page mode included) as it was.
 ;
 ; This is a test of our own screen driver: it reads the screen contents back
 ; out of our character buffer in bank 6, which no other CP/M 3 has, and sets
@@ -84,6 +88,9 @@ start:
     ld bc, checker_end - checker_start
     ldir
 
+    call f109_get
+    ld (v_conmode), hl
+
     ; Known state: page mode off, status line off, 51 columns, auto-flip on.
     ; ESC 5 0 turns auto-flip ON (the +3 manual's polarity), 1 turns it off.
     ld a, '4'
@@ -102,6 +109,8 @@ start:
     call t_cursor_home
     call t_cursor_rel
     call t_cursor_save
+    call t_adm3a
+    call t_ignored
     call t_widths
     call t_page_mode
     call t_status_line
@@ -117,6 +126,7 @@ start:
     call t_delete_line
     call t_delete_char
     call t_reverse_index
+    call t_viewport
     call t_scroll23
     call t_m80
 
@@ -245,6 +255,74 @@ t_cursor_save:
     call expect_cur
     ld de, n_save
     jp pass_
+
+; ---- ADM-3A/Kaypro: ESC = r c, ESC T, ESC + and ESC * ----
+t_adm3a:
+    ld de, n_adm
+    ld (v_name), de
+    call setup_pattern
+    ld a, '='
+    ld b, 0x20 + 2
+    call esc_1p
+    ld a, 0x20 + 3
+    call cout
+    ld de, 0x0203
+    call expect_cur
+    ld a, 'T'
+    call esc_cmd
+    ld de, 0x0203
+    call expect_cur
+    ld hl, .erased
+    call expect_cells
+    ld a, '+'
+    call esc_cmd
+    ld de, 0
+    call expect_cur
+    ld de, 0x0305
+    call set_cur
+    ld a, '*'
+    call esc_cmd
+    ld de, 0
+    call expect_cur
+    ld hl, .cleared
+    call expect_cells
+    ld de, n_adm
+    jp pass_
+.erased:
+    db 2, 2, '2', 2, 3, ' ', 2, 4, ' ', 2, 10, ' ', 2, 50, ' '
+    db 3, 0, '3', 3, 50, 'd', 0xFF
+.cleared:
+    db 0, 0, ' ', 2, 0, ' ', 3, 50, ' ', 5, 10, ' ', 0xFF
+
+; ---- sequences that are consumed and do nothing ----
+t_ignored:
+    ld de, n_ign
+    ld (v_name), de
+    call clear_screen
+    ld de, 0x0404
+    call set_cur
+    ld hl, s_ignored
+.ig_next:
+    ld a, (hl)
+    inc hl
+    or a
+    jr z, .ig_done
+    call esc_cmd
+    jr .ig_next
+.ig_done:
+    ld a, '2'                   ; the national character set: one parameter
+    ld b, 'A'
+    call esc_1p
+    ld de, 0x0404
+    call expect_cur
+    ld a, 'Z'                   ; the parser is back to plain text
+    call cout
+    ld hl, .cells
+    call expect_cells
+    ld de, n_ign
+    jp pass_
+.cells:
+    db 4, 3, ' ', 4, 4, 'Z', 4, 5, ' ', 0xFF
 
 ; ---- ESC 3 n: widths 32/51/80, and leaving 24x80 ----
 t_widths:
@@ -492,12 +570,13 @@ t_erase_j:
     ld e, 50
     ld c, ' '
     call expect_cell
-    ld d, 3
-    ld e, 0
-    ld c, ' '
-    call expect_cell
+    ld hl, .cells
+    call expect_cells
     ld de, n_eraj
     jp pass_
+.cells:
+    db 2, 3, ' ', 2, 4, ' ', 2, 10, ' ', 3, 0, ' ', 3, 10, ' ', 3, 50, ' '
+    db 5, 0, ' ', 5, 50, ' ', 0xFF
 
 ; ---- ESC K: erase from cursor to end of line ----
 t_erase_k:
@@ -528,8 +607,12 @@ t_erase_k:
     ld e, 0
     ld c, '3'
     call expect_cell
+    ld hl, .cells
+    call expect_cells
     ld de, n_erak
     jp pass_
+.cells:
+    db 2, 3, ' ', 2, 4, ' ', 2, 10, ' ', 3, 50, 'd', 0xFF
 
 ; ---- ESC d: erase from top of the viewport to the cursor ----
 t_erase_d:
@@ -684,6 +767,10 @@ t_delete_line:
     ld de, n_dell
     ld (v_name), de
     call setup_pattern
+    ld de, 0x1700               ; the last row must move up, not be copied
+    call set_cur
+    ld a, 'Z'
+    call cout
     ld d, 2
     ld e, 0
     call set_cur
@@ -708,12 +795,12 @@ t_delete_line:
     ld e, 0
     ld c, '5'
     call expect_cell
-    ld d, 23
-    ld e, 0
-    ld c, ' '
-    call expect_cell
+    ld hl, .cells
+    call expect_cells
     ld de, n_dell
     jp pass_
+.cells:
+    db 2, 50, 'd', 5, 0, ' ', 21, 0, ' ', 22, 0, 'Z', 23, 0, ' ', 0xFF
 
 ; ---- ESC N: delete the character under the cursor ----
 t_delete_char:
@@ -725,6 +812,10 @@ t_delete_char:
     call set_cur
     ld de, s_abc
     call pstr
+    ld de, 0x0232               ; the last column must move, not be copied
+    call set_cur
+    ld a, 'E'
+    call cout
     ld d, 2
     ld e, 1
     call set_cur
@@ -746,17 +837,29 @@ t_delete_char:
     ld c, ' '
     call expect_cell
     ld d, 2
+    ld e, 49
+    ld c, 'E'
+    call expect_cell
+    ld d, 2
     ld e, 50
     ld c, ' '
     call expect_cell
     ld de, n_delc
     jp pass_
 
-; ---- ESC I: reverse index at the top scrolls down ----
+; ---- ESC I: reverse index moves up, and at the top scrolls down ----
 t_reverse_index:
     ld de, n_rev
     ld (v_name), de
     call setup_pattern
+    ld de, 0x0307
+    call set_cur
+    ld a, 'I'
+    call esc_cmd
+    ld de, 0x0207
+    call expect_cur
+    ld hl, .cells
+    call expect_cells
     ld d, 0
     ld e, 0
     call set_cur
@@ -779,6 +882,113 @@ t_reverse_index:
     call expect_cell
     ld de, n_rev
     jp pass_
+.cells:
+    db 0, 0, '0', 2, 0, '2', 3, 0, '3', 0xFF
+
+; ---- ESC X: editing stays inside the viewport ----
+; Rows 0-7 hold 20 digits each; the viewport is rows 2-4, columns 5-10, and
+; the cursor addresses are relative to it.
+t_viewport:
+    ld de, n_view
+    ld (v_name), de
+    call .setup
+    ld de, 0x0001
+    call set_cur
+    ld a, 'K'
+    call esc_cmd
+    ld de, 0x0102
+    call set_cur
+    ld a, 'J'
+    call esc_cmd
+    ld hl, .erased
+    call expect_cells
+
+    call .setup
+    ld a, 'M'
+    call esc_cmd
+    ld hl, .deleted
+    call expect_cells
+    ld a, 'L'
+    call esc_cmd
+    ld hl, .inserted
+    call expect_cells
+
+    call .setup                 ; a line feed on its last row scrolls only it
+    ld de, 0x0200
+    call set_cur
+    ld a, LF
+    call cout
+    ld hl, .deleted
+    call expect_cells
+
+    call .setup
+    ld de, 0x0100
+    call set_cur
+    ld a, 'N'
+    call esc_cmd
+    ld hl, .shifted
+    call expect_cells
+    ld a, 'E'
+    call esc_cmd
+    ld hl, .cleared
+    call expect_cells
+
+    ld a, '3'                   ; the whole screen again
+    ld b, '1'
+    call esc_1p
+    ld de, n_view
+    jp pass_
+
+.setup:
+    ld a, '3'
+    ld b, '1'
+    call esc_1p
+    ld d, 0
+.row:
+    ld e, 0
+    call set_cur
+    ld a, '0'
+    add a, d
+    ld b, 20
+    call put_repeat
+    inc d
+    ld a, d
+    cp 8
+    jr nz, .row
+    ld a, 'X'
+    ld b, 0x20 + 2
+    call esc_1p
+    ld a, 0x20 + 5
+    call cout
+    ld a, 0x20 + 2              ; height - 1
+    call cout
+    ld a, 0x20 + 5              ; width - 1
+    call cout
+    ld a, 6
+    call expect_w
+    ld a, 3
+    call expect_h
+    ld de, 0
+    jp set_cur
+
+.erased:
+    db 1, 5, '1', 2, 5, '2', 2, 6, ' ', 2, 10, ' ', 2, 11, '2'
+    db 3, 6, '3', 3, 7, ' ', 3, 10, ' ', 3, 11, '3'
+    db 4, 4, '4', 4, 5, ' ', 4, 10, ' ', 4, 11, '4', 5, 5, '5', 0xFF
+.deleted:
+    db 1, 5, '1', 2, 4, '2', 2, 5, '3', 2, 10, '3', 2, 11, '2'
+    db 3, 5, '4', 4, 4, '4', 4, 5, ' ', 4, 10, ' ', 4, 11, '4'
+    db 5, 5, '5', 0xFF
+.inserted:
+    db 1, 5, '1', 2, 4, '2', 2, 5, ' ', 2, 10, ' ', 2, 11, '2'
+    db 3, 4, '3', 3, 5, '3', 4, 5, '4', 5, 5, '5', 0xFF
+.shifted:
+    db 2, 10, '2', 3, 4, '3', 3, 5, '3', 3, 9, '3', 3, 10, ' '
+    db 3, 11, '3', 4, 10, '4', 0xFF
+.cleared:
+    db 1, 5, '1', 1, 10, '1', 2, 4, '2', 2, 5, ' ', 2, 10, ' '
+    db 2, 11, '2', 4, 4, '4', 4, 5, ' ', 4, 10, ' ', 4, 11, '4'
+    db 5, 5, '5', 0xFF
 
 ; ---- status line: 30 lines through the 23-row viewport ----
 t_scroll23:
@@ -935,6 +1145,24 @@ t_m80:
     ld e, 30                   ; logical column 59
     ld c, 'R'
     call expect_cell
+    ; Rows 0 and 23 both hold 60 characters. Erasing and editing work on
+    ; the logical row, including the columns outside the window.
+    ld de, 0x000A
+    call set_cur
+    ld a, 'K'
+    call esc_cmd
+    ld de, 0x1705
+    call set_cur
+    ld a, 'N'
+    call esc_cmd
+    ld hl, .edited
+    call expect_lgs
+    ld de, 0x1600
+    call set_cur
+    ld a, 'M'
+    call esc_cmd
+    ld hl, .moved
+    call expect_lgs
     ld a, 'y'
     call esc_cmd
     ld a, 51
@@ -943,6 +1171,11 @@ t_m80:
     call expect_mode
     ld de, n_m80
     jp pass_
+.edited:
+    db 0, 9, 'R', 0, 10, ' ', 0, 50, ' ', 0, 51, ' ', 0, 59, ' '
+    db 22, 0, ' ', 23, 0, 'R', 23, 58, 'R', 23, 59, ' ', 0xFF
+.moved:
+    db 22, 0, 'R', 22, 58, 'R', 22, 59, ' ', 23, 0, ' ', 23, 58, ' ', 0xFF
 
 ; --------------------------------------------------------------------------
 ; Visual phases
@@ -1267,6 +1500,36 @@ expect_lg:
     ld de, (v_name)
     jp fail
 
+; expect_cells - HL = a table of row, column, character; FFh ends it
+; expect_lgs - the same for logical cells
+expect_cells:
+    ld a, (hl)
+    cp 0xFF
+    ret z
+    call .entry
+    push hl
+    call expect_cell
+    pop hl
+    jr expect_cells
+.entry:
+    ld d, (hl)
+    inc hl
+    ld e, (hl)
+    inc hl
+    ld c, (hl)
+    inc hl
+    ret
+
+expect_lgs:
+    ld a, (hl)
+    cp 0xFF
+    ret z
+    call expect_cells.entry
+    push hl
+    call expect_lg
+    pop hl
+    jr expect_lgs
+
 ; expect_stl - TE_STL_ASK must report A
 expect_stl:
     ld (v_exp), a
@@ -1301,6 +1564,7 @@ f109_get:
     jp BDOS
 
 ; setup_pattern - rows 0..5: five row digits at col 0, a letter at col 10
+; and its lower-case form in the last column (50)
 setup_pattern:
     call clear_screen
     xor a
@@ -1327,6 +1591,13 @@ setup_pattern:
     add a, (hl)
     call cout
     ld a, (v_row)
+    ld d, a
+    ld e, 50
+    call set_cur
+    ld a, 'a'
+    add a, d
+    call cout
+    ld a, (v_row)
     inc a
     ld (v_row), a
     jr .sp_loop
@@ -1337,14 +1608,20 @@ pass_:
     ld de, s_ok_line
     jp pstr
 
-; fail - print "<name>..FAIL", wait for a key, then warm boot
+; fail - print "TERMTEST..FAIL <name>" (DE = name), wait for a key, then
+; warm boot
 fail:
+    push de
+    ld de, s_whole              ; in case the viewport is small
     call pstr
     ld de, s_fail_line
     call pstr
+    pop de
+    call pstr
     call wait_key
-; restore - leave 24x80 at 51 columns, status line off and auto-flip back
-; at its cold-boot default (off; t_m80 turns it on), then warm boot
+; restore - leave 24x80 at 51 columns, wrapping on, status line off and
+; auto-flip back at its cold-boot default (off; t_m80 turns it on), put the
+; console mode back (ESC 3 cancels page mode), then warm boot
 restore:
     ld a, 'y'
     call esc_cmd
@@ -1353,9 +1630,14 @@ restore:
     call esc_1p
     ld a, '0'
     call esc_cmd
+    ld a, 'v'
+    call esc_cmd
     ld a, '5'
     ld b, '1'
     call esc_1p
+    ld de, (v_conmode)
+    ld c, F_CONMODE
+    call BDOS
 warm:
     jp 0x0000
 
@@ -1421,6 +1703,7 @@ checker_end:
 ; Data
 ; --------------------------------------------------------------------------
 v_name:     dw 0
+v_conmode:  dw 0
 v_exp:      db 0
 v_exp2:     db 0
 v_row:      db 0
@@ -1431,30 +1714,35 @@ v_w:        db 0
 v_r:        db 0
 v_c:        db 0
 
-n_y:        db "Y", 0
-n_h:        db "H", 0
-n_rel:      db "ABCD", 0
-n_save:     db "JK", 0
-n_width:    db "WIDTH", 0
-n_page:     db "PAGE", 0
-n_stl:      db "STL", 0
-n_wrap:     db "WRAP", 0
-n_bs:       db "BS", 0
-n_clr:      db "CLR", 0
-n_eraj:     db "ERAJ", 0
-n_erak:     db "ERAK", 0
-n_erad:     db "ERAd", 0
-n_eral:     db "ERAl", 0
-n_erao:     db "ERAo", 0
-n_insl:     db "INSL", 0
-n_dell:     db "DELL", 0
-n_delc:     db "DELC", 0
-n_rev:      db "REVIDX", 0
-n_scroll:   db "SCROLL23", 0
-n_m80:      db "24x80", 0
+n_y:        db "Y", '$'
+n_h:        db "H", '$'
+n_rel:      db "ABCD", '$'
+n_save:     db "JK", '$'
+n_adm:      db "ADM3A", '$'
+n_ign:      db "IGNORE", '$'
+n_view:     db "VIEW", '$'
+n_width:    db "WIDTH", '$'
+n_page:     db "PAGE", '$'
+n_stl:      db "STL", '$'
+n_wrap:     db "WRAP", '$'
+n_bs:       db "BS", '$'
+n_clr:      db "CLR", '$'
+n_eraj:     db "ERAJ", '$'
+n_erak:     db "ERAK", '$'
+n_erad:     db "ERAd", '$'
+n_eral:     db "ERAl", '$'
+n_erao:     db "ERAo", '$'
+n_insl:     db "INSL", '$'
+n_dell:     db "DELL", '$'
+n_delc:     db "DELC", '$'
+n_rev:      db "REVIDX", '$'
+n_scroll:   db "SCROLL23", '$'
+n_m80:      db "24x80", '$'
 
 s_ok_line:   db "..OK", CR, LF, "$"
-s_fail_line: db "..FAIL", CR, LF, "$"
+s_fail_line: db CR, LF, "TERMTEST..FAIL $"
+s_whole:     db ESC, "X  ", 0x20 + 23, 0x20 + 50, "$"
+s_ignored:   db "efpqru", 0
 s_wide:      ds 60, 'R'
              db CR, 'L', '$'
 wide_cb:     dw wide_block, wide_end - wide_block

@@ -489,7 +489,11 @@ buffers) through common-memory helpers, which page the TPA in for the access:
   a 21-record write across allocation blocks, CR and RC, a seven-record
   short read and all 2,688 bytes on disk. The smoke runner checks for one
   extent update and a pre-read only for the partial sector. T30 checks
-  that F20 and F18 still access B: after a BIOS SELDSK of A:.
+  that F20 and F18 still access B: after a BIOS SELDSK of A:. T31 checks
+  F99 across extents and its refusal of read-only and missing files.
+  `XTETEST` formats tracks only when the runner has put `FMT!` at DC00h.
+  `XTETEST` and `BIOSTEST` change sectors of track 0 and put them back; the
+  runner compares the track before and after.
 - `tools/zx84_edge_test.py` — emulator cases that need crafted discs,
   simulated disc faults or key sequences (`SYSGEN`, `UNDELETE`, `STAT`,
   `SETKEYS`, `EDIT`, the terminal and failed deletes)

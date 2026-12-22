@@ -301,7 +301,7 @@ read_boot_track:
     call boot_dma
     ld hl, DD_READ_SECTOR
     ld (userf_dw), hl
-    call sec_to_e
+    ld a, (boot_sec)
     ld e, a
     ld d, 0
     xor a                         ; unit 0 = A:
@@ -329,7 +329,7 @@ write_boot_track:
     call boot_dma
     ld hl, DD_WRITE
     ld (userf_dw), hl
-    call sec_to_e
+    ld a, (boot_sec)
     ld e, a
     ld d, 0
     ld a, (tgt_unit)
@@ -367,20 +367,6 @@ boot_dma:
     add hl, de
     ld (boot_ptr), hl
     ret
-
-; sec_to_e - A = boot_sec << PSH (the XBIOS record number)
-;   Out:      A = record number
-;   Clobbers: B, F
-sec_to_e:
-    ld a, (XDPB_SRC + XDPB_PSH)
-    ld b, a
-    ld a, (boot_sec)
-    inc b
-.loop:
-    dec b
-    ret z
-    sla a
-    jr .loop
 
 ; ==========================================================================
 ; Files

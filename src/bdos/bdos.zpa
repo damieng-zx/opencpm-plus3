@@ -3823,7 +3823,8 @@ bf_f46:
 
 
 ; F47: Chain to Program
-;   In:  E = 0xFF to adopt the current drive/user as the CCP's
+;   In:  E = 0xFF to adopt the current drive/user as the CCP's; any other
+;            value goes back to the ones the CCP had
 ;   The command line is already in the TPA at 0080h: a null-terminated
 ;   string, with no length byte.  Mark a chain as pending in the SCB and
 ;   warm boot; the CCP sees the flag, runs the line and does not clear the
@@ -3837,6 +3838,19 @@ bf_f46:
 ; @clobbers af,bc,de,hl
 ; @end
 bf_f47:
+    inc e
+    jr z, .adopt               ; E = 0xFF: keep the program's drive and user
+    ld a, (scb_ccpdu)          ; user << 4 | drive
+    ld h, a
+    and 0x0F
+    ld (cur_disk), a
+    xor h
+    rrca
+    rrca
+    rrca
+    rrca
+    ld (cur_user), a
+.adopt:
     ld a, 1
     ld (scb_chain), a
     jp fn_wboot
@@ -4687,6 +4701,13 @@ bf_f99:
     ld (f99_entry), de
     call match_user_file
     jr nz, .p2_next
+    ; A read-only file is refused as F19 does.  The caller's FCB need not
+    ; carry the attribute, and F30 sets it on every extent, so this stops
+    ; at the first one, before anything has been cut.
+    ld hl, 9
+    add hl, de
+    bit 7, (hl)
+    jp nz, bf_f19.del_ro_err
     call extent_base
     ld a, h
     or l

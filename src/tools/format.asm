@@ -700,29 +700,14 @@ build_hdr:
 
 ; verify_track - read every sector of the current track and compare it with
 ;                the filler the format wrote
-;   In:       cur_track, sectors, psh
+;   In:       cur_track, sectors
 ;   Out:      carry set OK, or carry clear + A = error (0xFF = different)
 ;   Clobbers: AF, BC, DE, HL, IX
 verify_track:
     xor a
     ld (cur_sec), a
 .loop:
-    ; E = sector index << PSH (the XBIOS counts 128-byte records)
     ld a, (cur_sec)
-    ld b, a
-    ld a, (psh)
-    or a
-    jr z, .no_shift
-    ld c, a
-    ld a, b
-.shift:
-    sla a
-    dec c
-    jr nz, .shift
-    jr .have_e
-.no_shift:
-    ld a, b
-.have_e:
     ld e, a
     ld hl, DD_CHECK_SECTOR
     ld (userf_dw), hl

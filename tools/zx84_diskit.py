@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -93,6 +94,29 @@ def _check_menu_boxes(smoke) -> None:
             % (found, "\n".join(rows)))
 
 
+def _check_verify(smoke: Smoke, disc: Path) -> None:
+    """Verify A: and require every sector of the 180K disc to be read.
+
+    DISCKIT passes DD_READ_SECTOR whole sector numbers and cannot tell if it
+    is given the wrong sector, so the controller's log is the only witness.
+    """
+    smoke.key("a", 300)
+    if "Verify a disc in A:" in smoke.text():      # asked with two drives
+        smoke.key("a", 300)
+    smoke.wait_for(["To verify a disc"], frames=100, attempts=5)
+    smoke.mcp.call("load", {"file": str(disc), "drive": "A"})
+    smoke.mcp.call("fdc_log", {"clear": True})
+    smoke.key("y", 300)
+    smoke.wait_for(["Verify completed"], frames=500, attempts=20)
+    log = smoke.mcp.call("fdc_log", {})
+    read = {tuple(map(int, op)) for op in re.findall(
+        r"CMD: READ_DATA.*\n.*? C=(\d+) H=0 R=(\d+)", log)}
+    missing = sorted({(t, s) for t in range(40) for s in range(1, 10)} - read)
+    if missing:
+        raise SmokeError(f"DISCKIT verified the disc without reading "
+                         f"{len(missing)} sectors: {missing[:12]}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--zx84", help="path to the zx84 checkout")
@@ -145,8 +169,8 @@ def main() -> int:
 
         # DISCKIT then asks for the disc to be removed and polls
         # SENSE DRIVE STATUS until Ready clears, reading the key through
-        # KM_KT_GET.  Both used to leave it on this prompt forever.
-        smoke.wait_for(["Please remove the disc from the drive"],
+        # KM_KT_GET.  It says "the drive" with one drive, "drive A:" with two.
+        smoke.wait_for(["Please remove the disc from"],
                        frames=600, attempts=6)
         smoke.mcp.call("eject", {"target": "disk", "drive": "A"})
         smoke.key("enter", 300)
@@ -159,6 +183,9 @@ def main() -> int:
         # and the menu loses every box's bottom and left edges.
         _check_menu_boxes(smoke)
         print("[disckit] menu boxes complete (BS is non-destructive)")
+
+        _check_verify(smoke, scratch)
+        print("[disckit] verify read every sector of the disc")
     except SmokeError as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1

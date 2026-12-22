@@ -144,12 +144,12 @@ addresses before computing the file offsets.
 
 | Region                  | Used   | Window               | Slack |
 |-------------------------|--------|----------------------|-------|
-| `CPM3.SYS` head         | 14,583 | 16,384 (`C000-FFFF`) | 1,801 |
+| `CPM3.SYS` head         | 14,577 | 16,384 (`C000-FFFF`) | 1,807 |
 | common stub             | 1,836  | 2,048 (`F600-FDFF`)  | 212   |
 | bank-5 screen code      | 3,872  | 7,488 (`62C0-7FFF`)  | 3,616 |
 | GENCOM helper           | 867    | 2,048 (`1800-1FFF`)  | 1,181 |
 | `CPM3C.SYS` (combined)  | 6,575  | 7,168 (staging)      | 593   |
-| `CCP.COM` before history | 3,344 | 3,840 (`B000-BEFF`)  | 496   |
+| `CCP.COM` before history | 3,347 | 3,840 (`B000-BEFF`)  | 493   |
 | loader (180K)           | 1,605  | 8,704 (17 sectors)   | 7,099 |
 | loader (720K, `-DDS720`)| 1,616  | 8,704 (17 sectors)   | 7,088 |
 
@@ -513,6 +513,7 @@ transfer over its own zero record.
 | Address  | What                          | Why pinned                                                       |
 |----------|-------------------------------|------------------------------------------------------------------|
 | `0xF60E` | `scb_swap_drive` | CCP hint for the idle submit check, pinned by `CCP_SWAP_ADDR`. |
+| `0xF60F` | `scb_ccpdu` | The CCP's drive and user, for F47; pinned by `CCP_DU_ADDR`. |
 | `0xF6FB` | `isr_tick`                    | edit.asm `ISR_TICK` (BREAK-prefix timeout); assert at common.zpa. |
 | `0xF700` | `bios_visible`                | BIOS jump table on a page boundary: programs build an entry address with `LD L,3*n` on the page of (0001h) (WordStar 4.0). Assert at common.zpa. |
 | `0xF97A` | `copy_record_to_tpa`          | RAMDISK.FID hardcodes it; assert at common.zpa.              |

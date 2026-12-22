@@ -74,7 +74,7 @@ class LoaderStaging(unittest.TestCase):
                       '"FONT64", 0x9400', "0x9000, len(fid)",
                       'label_address("LF_FLAGS")',
                       'label_address("LF_CCP_LEN")',
-                      "self.run_loader_stage()"):
+                      "self.step(self.run_loader_stage)"):
             self.assertIn(token, smoke)
 
     def test_negative_cases_cover_optional_files(self):

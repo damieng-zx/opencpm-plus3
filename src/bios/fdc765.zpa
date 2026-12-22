@@ -1392,7 +1392,7 @@ fdc_result:
     cp 0x80                    ; ST0 bits 7:6 >= 10 = real failure
     jr nc, fdc_error
     ld a, b                    ; ST1
-    and 0x3B                   ; DE, OR, ND, NW, MA (EN is normal)
+    and 0x37                   ; DE, OR, ND, NW, MA (EN is normal)
     jr nz, fdc_error
 
     xor a                      ; Z = success
@@ -1485,7 +1485,7 @@ fdc_format_track:
     cp 0x80
     jr nc, .fmt_data
     ld a, b
-    and 0x3B                   ; DE, OR, ND, NW, MA
+    and 0x37                   ; DE, OR, ND, NW, MA
     jr nz, .fmt_data
     xor a                      ; success, Z
     ret

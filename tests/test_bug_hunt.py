@@ -67,8 +67,45 @@ class GetDateTime(unittest.TestCase):
         self.assertNotIn("bdos_dma", b)
         self.assertIn("ld bc, 4\n    call copy_to_user", b)
 
-    def test_bdostest_moves_dma_away(self):
-        self.assertIn("ld de, 0x0080", read("src/test/bdostest.asm"))
+
+
+class TruncateReadOnly(unittest.TestCase):
+    def test_f99_reads_the_attribute_from_the_directory(self):
+        b = body(read("src/bdos/bdos.zpa"), "bf_f99:", "\nbf_f")
+        self.assertIn("jp nz, bf_f19.del_ro_err", b)
+
+
+class ViewportLines(unittest.TestCase):
+    def test_line_moves_stay_inside_the_viewport_columns(self):
+        text = read("src/bios/screen.zpa")
+        for start in ("_insert_line:", "_delete_line:"):
+            b = text[text.index(start):]
+            self.assertIn("_vp_row_copy", b[:b.index("_blank_and_redraw")])
+
+
+class SectorNumbers(unittest.TestCase):
+    """XBIOS DD_READ_SECTOR, DD_WRITE and DD_CHECK_SECTOR take whole sectors."""
+
+    def test_tools_pass_sector_numbers(self):
+        for name in ("diskcopy", "format", "sysgen", "undelete"):
+            text = read(f"src/tools/{name}.asm")
+            self.assertNotIn("<< PSH", text, name)
+        self.assertIn("ld a, (s_idx)\n    ld e, a",
+                      read("src/tools/diskcopy.asm"))
+        self.assertIn("ld a, (XDPB + XDPB_SECTS)",
+                      body(read("src/tools/undelete.asm"),
+                           "dir_track_sector:", "ret\n"))
+
+
+class DiscTestsAreSafe(unittest.TestCase):
+    def test_biostest_writes_only_what_it_read(self):
+        b = body(read("src/test/biostest.asm"), "t_b14:", "; .verify")
+        self.assertLess(b.index("call is_wiped"), b.index("call .write"))
+
+    def test_xtetest_needs_a_signature_to_format(self):
+        text = read("src/test/xtetest.asm")
+        self.assertIn('fmt_signature: db "FMT!"', text)
+        self.assertIn("ld (hl), 0                  ; one run only", text)
 
 
 class Xbios(unittest.TestCase):

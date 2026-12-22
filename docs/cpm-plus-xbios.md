@@ -43,9 +43,9 @@ TE entries are `0x00BF` (`TE_ASK`), `0x00C2` (`TE_RESET`), `0x00C5`
 |----|------|-------|--------|
 | `0x80` | `DD_INIT` | - | Reset the disc driver to defaults and turn the motor off. |
 | `0x83` | `DD_SETUP` | HL = 7-byte parameter block in common memory | Applies the motor-off timeout (100 ms units, 0 = never) and sends the uPD765A SPECIFY command with the step/head timings.  The motor-on timeout and write-current-off time are stored in the block but not otherwise used. |
-| `0x86` | `DD_READ_SECTOR` | B = CP/M bank, C = unit, D = logical track, E = logical sector, HL = destination, IX = XDPB | Reads one 512-byte sector.  Carry set OK; carry clear + A = error.  Only bank 1 (TPA) is accepted, and C must be physical unit 0 or 1. |
-| `0x89` | `DD_WRITE` | B = CP/M bank, C = unit, D = logical track, E = logical sector, HL = source, IX = XDPB | Writes one 512-byte sector.  Carry set OK; carry clear + A = error (1 = write protected).  Only bank 1 (TPA) is accepted, and C must be physical unit 0 or 1. |
-| `0x8C` | `DD_CHECK_SECTOR` | B = CP/M bank, C = unit, D = logical track, E = logical sector, HL = compare buffer, IX = XDPB | Reads the sector and compares it with the buffer.  Carry set + Z set if equal, carry set + Z clear if different, carry clear + A = error.  Bank 1 only; C = 0 or 1. |
+| `0x86` | `DD_READ_SECTOR` | B = CP/M bank, C = unit, D = logical track, E = sector from 0, HL = destination, IX = XDPB | Reads one 512-byte sector.  Carry set OK; carry clear + A = error.  Only bank 1 (TPA) is accepted, and C must be physical unit 0 or 1. |
+| `0x89` | `DD_WRITE` | B = CP/M bank, C = unit, D = logical track, E = sector from 0, HL = source, IX = XDPB | Writes one 512-byte sector.  Carry set OK; carry clear + A = error (1 = write protected).  Only bank 1 (TPA) is accepted, and C must be physical unit 0 or 1. |
+| `0x8C` | `DD_CHECK_SECTOR` | B = CP/M bank, C = unit, D = logical track, E = sector from 0, HL = compare buffer, IX = XDPB | Reads the sector and compares it with the buffer.  Carry set + Z set if equal, carry set + Z clear if different, carry clear + A = error.  Bank 1 only; C = 0 or 1. |
 | `0x8F` | `DD_FORMAT` | B = CP/M bank, C = unit, D = logical track, E = filler, HL = header table (track, head, sector, size), IX = XDPB | Formats one track with the uPD765A FORMAT TRACK command.  Carry set OK; carry clear + A = error.  Only bank 1 (TPA) is accepted, and C must be physical unit 0 or 1.  The CHRN table is staged in the FDC deblock buffer, so up to 32 sectors per track are supported (the XDPB's sector count is clamped to 32). |
 | `0x92` | `DD_LOGIN` | C = unit, IX = destination XDPB in common memory | Re-detects the format of unit C (0 or 1), copies that drive's XDPB, and returns carry set + A = disc type, DE = ALV size, HL = hash-table size; carry clear + A = error. |
 | `0x95` | `DD_SEL_FORMAT` | A = format 0-3, IX = destination XDPB in common memory | Carry set + A = format, or carry clear + A = 6 (bad format).  Loads one of the four standard XDPB templates. |
@@ -85,6 +85,10 @@ the disc calls above are implemented: phase 1 (`DD_INIT`, `DD_SETUP`,
 `DD_OFF_MOTOR`, `DD_L_SEEK`) and phase 2 (`DD_LOGIN`, `DD_READ_SECTOR`,
 `DD_WRITE`, `DD_CHECK_SECTOR`, `DD_FORMAT`, `DD_L_DPB`, `DD_L_XDPB`,
 `DD_L_READ`, `DD_L_WRITE`).
+
+`DD_READ_SECTOR`, `DD_WRITE` and `DD_CHECK_SECTOR` count whole 512-byte
+sectors: E runs from 0 to the XDPB's sector count less one, and the driver
+adds the XDPB's first sector number.  It is not a 128-byte record number.
 
 Still unimplemented: the serial calls (`CD_SA_*`) and `FIND_FID`.  Unknown
 IDs return `A = 0xFF`.
@@ -159,10 +163,11 @@ round-trip and leaves `5Ah` in the bottom-right attribute cell (bank 5,
 plane, so the smoke runner searches all of `5800h`-`5AFFh`.  `8.DISK` runs the phase-1 disc calls and verifies the standard
 XDPB template, the motor/seek path and the `DD_READ_ID` result buffer.
 `9.RW` exercises `DD_LOGIN`, `DD_READ_SECTOR`, `DD_WRITE` and
-`DD_CHECK_SECTOR` against the boot sector (writing the same data back).
+`DD_CHECK_SECTOR` against the boot sector (writing the same data back) and
+the last sector of track 0 (changed, checked and put back).
 `10.FMT` is an optional destructive `DD_FORMAT` test: it runs only when
-the harness sets the `DC00h` magic byte, formats track 39 and checks the
-`0xE5` fill.  The smoke runner does this on a scratch image.  Tests 11-18
+the harness puts the signature `FMT!` at `DC00h`, formats track 39 and
+checks the `0xA7` fill.  The smoke runner does this on a scratch image.  Tests 11-18
 cover `DD_SETUP`, `DD_L_DPB`, `DD_L_XDPB`, `DD_L_READ`, `DD_L_WRITE`,
 `KM_SET_SPEED`, `KM_KT_PUT` and `KM_KT_GET`.  Test 19 remaps the Z key to
 `Q` with `KM_SET_KEY` and waits for the harness to press Z, so the whole
@@ -172,8 +177,9 @@ expansion string with `KM_SET_EXPAND` and checks the invalid-token and
 over-long rejections.  Test 31 holds a key at delay 1/rate 1 and again at
 delay 250, requiring several repeats in the first case and exactly one
 character in the second, so the stored timings are proven to drive the
-scanner.  Test 32 checks the `DD_FORMAT` argument guards that return before
-any FDC access: an XDPB below `C000h` (A=9) and the unfitted unit 1 (A=0).
+scanner.  Test 32 checks the argument guards of `DD_FORMAT` and the
+three sector calls that return before any FDC access: a bank other than 1
+and an XDPB below `C000h` (A=9), and unit 2 (A=0).
 The destructive test 10 also writes two sectors with one `DD_L_WRITE`
 WRITE DATA MULTIPLE command on the freshly formatted track and compares
 both halves read back with `DD_L_READ`.

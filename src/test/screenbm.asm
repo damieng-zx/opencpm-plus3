@@ -41,7 +41,8 @@
 ;   A>SCREENBM 2    scroll   640 line feeds from the bottom row
 ;   A>SCREENBM 3    clear    40 x ESC E (the documented clear-viewport)
 ;   A>SCREENBM 4    cursor   2000 x ESC Y (row 20, column 5)
-;   A>SCREENBM 5    page     4 pages of full-screen text, CR/LF per row
+;   A>SCREENBM 5    page     4 pages of full-screen text; rows end by
+;                           wrapping, so it is phase 1 at half the length
 ;   A>SCREENBM 6    call     2000 x BDOS function 2 with 01h, which both
 ;                           systems document as an ignored control code --
 ;                           the per-call cost with no rendering at all
@@ -141,7 +142,7 @@ usage:
     jp exit
 
 ; ==========================================================================
-; Run all five phases back to back, so the harness can time them from one
+; Run all nine phases back to back, so the harness can time them from one
 ; program launch and never has to round-trip through the CCP.
 ; ==========================================================================
 run_all:
@@ -476,6 +477,7 @@ phase_flip:
     or l
     jr nz, .loop
     call end_8
+    call paging_off                 ; as phase 7 leaves it, and as it was
     ld e, ESC
     call cout
     ld e, 'y'
@@ -509,7 +511,7 @@ paging_on:
     jp cout
 
 ; ==========================================================================
-; 8. Erase — ESC K from column 0, so a whole 51-cell row is cleared
+; 9. Erase — ESC K from column 0, so a whole 51-cell row is cleared
 ; ==========================================================================
 phase_erase:
     call normalise
@@ -581,36 +583,6 @@ cursor_20_5:                        ; ESC Y, row+32, column+32
     ld e, 5 + 32
     jp cout
 
-cup_0_79:                           ; ESC Y, row 0, column 79
-    ld e, ESC
-    call cout
-    ld e, 'Y'
-    call cout
-    ld e, 0 + 32
-    call cout
-    ld e, 79 + 32
-    jp cout
-
-cup_0_0:                            ; ESC Y, row 0, column 0
-    ld e, ESC
-    call cout
-    ld e, 'Y'
-    call cout
-    ld e, 0 + 32
-    call cout
-    ld e, 0 + 32
-    jp cout
-
-cup_0_60:                           ; ESC Y, row 0, column 60
-    ld e, ESC
-    call cout
-    ld e, 'Y'
-    call cout
-    ld e, 0 + 32
-    call cout
-    ld e, 60 + 32
-    jp cout
-
 erase_eol:                          ; ESC K
     ld e, ESC
     call cout
@@ -644,10 +616,8 @@ pages:        dw 0
 reps:         dw 0
 cols:         dw 0
 rows:         db 0
-rowarg:       db 0
-rowidx:       db 0
 
-msg_usage:  db 13, 10, 'SCREENBM <0-5>', 13, 10, '$'
+msg_usage:  db 13, 10, 'SCREENBM <0-9>', 13, 10, '$'
 msg_glyphs: db 13, 10, 'BM GLYPHS 1', 13, 10, '$'
 msg_scroll: db 13, 10, 'BM SCROLL 2', 13, 10, '$'
 msg_clear:  db 13, 10, 'BM CLEAR 3', 13, 10, '$'

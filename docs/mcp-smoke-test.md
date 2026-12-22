@@ -36,17 +36,15 @@ scroll are covered by `TERMTEST` below),
 `SCR_RUN_ROUTINE`, plus the disc calls (`DD_INIT`, `DD_SETUP`,
 `DD_LOGIN`, `DD_SEL_FORMAT`, `DD_READ_ID`, `DD_READ_SECTOR`, `DD_WRITE`,
 `DD_CHECK_SECTOR`, `DD_FORMAT`, motor on/off/timeout, `DD_L_SEEK`).  The
-runner requires `7.RUN..OK`, `8.DISK..OK`, `9.RW..OK`,
-`11.SETUP..OK`, `12.DPB..OK`, `13.XDPB..OK`, `14.LREAD..OK`,
-`15.LWRITE..OK`, `16.KMSPD..OK`, `17.KTPUT..OK`, `18.KTGET..OK`,
-`19.KTAB..OK`, `19.CAPS..OK`, `20.EXP..OK`, `21.CDVER..OK`, `22.CDINFO..OK`, `23.DRIVESTAT..OK`, `24.KTWRAP..OK`,
-`25.SETKEY..OK`, `26.EXPMAX..OK`, `27.KMZERO..OK`, `28.LREADX..OK`, `29.BADSPEC..OK`, `30.SETUPX..OK`,
-`31.KREPEAT..OK`, `32.FMTBAD..OK`, `33.VIEWPORT..OK`, the `5Ah` marker somewhere in the screen
-attribute plane (bank 5, `5800h`-`5AFFh`)
+runner requires an `OK` line for every test, `Failures: 00`, the `5Ah`
+marker somewhere in the screen attribute plane (bank 5, `5800h`-`5AFFh`)
 and the `D100h` input-pass-through flag.  It also checks
-that `DD_SETUP` produced the edge values above and then the restored
-defaults `motor_off_ticks=250`, `fdc_spec1=4Fh`, `fdc_spec2=05h`.  It then boots a scratch copy, sets the `DC00h` magic
-byte, runs `XTETEST` again, requires `10.FMT..OK` and checks the formatted
+that `DD_SETUP` produced the defaults `motor_off_ticks=250`,
+`fdc_spec1=4Fh`, `fdc_spec2=05h` and then the edge values below.  After the
+program ends, the fonts, key table, key timings, disc timings, console mode
+and track 0 of the disc must be what they were before it.  The runner then
+boots a scratch copy, puts the signature `FMT!` at `DC00h`, runs `XTETEST`
+again, requires `10.FMT..OK` and checks all nine sectors of the formatted
 track with `sector_read`.
 
 It then formats a disc for every `FORMAT` layout.  A 180K SS/40-track disc
@@ -329,11 +327,13 @@ must report no match.  `UNDELETE DUMP.COM R` plus `Y` must report
 *run* with `DUMP DUMP.COM` and must actually dump its own code, which proves
 the executable survived the round trip rather than just the directory entry.
 
-`CRC.COM` is checked against the host, not against itself: `CRC SMOKE.TXT`
-must print a value equal to `zlib.crc32` of the file's `RC * 128` bytes as
+`CRC.COM` is checked against the host, not against itself: every value it
+prints must equal `zlib.crc32` of the file's `RC * 128` bytes as
 they sit on the image, so the tool and the standard are cross-checked rather
-than agreeing by construction. `CRC *.COM` must hash every match (the output
-is checked for `CRC.COM`, `DUMP.COM` and `STAT.COM`), and a bare `CRC` must
+than agreeing by construction. `CRC SMOKE.TXT` is a single record and
+`CRC DISKTEST.COM` is longer than the tool's 8K buffer. `CRC *.COM` must hash
+every match (every line left on the screen is compared, and `CRC.COM`,
+`DUMP.COM` and `STAT.COM` must be among them), and a bare `CRC` must
 print its usage. The strongest check is incidental: `PMAUTOAE.COM`'s line
 reads `45EB98C6`, which is the CRC-32 `tools/fetch_pmautoae.py` verifies the
 download against, so a real 31 KB third-party binary agrees with an
@@ -399,11 +399,11 @@ distribution image deliberately leaves them out.
 | Program | Covers |
 |---|---|
 | `BDOSTEST` | BDOS functions F1-F37, F98, F104/F105, F107, F111/F112 and F152, one line of output per call; blocking console calls are skipped unless input is pending |
-| `BIOSTEST` | Direct calls through the visible BIOS jump table (fn 2, 4-26, 28-29), including a boot-track read/write/read-back and TPA `MOVE`/`XMOVE` |
-| `CHAINTST` | BDOS F47 chains to `SCREEN` through the command tail at 0080h; the program must not return |
+| `BIOSTEST` | Direct calls through the visible BIOS jump table (fn 2, 4-26, 28-29), each judged by its effect: `HOME`, `SETTRK`, `SETSEC` and `SETDMA` by what the next `READ` delivers, `WRITE` by changing a record and reading it back, `XMOVE` in both directions |
+| `CHAINTST` | BDOS F47 chains to `SCREEN` through the command tail at 0080h; the program must not return.  `CHAINTST ARG` chains to a command with an argument, `CHAINTST KEEP` hands over drive C: and user 3 with F47's flag and `CHAINTST DROP` leaves the CCP on its own |
 | `SYSTEST` | Stack balance, `MOVE`, the clock, page zero, TAB stops and F110 delimiters |
-| `DISKTEST` | File, directory, extent and SCB behaviour, T1-T30; T30 is the 16-bit block test and only runs on a 2K-block disk |
-| `REGTEST` | BDOS result registers: B = H across F12, F2, F25, F13 and F15 with D (the high byte of DE), IX and IY preserved; then A = L, B = H and, for 8-bit results, H = 0 across 21 calls from F2 to F152 |
+| `DISKTEST` | File, directory, extent and SCB behaviour, T1-T31; T30 is the 16-bit block test and only runs on a 2K-block disk |
+| `REGTEST` | BDOS result registers: B = H across F12, F2, F25, F13 and F15 with D (the high byte of DE), IX and IY preserved; then A = L, B = H, for 8-bit results H = 0, and C, DE, IX and IY preserved, across 41 functions from F2 to F152 |
 | `XTETEST` | The XBIOS terminal, disc and keyboard calls through `USERF`, including ink/border/speed, `SCR_RUN_ROUTINE`, `DD_*` and `KM_*` |
 | `TERMTEST` | All screen modes and terminal escapes: cursor/erase/edit sequences, 32/51-column glyph rendering, status line and the 24x80 page flip (self-checked; the bitmaps are checked by the runner) |
 | `FONTTEST` | Interactive character-set proof sheet: ASCII, line drawing (full-screen frame, single/double junction tables, T pieces, stubs), accented words, symbols, maths and control codes; `N`/`P`/`1`-`6`/`W`/`R`/`Q`, and the same pages at 32, 51 and 64 columns (every printable code 20-FF at each width) |
@@ -614,7 +614,9 @@ type "XTETEST`enter`"
 run 1200
 ```
 
-Require `7.RUN..OK`, `8.DISK..OK`, `9.RW..OK` and `DONE`, with no `FAIL`.
+Press the keys it asks for: Z, CAPS+X, then A and B held for a second each.
+Require `Failures: 00` and `DONE`, with no `FAIL`.  It refuses to run in
+24x80 or with less than a full TPA (it uses memory up to `EFFFh`).
 `XTETEST` calls every implemented TE entry through `USERF`: `TE_ASK`
 reports `51x24`, `TE_RESET` clears, the ink/border tests change the
 palette, and `TE_SET_SPEED` is accepted.  Test 4 disables then enables the
@@ -636,23 +638,29 @@ fonts before sending the keyboard input for test 19.
 
 Test 8 runs the phase-1 disc calls: it loads the standard XDPB template to
 `D200h`, spins the motor up, seeks track 0, reads the first sector ID and
-checks the result buffer, then stops the motor.  It also verifies that
-`DD_L_ON_MOTOR` and `DD_L_T_OFF_MOTOR` preserve AF/BC/DE/HL.
+checks the result buffer, then stops the motor.  `DD_L_SEEK` goes out to
+track 5 and back, and a raw READ ID must name the track each time.  It also
+verifies that `DD_L_ON_MOTOR` and `DD_L_T_OFF_MOTOR` preserve every
+register.
 
 Test 9 runs `DD_LOGIN` (checking the returned disc type, ALV and hash
 sizes), reads the boot sector with `DD_READ_SECTOR`, writes it back
 unchanged with `DD_WRITE`, and checks `DD_CHECK_SECTOR` reports both equal
-and different buffers correctly.  It also confirms `DD_FORMAT` rejects an
-unsupported bank without formatting.
+and different buffers correctly.  It then complements the last sector of
+track 0, which no boot code uses, reads it back and restores it; sector 1,
+read in between, must differ from sector 0.  Buffers are wiped before each
+read, so a call that transfers nothing cannot pass.  It also confirms
+`DD_FORMAT` rejects an unsupported bank without formatting.
 
 Test 10 is the destructive format check.  It only runs when the harness
-sets the `DC00h` magic byte.  It builds a standard 9-sector header table at
-`D500h`, formats track 39 with filler `E5h`, reads the track back and
+puts the signature `FMT!` at `DC00h`, which the program clears at once so
+that a second run cannot format.  It builds a standard 9-sector header table
+at `D500h`, formats track 39 with filler `A7h`, reads the track back and
 checks the data area, then reads the sector ID.  It then copies the XDPB,
 sets 8 sectors/track, formats track 38 with an 8-entry header at `D520h`,
-checks `READ ID` never reports sector 9, probes record 32 (the missing ninth
-physical sector's first record) and requires that read to fail instead of
-wrapping onto sector 1, then reads the eighth sector back.  The probe stays
+checks `READ ID` never reports sector 9, asks for the missing ninth sector
+and requires that read to fail instead of wrapping onto sector 1, then reads
+the eighth sector back.  The probe stays
 on the freshly formatted track inside the normal 42/80-track geometry; it
 never seeks past the disc.  The smoke runner clears the FDC log after this
 scratch test so the deliberate error is not mistaken for a real retry.
@@ -674,13 +682,16 @@ EXM=0, DSM=174, DRM=63, AL0=C0h, AL1=00h, CKS=16, OFF=1, PSH=2, PHM=3.
 Test 13 runs `DD_L_XDPB` with the same spec and checks the 27-byte XDPB at
 `D820h`, including the extension: sides=0, tracks=40, sectors=9, first
 sector=1, sector size=512, gap1=42, gap2=82, flags=60h, freeze=00h.
+It also checks the track count and first sector number of the four
+`DD_SEL_FORMAT` templates.
 
 Test 14 drives `DD_L_READ` directly: a READ ID command returns seven
 result bytes with a valid R, and a READ DATA command reads the boot sector
-into `D300h` and returns a clean result phase.
+into `D300h` and returns a clean result phase.  Sector 2 read this way must
+match `DD_READ_SECTOR` with E = 1.
 
-Test 15 uses `DD_L_WRITE` with WRITE DATA to write the same boot sector
-back unchanged, then re-reads it with `DD_L_READ` and checks the prefix.
+Test 15 uses `DD_L_WRITE` with WRITE DATA to complement sector 9 of track
+0, re-reads it with `DD_L_READ`, compares it and puts it back.
 
 Test 16 calls `KM_SET_SPEED` with H=10, L=5 (exercising the setter), then
 test 27 sets 0/0: the runner checks both stored words are 256 scans, the
@@ -695,18 +706,22 @@ exactly one character: the start-up delay outlasts the hold, so a repeat
 that ignored the stored timings would fail the second half.  It leaves 0/0
 in place so the test-27 read-back still sees 256.
 
-Test 32 checks the two remaining `DD_FORMAT` guards: an XDPB below `C000h`
-(bank 1 still) and an unfitted unit.  Both return before any FDC access, so
-the boot disk is untouched: A=9 with carry clear for the low XDPB, A=0 for
-unit 2 (units 0 and 1 are the two FDC drives the disc calls address).  Bank
-0 is already covered by test 9.
+Test 28 reads two sectors with one raw READ DATA command, checks that bank 0
+transfers nothing, and asks for a sector that is not on the track: the raw
+call must still return its result bytes and `DD_READ_SECTOR` must report
+error 3.  The runner allows for that one
+sector ID in the FDC log.
+
+Test 32 checks the argument guards of `DD_FORMAT`, `DD_READ_SECTOR`,
+`DD_WRITE` and `DD_CHECK_SECTOR`.  All return before any FDC access, so
+the boot disk is untouched: A=9 with carry clear for an XDPB below `C000h`
+or a bank other than 1, A=0 for unit 2 (units 0 and 1 are the two FDC drives
+the disc calls address).  An unknown entry must return `FFh`.
 
 Test 17 calls `KM_KT_PUT` twice (shift 08h/key 2Bh, then 00h/1Fh) and
 verifies BC survives.  Test 18 then drains both with `KM_KT_GET`, checks
 the returned shift/key pairs, that an empty queue returns carry clear, and
 that DE/HL survive the call.
-The smoke runner checks the queued bytes `08 2B 00 1F`, `kbd_token_count=0`
-and `kbd_token_head=2`.
 
 Test 19 remaps the Z key (raw key 1) to `Q` in the normal translation table
 with `KM_SET_KEY`, prints `19.KTAB..` and polls the keyboard without echo
@@ -730,7 +745,8 @@ version 0.9; 1.0 on Locomotive's), `CD_INFO` (A = `FFh` or 0 as unit 1's drive s
 `DD_DRIVE_STATUS` (unit 0 ready/track 0 with the head bit, unit 1 not
 fitted, B/DE preserved).  Test 24 fills the key queue to 16, checks the
 17th token is dropped, drains it in order, then runs 20 put/get cycles to
-exercise head/tail wrap; the runner checks count 0 and head/tail 6.
+exercise head/tail wrap; the runner checks count 0 and that head and tail
+have moved on by 38 places, 6 round the 16-entry ring.
 
 Test 25 sets `KM_SET_KEY` entries in the CAPS, SYMB and EXTEND tables
 (single and combined masks), then checks that an invalid key number (40)
@@ -745,8 +761,9 @@ at `A9A0h + 30*32`.
 
 Test 33 parks the cursor with `ESC Y`, sets a 4x10 viewport at (2,3) with
 `ESC X`, and calls `TE_ASK`: it must report `B=2 C=3 D=3 E=9` with the
-cursor clamped into the rectangle (`H=L=0`).  It then restores the
-full-screen viewport with `ESC X 0 0 23 50` and prints `33.VIEWPORT..OK`.
+cursor clamped into the rectangle (`H=L=0`).  It restores the
+full-screen viewport with `ESC X 0 0 23 50` before it judges or prints
+anything.
 The viewport state lives in bank 6 (`A73A-A73F`), and the loader stages
 the screen row-address table at `A890` so it costs no image space.
 
@@ -765,7 +782,8 @@ the widths (`ESC 3 0/1/2`, `ESC y`), page mode (`ESC 4`, and `ESC 3`
 cancelling it), the status line (`ESC 0/1`, `TE_STL_ASK` and the 23-row
 viewport; the row's `HH:MM` clock is checked by the runner, below),
 wrapping (`ESC v/w`), the erase/edit sequences (`ESC E`, `J`,
-`K`, `d`, `l`, `o`, `L`, `M`, `N`, `I`) and 24x80 (`ESC x/y`, `TE_ASK`
+`K`, `d`, `l`, `o`, `L`, `M`, `N`, `I`; `L`, `M` and a line feed on the last
+row also inside a narrow viewport) and 24x80 (`ESC x/y`, `TE_ASK`
 width 80, `LG_BUF` writes, auto-flip and the visible-window mapping).
 An F9 string crosses the right edge and returns to column zero. An F111
 block backs up into the overlap after crossing the edge. The checks cover
@@ -839,11 +857,15 @@ type "DISKTEST`enter`"
 run 3000
 ```
 
-Require every line from `T1 Search PASS` through `T29 F99 truncate PASS`
-and `All tests done.` in `char_buffer`.  T10 (`F46 free space`) is a real
+Require every line from `T1 Search PASS` through `T31 F99 extents PASS`
+(`T30` shows `SKIP` unless B: has 2K blocks) and `All tests done.` in `char_buffer`.  T10 (`F46 free space`) is a real
 accounting check, not a stub: the count is non-zero, drops by 8 records
 after writing one 1K block, and returns to its original value once the
 file is deleted.
+
+T31 cuts a file of 200 records with F99 inside its second extent and then
+inside its first, which must remove the second extent's directory entry.  A
+read-only file and a missing one are refused.
 
 T23/T27/T28 cover the F44 multi-sector path: T23 reads four records of
 `CPM3.SYS` in one `F20` (count 4, H=0) and compares them with four
@@ -884,9 +906,10 @@ ones.
 `bios_visible` wrappers rather than the BDOS: `CONST`, `CONOUT`, `LIST`,
 `AUXOUT`/`AUXIN`, `HOME`, `SELDSK`, `SETTRK`/`SETSEC`/`SETDMA`, `READ`,
 `WRITE`, the status stubs, `SECTRN`, `DEVTBL`/`DEVINIT`/`DRVTBL`, `MULTIO`,
-`FLUSH`, `MOVE`/`XMOVE` and `SETBNK`.  The disc test reads the boot-track
-record, writes the same bytes back, re-reads it into a second buffer and
-compares, so the system disc is not changed.  `BOOT`/`WBOOT`, blocking
+`FLUSH`, `MOVE`/`XMOVE` and `SETBNK`.  The disc test complements the last
+record of track 0, which no boot code uses, reads it back and restores it;
+nothing is written unless it could be read first.  The runner compares the
+whole track before and after.  `BOOT`/`WBOOT`, blocking
 `CONIN`, `BNKSEL` and the XBIOS `USERF` entry are deliberately not called.
 The runner requires every `Bnn name : PASS` line and `BIOS DONE`.
 
@@ -895,7 +918,9 @@ The runner requires every `Bnn name : PASS` line and `BIOS DONE`.
 tail instead of prompting, so `CHAINTEST START` is followed by
 `Mode: 51 columns` and a fresh `A>` without `CHAINTEST RETURNED`.
 
-`fdc_log` must stay retry-free.  A `FAIL` on T4 usually means the directory
+The runner reads `fdc_log` after every group of checks and fails on a sector
+that was not found, a refused write or an invalid command.  Retries show as
+repeated "not found" lines; `fdc_log` must stay free of them.  A `FAIL` on T4 usually means the directory
 cache key/sector was corrupted; a `FAIL` on T11 means an extent's RC/alloc
 was not flushed.
 

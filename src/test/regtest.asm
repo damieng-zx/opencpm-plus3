@@ -16,9 +16,12 @@
 ;
 ; Part 2 calls a table of functions and checks the result registers:
 ;
-;   F011:B+L+H+           B: B = H, L: A = L, H: H = 0 for a function whose
-;                         result is one byte ('.' for a 16-bit result);
-;                         four to a line
+;   F011:B+L+H+K+         B: B = H, L: A = L, H: H = 0 for a function whose
+;                         result is one byte ('.' for a 16-bit result),
+;                         K: C, DE, IX and IY kept, which only this BDOS
+;                         promises; three to a line
+;
+; The files it opens are CPM3.SYS, read only, and one that does not exist.
 ;
 ; A stray H on an 8-bit result is what BDS C programs see as a non-zero
 ; result (USQ reads F11 as a key always pending).  tools/zx84_regtest.py
@@ -210,9 +213,14 @@ prep_fcb:
 
 ; ============================================================
 ; Part 2: result registers.  Each ba_table entry is the function, the
-; result kind (0 = 16-bit, 1 = 8-bit) and DE.
+; result kind (0 = 16-bit, 1 = 8-bit) and DE.  It runs in error mode FFh, so a
+; failing file call returns its result here instead of ending the program.
 ; ============================================================
 ba_tests:
+    ld e, 0xFF
+    ld c, 45
+    call BDOS
+    call prep_fcb               ; the F15 entry opens CPM3.SYS again
     ld hl, ba_table
 .next:
     ld a, (hl)
@@ -228,23 +236,52 @@ ba_tests:
     ld d, (hl)
     inc hl
     push hl
+    ld (ba_de), de
     ld a, (ba_func)
     ld c, a
     ld b, 0x12                  ; must come back as H, not as this
+    ld ix, 0xBEEF
+    ld iy, 0xCAFE
     call BDOS
     ld (ba_hl), hl
     ld (ba_a), a
     ld a, b
     ld (ba_b), a
+    ld a, (ba_func)
+    xor c
+    ld (ba_kept), a             ; any bit left set = a register changed
+    ld hl, (ba_de)
+    call ba_differ
+    push ix
+    pop de
+    ld hl, 0xBEEF
+    call ba_differ
+    push iy
+    pop de
+    ld hl, 0xCAFE
+    call ba_differ
     call ba_report
     pop hl
     jr .next
 .end:
+    ld e, 0                     ; the default error mode again
+    ld c, 45
+    call BDOS
     ld de, msg_crlf
-    jr pstr
+    jp pstr
 
-; ba_report: print "Fnnn:B?L?H? " for the call just made, a new line
-; after every fourth
+; ba_differ: note in ba_kept whether HL and DE differ
+ba_differ:
+    or a
+    sbc hl, de
+    ld a, (ba_kept)
+    or h
+    or l
+    ld (ba_kept), a
+    ret
+
+; ba_report: print "Fnnn:B?L?H?K? " for the call just made, a new line
+; after every third
 ba_report:
     ld de, msg_ba_f
     call pstr
@@ -275,13 +312,19 @@ ba_report:
 .put:
     call putch
 .eol:
+    ld de, msg_ba_k
+    call pstr
+    ld a, (ba_kept)
+    or a
+    call mark
     ld a, ' '
     call putch
     ld hl, ba_col
     inc (hl)
     ld a, (hl)
-    and 3
+    cp 3
     ret nz
+    ld (hl), 0
     ld de, msg_crlf
     jp pstr
 
@@ -329,6 +372,8 @@ ba_kind: DB 0
 ba_a:    DB 0
 ba_b:    DB 0
 ba_hl:   DW 0
+ba_de:   DW 0
+ba_kept: DB 0
 ba_col:  DB 0
 
 ; Function, kind (0 = 16-bit result, 1 = 8-bit), DE
@@ -351,10 +396,32 @@ ba_table:
     DW 0                        ; F12 version
     DB 13, 1
     DW 0                        ; F13 reset disks
+    DB 14, 0
+    DW 99                       ; F14 refuses a drive past P: (H = error 4)
     DB 17, 1
-    DW 0x005C                   ; F17 search first (CPM3.SYS from part 1)
+    DW 0x005C                   ; F17 search first (CPM3.SYS)
     DB 18, 1
     DW 0x005C                   ; F18 search next
+    DB 15, 1
+    DW 0x005C                   ; F15 open it
+    DB 20, 1
+    DW 0x005C                   ; F20 read a record
+    DB 33, 1
+    DW 0x005C                   ; F33 read record 0
+    DB 36, 1
+    DW 0x005C                   ; F36 set random record
+    DB 35, 1
+    DW 0x005C                   ; F35 file size
+    DB 16, 1
+    DW 0x005C                   ; F16 close it
+    DB 15, 1
+    DW ba_none                  ; F15, F19, F23 and F30 on a missing file
+    DB 19, 1
+    DW ba_none
+    DB 23, 1
+    DW ba_none
+    DB 30, 1
+    DW ba_none
     DB 24, 0
     DW 0                        ; F24 login vector
     DB 25, 1
@@ -373,10 +440,40 @@ ba_table:
     DW 0                        ; F37 reset no drives
     DB 44, 1
     DW 1                        ; F44 multi-sector count 1
+    DB 45, 1
+    DW 0x00FF                   ; F45 error mode, as it already is
+    DB 46, 1
+    DW 0                        ; F46 free space, into the DMA buffer
+    DB 48, 1
+    DW 0                        ; F48 flush buffers
+    DB 49, 0
+    DW ba_scb                   ; F49 get an SCB word
+    DB 98, 1
+    DW 0                        ; F98 clean up disc
+    ; F105 is not here: it returns the seconds in A and the day in HL.
+    DB 107, 1
+    DW ba_dat                   ; F107 serial number
+    DB 108, 0
+    DW 0xFFFF                   ; F108 get return code
+    DB 109, 0
+    DW 0xFFFF                   ; F109 get console mode
+    DB 110, 1
+    DW 0xFFFF                   ; F110 get delimiter
+    DB 111, 1
+    DW ba_ccb                   ; F111 print a block, of no characters
+    DB 112, 1
+    DW ba_ccb                   ; F112 list the same block
     DB 152, 0
     DW ba_pfcb                  ; F152 parse filename
     DB 0
 
+ba_none: DB 0, "NOSUCH  $$$"
+         DS 4
+         DB 0, "NOSUCH2 $$$"
+         DS 8
+ba_scb:  DB 0x1A, 0, 0, 0       ; console width and page
+ba_dat:  DS 6
+ba_ccb:  DW msg_ba_f9, 0
 ba_pfcb: DW ba_name, ba_fcb
 ba_name: DB "A:REGTEST.COM", 0
 ba_fcb:  DS 36
@@ -385,6 +482,7 @@ msg_ba_f:  DB "F$"
 msg_ba_b:  DB ":B$"
 msg_ba_l:  DB "L$"
 msg_ba_h:  DB "H$"
+msg_ba_k:  DB "K$"
 msg_ba_f9: DB "$"
 msg_crlf:  DB 0Dh, 0Ah, '$'
 
@@ -395,7 +493,7 @@ msg_crlf:  DB 0Dh, 0Ah, '$'
 msg_header:
     DB 0Dh, 0Ah
     DB "REGTEST: BDOS registers", 0Dh, 0Ah
-    DB "(B+ = B is H; + = preserved, - = wrong)", 0Dh, 0Ah
+    DB "(B+ = B is H; + = right, - = wrong)", 0Dh, 0Ah
     DB '$'
 
 out_f12: DB "F12: B. D. X. Y.", 0Dh, 0Ah, '$'

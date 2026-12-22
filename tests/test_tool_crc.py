@@ -73,7 +73,9 @@ class CrcSmokeAssertsAgainstZlib(unittest.TestCase):
         self.assertIn("import zlib", smoke)
         self.assertIn("zlib.crc32(records)", smoke)
         # The image reader supplies the records, including final padding.
-        self.assertIn('records = image.read_cpm_file("SMOKE.TXT", user=0)', smoke)
+        self.assertIn('records = image.read_cpm_file(name, user=0)', smoke)
+        # A file longer than CRC.COM's buffer, for the whole-page loop.
+        self.assertIn('check("DISKTEST.COM")', smoke)
 
 
 class Crc32Arithmetic(unittest.TestCase):
