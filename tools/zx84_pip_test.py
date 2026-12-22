@@ -130,7 +130,7 @@ class Pip(unittest.TestCase):
         for _ in range(12):
             if self.smoke.prompt_line() == "A>":
                 break
-            self.mcp.call("run", {"frames": 500})
+            self.smoke.settle(500)
         screen = self.smoke.since(text)
         self.assertEqual(self.smoke.prompt_line(), "A>", screen)
         if expect:
@@ -206,7 +206,7 @@ class Pip(unittest.TestCase):
                 self.mcp.call("delete_breakpoint", {})
         self.assertIn("LD B,A", stop)
         self.mcp.call("set_register", {"register": "A", "value": hex(status)})
-        self.mcp.call("run", {"frames": 1000})
+        self.smoke.settle(1000)
         self.smoke.expect_prompt("cold boot", "A>")
         self.assertEqual(self.smoke.memory(4, label_address("mounted_drive"), 1), b"\0")
         self.mcp.call("fdc_log", {"clear": True})
@@ -257,7 +257,7 @@ class Pip(unittest.TestCase):
             elif self.smoke.prompt_line() == "A>":
                 break
             else:
-                self.mcp.call("run", {"frames": 400})
+                self.smoke.settle(400)
         self.assertEqual(self.smoke.prompt_line(), "A>", self.smoke.text())
         self.assertEqual(changes, expected, self.smoke.text())
         self.assertNotIn("error", self.smoke.text().lower())
@@ -405,7 +405,7 @@ class Pip(unittest.TestCase):
         for _ in range(10):
             if self.smoke.prompt_line() == "A>":
                 break
-            self.mcp.call("run", {"frames": 300})
+            self.smoke.settle(300)
         self.smoke.expect_prompt("group finished", "A>")
         self.persist()
         disk = mkdsk.DSKImage().load(self.media["B"])
@@ -529,7 +529,7 @@ class Pip(unittest.TestCase):
         for _ in range(80):
             if self.smoke.prompt_line() == "A>":
                 break
-            self.mcp.call("run", {"frames": 1000})
+            self.smoke.settle(1000)
         self.assertEqual(self.smoke.prompt_line(), "A>", self.smoke.text())
         self.check("LARGE.BIN", data)
         self.assertTrue(any(e[14] & 1 for e in self.disk().entries("LARGE.BIN")))
@@ -649,7 +649,7 @@ class Pip(unittest.TestCase):
                 "bank": 0, "address": "0ED5", "hex_bytes": b"PIPBAK00TMP".hex()})
         finally:
             self.mcp.call("delete_memory_watchpoint", {})
-        self.mcp.call("run", {"frames": 700})
+        self.smoke.settle(700)
         self.smoke.expect("Replacement refused", "Rename error")
         self.check("LOCK.TXT", b"protected")
         self.assertTrue(self.disk().entries("LOCK.TXT")[0][9] & 128)
@@ -691,7 +691,7 @@ class Pip(unittest.TestCase):
                 "bank": 0, "address": "0F01", "hex_bytes": "FF"})
         finally:
             self.mcp.call("delete_memory_watchpoint", {})
-        self.mcp.call("run", {"frames": 650})
+        self.smoke.settle(650)
         self.smoke.expect("Verify mismatch", "Verify error")
         self.assertEqual(self.smoke.prompt_line(), "A>")
         self.check("OLD.TXT", b"original")

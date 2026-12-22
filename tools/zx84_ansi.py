@@ -30,7 +30,7 @@ class AnsiTests:
         """Send ESC + seq, then type a marker at the resulting cursor."""
         self.s.esc(seq)
         self.s.mcp.call("type", {"text": marker})
-        self.s.mcp.call("run", {"frames": frames})
+        self.s.settle(frames)
         self.s.record()
         return self.s.screen()
 
@@ -156,7 +156,7 @@ class AnsiTests:
         self.s.esc("[1;1H")
         self.s.esc("[u")
         self.s.mcp.call("type", {"text": "SAV"})
-        self.s.mcp.call("run", {"frames": 100})
+        self.s.settle(100)
         self.s.record()
         self.check_at("DECRC", self.s.screen(), 4, 9, "SAV")
         self.s.finish_prompt()
@@ -209,7 +209,7 @@ class AnsiTests:
         self.s.esc("[1;1H")
         self.s.esc("[31m")
         self.s.mcp.call("type", {"text": "R"})
-        self.s.mcp.call("run", {"frames": 300})
+        self.s.settle(300)
         self.s.record()
         cell = self.s.memory(5, 0x5800, 1)[0]
         if cell != 0x0A:
@@ -244,7 +244,7 @@ class AnsiTests:
             raise SmokeError("ESC [ ? 7 l did not clear the wrap flag")
         self.s.esc("H")
         self.s.mcp.call("type", {"text": "X" * 40})
-        self.s.mcp.call("run", {"frames": 1200})
+        self.s.settle(1200)
         row = self.s.memory(6, self.s.cursor_row, 1)[0]
         col = self.s.memory(6, self.s.cursor_col, 1)[0]
         if (row, col) != (0, 31):
@@ -257,7 +257,7 @@ class AnsiTests:
             raise SmokeError("ESC [ ? 7 h did not set the wrap flag")
         self.s.esc("H")
         self.s.mcp.call("type", {"text": "X" * 40})
-        self.s.mcp.call("run", {"frames": 1200})
+        self.s.settle(1200)
         if self.s.memory(6, self.s.cursor_row, 1)[0] == 0:
             raise SmokeError("ESC [ ? 7 h: a 40-character line did not wrap")
         self.s.finish_prompt()

@@ -789,7 +789,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         zx84 = find_zx84(args.zx84)
-        mcp = MCP(zx84, args.model)
+        mcp = MCP(zx84, args.model, fast=not args.screenshots)
     except (SmokeError, OSError) as exc:
         print(f"error: cannot start zx84 MCP: {exc}", file=sys.stderr)
         return 2

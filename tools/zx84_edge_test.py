@@ -91,7 +91,7 @@ class Edge(unittest.TestCase):
         for _ in range(12):
             if self.smoke.prompt_line() == prompt:
                 break
-            self.mcp.call("run", {"frames": 500})
+            self.smoke.settle(500)
         screen = self.smoke.since(text)
         self.assertEqual(self.smoke.prompt_line(), prompt, screen)
         if expect is not None:
@@ -109,7 +109,7 @@ class Edge(unittest.TestCase):
 
     def type(self, text):
         self.mcp.call("type", {"text": text})
-        self.mcp.call("run", {"frames": 200})
+        self.smoke.settle(200)
 
     def edit(self, name, *keys):
         """Open name in EDIT and press keys; longer strings are typed."""
@@ -205,7 +205,7 @@ class Edge(unittest.TestCase):
         for _ in range(60):
             if self.smoke.prompt_line() == "A>":
                 break
-            self.mcp.call("run", {"frames": 5000})
+            self.smoke.settle(5000)
         screen = self.smoke.text()
         # Ten bytes a line at 51 columns: 0FFFA + 10 = 10004.
         self.assertIn("FFFA: 00 00 00 00 00 00 70 61 73 74", screen)

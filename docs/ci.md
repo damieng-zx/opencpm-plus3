@@ -7,8 +7,8 @@ and what remains optional (packaging the server for other repositories).
 
 - **Node 22** (`mcp/server.ts` uses `import.meta.dirname` and runs through
   `tsx`; the repository’s deploy workflow already uses Node 22).
-- **`npm ci`** in the zx84 checkout. `tsx` is a dev dependency, so
-  `npx --no-install tsx mcp/server.ts` works after installation.
+- **`pnpm install --frozen-lockfile`** in the zx84 checkout. `tsx` is a dev
+  dependency, so `npx --no-install tsx mcp/server.ts` works after installation.
 - **The +3 ROMs.** They are copyrighted and are *not* in the zx84 repository.
   `mcp/rom-fetch.ts` downloads the four `sinclair/plus3-*.rom` files from
   `https://zx84files.bitsparse.com/roms/` and caches them in
@@ -18,7 +18,7 @@ and what remains optional (packaging the server for other repositories).
   machine is headless. It does not need X11, a browser, or a PTY.
 
 The smoke runner (`tools/zx84_smoke.py`) starts the server itself, so CI only
-needs the checkout, `npm ci`, and a writable ROM cache.
+needs the checkout, its dependencies, and a writable ROM cache.
 
 ## What the workflow does
 
@@ -26,13 +26,32 @@ needs the checkout, `npm ci`, and a writable ROM cache.
 
 1. **build-test** — installs Python and sjasmplus, runs `./build.sh` and the
    static unit tests.
-2. **emulator-test** — checks out zx84 into `zx84/`, runs `npm ci`, caches
-   `zx84/mcp/.cache`, builds the DSK, then runs:
+2. **emulator-test** — a matrix with one runner per suite, so the wait is that
+   of the longest suite. Each checks out zx84 into `zx84/`, installs its
+   dependencies, builds the DSK images and runs one of:
    - `python3 tools/zx84_smoke.py --zx84 zx84`
    - `python3 tools/zx84_pip_test.py --zx84 zx84`
    - `python3 tools/zx84_edge_test.py --zx84 zx84`
    - `python3 tools/zx84_ansi.py --zx84 zx84`
    - `python3 tools/zx84_negative.py --zx84 zx84`
+
+   A failure in one suite does not stop the others.
+
+The sjasmplus binary, zx84's `node_modules` and the ROMs in `zx84/mcp/.cache`
+are cached between runs. A new push to a pull request cancels the run in
+progress; runs on `main` always finish.
+
+### What keeps the suites quick
+
+- The runners start the MCP server with `--fast`, which mixes no audio and
+  draws each frame once. The Z80 cannot tell, so timing and memory are the
+  same. A zx84 without the option ignores it and runs at about half the speed.
+  `zx84_realworld.py --screenshots` leaves it off.
+- A frame count in a test is a budget. `Smoke.settle` returns early once the
+  BIOS is halted in `kbd_getchar` with the drive motor off, when nothing can
+  change until a key is pressed. A program that polls the keyboard, such as
+  `EDIT`, gets the whole budget. `zx84_smoke.py --fixed-waits` runs every
+  budget in full, to rule the early return out when a check fails.
 
 `tools/install-sjasmplus.sh` clones the pinned `v1.21.0` tag into
 `build/sjasmplus-src` and prints the binary path, so the workflow can set
@@ -62,10 +81,14 @@ The zx84 checkout uses the current repository name,
 SJASMPLUS=$(tools/install-sjasmplus.sh) ./build.sh
 python3 -m unittest discover -s tests -t .
 python3 tools/zx84_smoke.py --zx84 ../zx84
+python3 tools/zx84_pip_test.py --zx84 ../zx84
 python3 tools/zx84_edge_test.py --zx84 ../zx84
 python3 tools/zx84_ansi.py --zx84 ../zx84
 python3 tools/zx84_negative.py --zx84 ../zx84
 ```
+
+The suites write to different files under `build/`, so they can run at the same
+time.
 
 On Windows, keep using `build.cmd` and
 `python tools\zx84_smoke.py --zx84 F:\src\zx\zx84`.
@@ -88,7 +111,7 @@ runs:
     - uses: actions/setup-node@v4
       with:
         node-version: '22'
-    - run: npm ci
+    - run: corepack enable && pnpm install --frozen-lockfile
       shell: bash
       working-directory: ${{ github.action_path }}
     - run: echo "ZX84_DIR=${{ github.action_path }}" >> "$GITHUB_ENV"
@@ -105,8 +128,8 @@ Consumers then use:
 Advantages: versioned with zx84, no package registry, no extra checkout,
 works with the same source tree. The ROM cache still lives under
 `$ZX84_DIR/mcp/.cache`, which the caller can cache with `actions/cache`.
-Composite actions do not share `node_modules` between jobs, so `npm ci` runs
-once per job (about 20–40 seconds).
+Composite actions do not share `node_modules` between jobs, so the
+install runs once per job unless the caller caches it.
 
 ### 2. GHCR container image
 
@@ -148,6 +171,6 @@ Use it only if non-GitHub CI consumers need an installable artifact.
 - ROMs must not be committed to either repository or baked into a public
   image.
 - The workflow is intentionally a normal push/PR gate; `workflow_dispatch`
-  allows a manual run. It has not been executed on GitHub Actions from this
-  development machine, so the first run should be watched for
-  network/ROM-cache and `npm ci` issues.
+  allows a manual run.
+- CI uses the tip of zx84's `main`, so a zx84 release can change or break a run
+  without a commit here.
