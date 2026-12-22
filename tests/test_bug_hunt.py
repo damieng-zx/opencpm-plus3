@@ -249,7 +249,7 @@ class BiosDetails(unittest.TestCase):
 
     def test_key_token_matches_the_latched_character(self):
         # A second key pressed before the call must not supply the number.
-        b = body(read("src/bios/bios.zpa"), "ld a, (kbd_mods)", ".kget_none")
+        b = body(read("src/bios/bios.zpa"), ".kget_empty:", ".kget_none:")
         self.assertIn("ld a, (kbd_key_raw)", b)
         self.assertNotIn("kbd_last_raw", b)
 

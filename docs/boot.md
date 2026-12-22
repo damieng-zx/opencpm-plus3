@@ -144,7 +144,7 @@ addresses before computing the file offsets.
 
 | Region                  | Used   | Window               | Slack |
 |-------------------------|--------|----------------------|-------|
-| `CPM3.SYS` head         | 16,254 | 16,384 (`C000-FFFF`) | 130   |
+| `CPM3.SYS` head         | 16,274 | 16,384 (`C000-FFFF`) | 110   |
 | common stub             | 2,032  | 2,048 (`F600-FDFF`)  | 16    |
 | bank-5 screen code      | 3,872  | 7,488 (`62C0-7FFF`)  | 3,616 |
 | GENCOM helper           | 867    | 2,048 (`1800-1FFF`)  | 1,181 |

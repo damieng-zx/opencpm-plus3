@@ -169,6 +169,48 @@ class Edge(unittest.TestCase):
         self.show("WIDE", cases["WIDE"])
         self.assertEqual(self.smoke.memory(5, label_address("LG_BUF"), 5), b"ABZCD")
 
+    def test_missing_font_keeps_24x80(self):
+        image = mkdsk.DSKImage().load(BUILD / "cpm3-test.dsk")
+        self.assertTrue(image.delete_cpm_file("FONT32.BIN"))
+        self.boot([("NOFONT.COM", printer(ESC + b"32" + ESC + b"30" + b"AB"))],
+                  image=image)
+        self.smoke.command("NOFONT", 400)
+        self.assertEqual(self.smoke.memory(6, label_address("mode80"), 1), b"\1")
+        self.assertEqual(self.smoke.memory(5, label_address("LG_BUF"), 2), b"AB")
+
+    def test_key_tokens_without_a_character(self):
+        userf = label_address("bios_visible") + 3 * 30
+        tokens = bytes([
+            0x21, 0x00, 0x30,                       # LD HL,3000h
+            0xE5, 0xCD, userf & 255, userf >> 8,    # .loop: PUSH HL / CALL USERF
+            0xDA, 0x00, 0xE1, 0x30, 0xF7,           # DW KM_KT_GET / POP HL / JR NC,.loop
+            0x70, 0x23, 0x71, 0x23,                 # store B (shift), C (key)
+            0x79, 0xFE, 30, 0x20, 0xEE,             # until ENTER
+            0xC3, 0, 0])
+        self.boot([("TOKENS.COM", tokens)])
+        self.smoke.command("TOKENS", 400)
+        for key in ("sym+w", "a", "shift+sym+1", "enter"):
+            self.smoke.key(key, 150)
+        self.assertEqual(self.smoke.memory(0, 0x3000, 8),
+                         bytes([2, 11, 0, 5, 3, 15, 0, 30]))
+        # BDOS input still waits for a key that has a character.
+        self.smoke.key("sym+w", 150)
+        self.command("DUMP", "Usage: DUMP")
+
+    def test_dump_past_64k(self):
+        data = bytes(65536) + b"past the first 64K"
+        self.boot([("LONG.DAT", data)])
+        self.command("SETDEF [NOPAGE]")
+        self.smoke.command("DUMP LONG.DAT", 5000)
+        for _ in range(60):
+            if self.smoke.prompt_line() == "A>":
+                break
+            self.mcp.call("run", {"frames": 5000})
+        screen = self.smoke.text()
+        # Ten bytes a line at 51 columns: 0FFFA + 10 = 10004.
+        self.assertIn("FFFA: 00 00 00 00 00 00 70 61 73 74", screen)
+        self.assertIn("10004:20 74 68 65 20 66 69 72 73 74   the first", screen)
+
     # ---- disc faults -------------------------------------------------
 
     def test_delete_that_cannot_be_written(self):

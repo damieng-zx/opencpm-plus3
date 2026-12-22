@@ -2034,14 +2034,23 @@ xbios_handler:
     ; The shift byte is the driver's modifier state (bit 0 = Caps Shift,
     ; bit 1 = Symbol Shift); the lock bits (3-6) stay clear, so a token does
     ; not change the reported lock state.
-    call _kbd_scan
+    ;
+    ; Not every key has a character (SYMBOL+W, EXTEND+1), so go by the key
+    ; number.  It is only fresh if its character is still waiting or this
+    ; scan finds it: forget the last key that BDOS input took.
     ld a, (kbd_key_ready)
     or a
-    jr z, .kget_none
+    jr nz, .kget_scan
+    dec a                        ; A = FFh: no key
+    ld (kbd_key_raw), a
+.kget_scan:
+    call _kbd_scan
+    ld a, (kbd_key_raw)          ; +3 key number (0-39)
+    cp 40
+    jr nc, .kget_none
+    ld c, a
     ld a, (kbd_mods)
     ld b, a
-    ld a, (kbd_key_raw)          ; +3 key number (0-39)
-    ld c, a
     xor a
     ld (kbd_key_ready), a        ; consumed here: BDOS input must not see it
     pop hl

@@ -240,7 +240,8 @@ and the file and its blocks must survive. A disc with an unreadable
 directory sector must take no new data. `SYSGEN` runs onto a target whose
 files occupy other blocks than the source's, and every file must read back
 unchanged. Terminal programs check that no escape sequence writes over
-bank-4 code. `EDIT` cases compare the saved file with the expected text.
+bank-4 code. `KM_KT_GET` must report keys that have no character, and `DUMP`
+offsets must continue past 64K. `EDIT` cases compare the saved file with the expected text.
 
 Run `python3 tools/zx84_pip_test.py` for PIP-specific checks. The runner
 reads live 180K and 720K sectors to compare file contents, extent counts,

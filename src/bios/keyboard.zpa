@@ -458,12 +458,13 @@ _kbd_scan:
     push af
     call _kbd_to_ascii         ; Clobbers HL, DE
                                ; Out: A = ASCII (0 = unmappable)
-    pop hl                     ; H = raw key
+    ld e, a
+    pop af                     ; A = raw key
+    ld (kbd_key_raw), a        ; KM_KT_GET reports every key
+    ld a, e
     or a
-    ret z                      ; Unmappable — don't buffer
+    ret z                      ; Unmappable — no character to buffer
     ld (kbd_key_buf), a
-    ld a, h
-    ld (kbd_key_raw), a
     ld a, 1
     ld (kbd_key_ready), a
     ret

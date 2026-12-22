@@ -78,12 +78,19 @@ doline:
     jp z, xit
     ld (chnk), a
 
+    ; From 64K a fifth digit takes the place of the space after the colon,
+    ; so the line is no longer.
+    ld a, (foff + 2)
+    or a
+    push af
+    call nz, phex1
     ld de, (foff)
     call phex4
     ld e, ':'
     call cout
+    pop af
     ld e, ' '
-    call cout
+    call z, cout
 
     ld hl, lnbuf
     ld a, (chnk)
@@ -144,6 +151,9 @@ asclp:
     ld hl, (foff)
     add hl, de
     ld (foff), hl
+    jp nc, doline
+    ld hl, foff + 2
+    inc (hl)
     jp doline
 
 xit:
@@ -297,7 +307,7 @@ msg_nofile:
     db 'File not found', 0Dh, 0Ah, '$'
 
 bpl:    db 0
-foff:   dw 0
+foff:   ds 3, 0             ; 24-bit file offset
 brem:   db 0
 chnk:   db 0
 bptr:   dw 0

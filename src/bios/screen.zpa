@@ -1092,6 +1092,14 @@ scr_putchar:
     jr nz, .p3_apply
     ld a, 51
 .p3_apply:
+    ; Without FONT32.BIN there is no 32-column screen to change to, so leave
+    ; everything, 24x80 included, as it is.
+    cp 32
+    jr nz, .p3_set
+    ld hl, LF_FLAGS
+    bit 1, (hl)
+    jr z, .p3_ignore
+.p3_set:
     push af
     xor a
     ld (esc_state), a

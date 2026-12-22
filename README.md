@@ -454,7 +454,8 @@ can check a file survived a copy to or from the +3.
   Enter a 24-hour time such as `12:34` or `12:34:56`. Omitted seconds start
   at zero. Press Return at either prompt to keep that part of the clock.
   Invalid input leaves both settings unchanged.
-- `DUMP file` shows a file in hex and ASCII, sized to the screen width.
+- `DUMP file` shows a file in hex and ASCII, sized to the screen width. From
+  64K on, the offset has five digits.
 - `SUBMIT file [args]` runs a `.SUB` file of commands, with `$1`..`$9`
   replaced by the arguments. A line starting with `<` is typed into the
   running program instead, so a script can drive `PIP`.

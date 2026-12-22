@@ -120,7 +120,9 @@ fails, so it does not yet propagate the 0/2/3/4/5 login error codes.
 matrix becomes a token too: when the queue is empty, `KM_KT_GET` scans the
 keyboard and returns the raw key number with the shift state (bit 0 = Caps
 Shift, bit 1 = Symbol Shift), so programs that poll the call instead of
-BDOS `CONIN` - DISCKIT does - see ordinary keystrokes.  The ASCII path
+BDOS `CONIN` - DISCKIT does - see ordinary keystrokes.  Keys that have no
+character, such as Symbol+W or EXTEND+1, are reported too; BDOS input skips
+them.  The ASCII path
 (`kbd_getchar`, and therefore BDOS/CCP input) does not consume the queue.
 `KM_SET_EXPAND` still stores strings that nothing expands yet; keys map
 straight to ASCII characters.

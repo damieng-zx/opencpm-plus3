@@ -973,7 +973,7 @@ the viewport and leaves the rest of the screen alone.
 |----------|--------|
 | `ESC 0` | Status line off: the bottom row returns to the text viewport (24 rows). |
 | `ESC 1` | Status line on: reserves the bottom row for BIOS messages; the text viewport becomes 23 rows and the row is cleared. |
-| `ESC 3 n` | Screen size: n = `0` → 24×32, `1` → 24×51, `2` → 24×80 (enters the virtual 80-column mode). Also clears the screen, resets the viewport and **cancels page mode**. Typed at the prompt as `ESC 3 0`/`ESC 3 1`. Any other parameter is consumed and ignored (old WordStar Z19 drivers use `ESC 3`/`ESC 4` with a space parameter as attribute controls). |
+| `ESC 3 n` | Screen size: n = `0` → 24×32, `1` → 24×51, `2` → 24×80 (enters the virtual 80-column mode). Also clears the screen, resets the viewport and **cancels page mode**. `0` does nothing if the boot disc had no `FONT32.BIN`. Typed at the prompt as `ESC 3 0`/`ESC 3 1`. Any other parameter is consumed and ignored (old WordStar Z19 drivers use `ESC 3`/`ESC 4` with a space parameter as attribute controls). |
 | `ESC 4 n` | Page mode: `0` disables, `1` enables (the `con_mode` bit used by `F109`). Other parameters are ignored. |
 | `ESC 5 n` | Auto-flip in 24x80 mode: `0` enables, `1` disables, as the +3 manual specifies.  Disabled by default: pages change on EXTEND+Enter only. |
 | `ESC x` | Enter 24x80 mode; clears the screen. |
