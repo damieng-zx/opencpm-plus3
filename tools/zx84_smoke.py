@@ -267,6 +267,19 @@ class Smoke:
         self.mcp.call("run", {"frames": frames})
         self.record()
 
+    def fresh_command(self, cmd: str, frames: int = 50) -> None:
+        """Clear the screen, then run a command.
+
+        Its output can then be read off the screen without meeting what an
+        earlier run of the same program printed.
+        """
+        self.esc("E", 50)
+        self.key("enter", 100)
+        if sum(bool(line) for line in self.screen()) > 2:
+            raise SmokeError("ESC E did not clear the screen:\n" + self.text())
+        self.history = []
+        self.command(cmd, frames)
+
     def tstates(self) -> int:
         txt = self.mcp.call("registers", {})
         match = re.search(r"T-states:\s*(\d+)", txt)
@@ -656,54 +669,108 @@ class Smoke:
                 "DELIM BAD" in screen:
             raise SmokeError("SYSTEST reported a failure:\n" + screen)
 
+    def track0(self) -> list[str]:
+        """The nine sectors of cylinder 0, side 0 of A:."""
+        return [self.mcp.call("sector_read", {
+            "track": 0, "sector": n, "side": 0, "drive": 0, "length": 512})
+            for n in range(1, 10)]
+
+    # XTETEST's verdict lines, in order.  Test 10 needs run_xtetest_format.
+    XTETEST_OK = (
+        "6.RESET", "2.TE_ASK", "3.INK", "3b.FLASH", "4.STL", "7.RUN",
+        "8.DISK", "9.RW", "11.SETUP", "12.DPB", "13.XDPB", "14.LREAD",
+        "15.LWRITE", "16.KMSPD", "17.KTPUT", "18.KTGET", "19.KTAB",
+        "19.CAPS", "20.EXP", "21.CDVER", "22.CDINFO", "23.DRIVESTAT",
+        "24.KTWRAP", "25.SETKEY", "26.EXPMAX", "27.KMZERO", "28.LREADX",
+        "29.BADSPEC", "30.SETUPX", "31.KREPEAT", "32.FMTBAD", "33.VIEWPORT",
+        "34.DEVTBL")
+
+    def drive_xtetest(self, at_key=None) -> dict[str, None]:
+        """Start XTETEST, press the keys it asks for and stop at DONE.
+
+        Returns every line seen; at_key() is called once, when test 19 waits.
+        """
+        self.fresh_command("XTETEST")
+        lines: dict[str, None] = {}
+        done = set()
+        # What the last line of the screen must be before each key goes down.
+        # Test 31 needs its keys held, so that they can repeat.
+        keys = (("19.KTAB..", lambda: self.key("z", frames=5)),
+                ("19.CAPS..", lambda: self.key("shift+x", frames=5)),
+                ("31.KREPEAT..", lambda: self.mcp.call(
+                    "key", {"name": "a", "frames": 60})),
+                ("31.SLOWX..", lambda: self.mcp.call(
+                    "key", {"name": "b", "frames": 60})))
+        for _ in range(600):
+            screen = [l.strip() for l in self.screen()]
+            lines.update(dict.fromkeys(screen))
+            shown = [l for l in screen if l]
+            if any(l.startswith("DONE") for l in shown):
+                self.record()
+                return lines
+            for label, press in keys:
+                if label not in done and shown and shown[-1] == label:
+                    done.add(label)
+                    if at_key and label == "19.KTAB..":
+                        at_key()
+                    press()
+            self.mcp.call("run", {"frames": 15})
+        raise SmokeError("XTETEST did not finish:\n" + self.text())
+
+    def check_xtetest(self, lines, *extra: str) -> None:
+        bad = [l for l in lines if "FAIL" in l or "SKIP" in l]
+        bad += [f"missing: {name}..OK" for name in self.XTETEST_OK + extra
+                if f"{name}..OK" not in lines]
+        if "Failures: 00" not in lines:
+            bad.append("missing: Failures: 00")
+        if bad:
+            raise SmokeError("XTETEST:\n" + "\n".join(bad))
+
+    def xtetest_state(self) -> dict[str, bytes]:
+        """What XTETEST changes and must put back."""
+        def label(bank, name, size):
+            return self.memory(bank, label_address(name), size)
+        return {
+            "repeat delay": label(6, "kbd_repeat_delay", 2),
+            "repeat rate": label(6, "kbd_repeat_rate", 2),
+            "motor-off ticks": label(4, "motor_off_ticks", 1),
+            "SPECIFY 1": label(4, "fdc_spec1", 1),
+            "SPECIFY 2": label(4, "fdc_spec2", 1),
+            "console mode": self.memory(4, self.con_mode, 2),
+            "KM_SET_KEY table": self.memory(6, 0xA900, 160),
+            "fonts": self.memory(6, 0x8000, 4096),
+        }
+
     def run_xtetest(self) -> None:
         """Exercise the XBIOS TE calls and their register contracts."""
         self.log("XTETEST")
-        fonts = self.memory(6, 0x8000, 4096)
-        start = len(self.history)
-        self.mcp.call("type", {"text": "XTETEST"})
-        self.mcp.call("key", {"name": "enter"})
-        # Test 19 remaps Z to Q and blocks for a key press.
-        self.wait_for(["19.KTAB.."], frames=100, attempts=40)
-        # Check the SCR_RUN_ROUTINE marker now, while test 7 is still on
-        # screen: with tests 20-30 to follow it would scroll out later.
-        attrs = self.memory(5, 0x5800, 768)
-        if 0x5A not in attrs:
-            raise SmokeError("SCR_RUN_ROUTINE screen marker 5A not found")
-        if len(fonts) != 4096 or self.memory(6, 0x8000, 4096) != fonts:
-            raise SmokeError("SCR_RUN_ROUTINE did not restore both fonts")
-        flag = self.memory(3, 0xD100, 1)[0]
-        if flag != 1:
-            raise SmokeError(
-                f"SCR_RUN_ROUTINE input flag {flag:02X}, expected 01")
-        self.key("z")
-        # Test 19 then remaps X in the CAPS table and blocks again: press
-        # CAPS+X (the emulator's "shift+") and expect the remapped letter.
-        self.wait_for(["19.CAPS.."], frames=100, attempts=40)
-        self.key("shift+x", frames=5)
-        # Poll in short bursts: once the key arrives the test races on to 20+
-        # and would scroll this line away inside a single 100-frame step.
-        self.wait_for(["19.CAPS..OK"], frames=15, attempts=200)
-        # Test 31 holds a key at fast and slow repeat speeds.
-        self.wait_for(["31.KREPEAT.."], frames=100, attempts=40)
-        self.key("a", frames=60)
-        self.wait_for(["31.SLOWX.."], frames=100, attempts=40)
-        self.key("b", frames=60)
-        self.wait_for(["DONE"], frames=100, attempts=40)
-        screen = self.text()
-        # The full run scrolls off the 24-line screen, so check every frame
-        # recorded since the test started.
-        seen = "\n".join(self.history[start:])
-        if "FAIL" in seen:
-            raise SmokeError("XTETEST reported a failure:\n" + seen)
-        for needle in ("7.RUN..OK", "8.DISK..OK", "9.RW..OK",
-                       "11.SETUP..OK", "12.DPB..OK", "13.XDPB..OK",
-                       "14.LREAD..OK", "15.LWRITE..OK", "16.KMSPD..OK",
-                       "17.KTPUT..OK", "18.KTGET..OK", "19.CAPS..OK",
-                       "20.EXP..OK", "21.CDVER..OK", "22.CDINFO..OK", "23.DRIVESTAT..OK", "24.KTWRAP..OK", "25.SETKEY..OK", "26.EXPMAX..OK", "27.KMZERO..OK", "28.LREADX..OK", "29.BADSPEC..OK", "30.SETUPX..OK", "31.KREPEAT..OK", "32.FMTBAD..OK", "33.VIEWPORT..OK", "DONE"):
-            if needle not in seen:
+        before = self.xtetest_state()
+        ring_start = self.memory(6, label_address("kbd_token_head"), 1)[0]
+        track0 = self.track0()
+
+        def at_key():
+            # Test 7's marker is still on the screen, and tests 11 and 16
+            # have just set the disc and key timings.
+            if 0x5A not in self.memory(5, 0x5800, 768):
+                raise SmokeError("SCR_RUN_ROUTINE screen marker 5A not found")
+            if self.memory(6, 0x8000, 4096) != before["fonts"]:
+                raise SmokeError("SCR_RUN_ROUTINE did not restore both fonts")
+            flag = self.memory(3, 0xD100, 1)[0]
+            if flag != 1:
                 raise SmokeError(
-                    f"XTETEST missing {needle!r}:\n" + seen)
+                    f"SCR_RUN_ROUTINE input flag {flag:02X}, expected 01")
+            for bank, name, size, expected in (
+                    (4, "motor_off_ticks", 1, 250), (4, "fdc_spec1", 1, 0x4F),
+                    (4, "fdc_spec2", 1, 0x05), (6, "kbd_repeat_delay", 2, 10),
+                    (6, "kbd_repeat_rate", 2, 5)):
+                value = int.from_bytes(
+                    self.memory(bank, label_address(name), size), "little")
+                if value != expected:
+                    raise SmokeError(
+                        f"DD_SETUP/KM_SET_SPEED {name} {value}, "
+                        f"expected {expected}")
+
+        self.check_xtetest(self.drive_xtetest(at_key))
         # Test 30 leaves the edge block in place: no motor-off timeout,
         # step rate clamped to 16 ms with HUT 15, and 0x7F head-load/ND.
         for name, expected in (("motor_off_ticks", 0x00),
@@ -713,8 +780,6 @@ class Smoke:
             if value != expected:
                 raise SmokeError(
                     f"DD_SETUP edge {name} {value:02X}, expected {expected:02X}")
-        # (The DONE keypress runs XTETEST's cleanup, which restores these
-        # defaults itself; the checks below validate that cleanup.)
         # Keyboard state lives in bank 6 (A63F+).  Test 27 leaves 0/0,
         # which the handler must store as 256 scans.
         for name in ("kbd_repeat_delay", "kbd_repeat_rate"):
@@ -724,11 +789,13 @@ class Smoke:
                 raise SmokeError(
                     f"KM_SET_SPEED {name} {value}, expected 256")
         # Tests 17/18 queue and drain two tokens, then test 24 fills the
-        # queue to 16 and runs 20 put/get cycles: head/tail end at 6.
+        # queue to 16 and runs 20 put/get cycles: head and tail move on by 38,
+        # which is 6 round the 16-entry ring.
         count = self.memory(6, label_address("kbd_token_count"), 1)[0]
         if count != 0:
             raise SmokeError(f"KM_KT_GET token count {count}, expected 0")
-        for name, expected in (("kbd_token_head", 6), ("kbd_token_tail", 6)):
+        for name in ("kbd_token_head", "kbd_token_tail"):
+            expected = (ring_start + 6) % 16
             value = self.memory(6, label_address(name), 1)[0]
             if value != expected:
                 raise SmokeError(
@@ -776,29 +843,22 @@ class Smoke:
         # keypress also runs XTETEST's cleanup before the CCP prompt returns.
         self.key("enter", frames=5)
         self.wait_for(["A>"], frames=50, attempts=40)
-        for name, expected in (("motor_off_ticks", 250),
-                               ("fdc_spec1", 0x4F),
-                               ("fdc_spec2", 0x05)):
-            value = self.memory(4, label_address(name), 1)[0]
-            if value != expected:
+        after = self.xtetest_state()
+        for name, value in before.items():
+            if after[name] != value:
                 raise SmokeError(
-                    f"XTETEST cleanup left {name} {value:02X}, "
-                    f"expected {expected:02X}")
-        for index in (2 * 4 + 1, 3 * 4 + 2, 4 * 4 + 3,
-                      5 * 4 + 1, 5 * 4 + 2, 5 * 4 + 3,
-                      6 * 4 + 1, 39 * 4 + 1):
-            value = self.memory(6, 0xA900 + index, 1)[0]
-            if value != 0xFF:
-                raise SmokeError(
-                    f"XTETEST left KM_SET_KEY table[{index}] "
-                    f"{value:02X}, expected FF after cleanup")
-        for token, name in ((0x85, "HELLO"), (0x9E, "max")):
+                    f"XTETEST left the {name} {after[name][:16].hex()}, "
+                    f"it was {value[:16].hex()}")
+        # Boot does not clear the expansion slots, so only the ones the test
+        # filled are looked at.
+        for token in (0x80, 0x85, 0x9E):
             length = self.memory(6, 0xA9A0 + (token - 0x80) * 32, 1)[0]
             if length != 0:
                 raise SmokeError(
-                    f"XTETEST left KM_SET_EXPAND {token:02X}h ({name}) "
-                    f"length {length}, expected 0")
-        # The warm boot may arm the restored 250-frame timeout on its first
+                    f"XTETEST left KM_SET_EXPAND {token:02X}h length {length}")
+        if self.track0() != track0:
+            raise SmokeError("XTETEST changed track 0 of its disc")
+        # The warm boot may arm the motor-off timeout on its first
         # disk access; give it time to expire before requiring the motor off.
         self.mcp.call("run", {"frames": 400})
         motor = self.memory(3, label_address("motor_flag"), 1)[0]
@@ -818,25 +878,22 @@ class Smoke:
         try:
             self.boot()
             self.mcp.call("write_memory",
-                          {"address": "DC00", "hex_bytes": "A5"})
-            self.mcp.call("type", {"text": "XTETEST"})
-            self.mcp.call("key", {"name": "enter"})
-            self.wait_for(["10.FMT..OK"], frames=500, attempts=10)
-            dump = self.mcp.call("sector_read", {
-                "track": 39, "sector": 1, "side": 0, "length": 32})
-            if "E5 E5 E5" not in dump:
-                raise SmokeError(
-                    "DD_FORMAT did not fill track 39 with 0xE5:\n" + dump)
-            # Let the run finish: tests 19 and 19b wait for keys, then 31
-            # holds two more for the repeat-cadence check.
-            self.key("z")
-            self.wait_for(["19.CAPS.."], frames=100, attempts=40)
-            self.key("shift+x", frames=5)
-            self.wait_for(["31.KREPEAT.."], frames=100, attempts=40)
-            self.key("a", frames=60)
-            self.wait_for(["31.SLOWX.."], frames=100, attempts=40)
-            self.key("b", frames=60)
-            self.wait_for(["DONE"], frames=500, attempts=10)
+                          {"address": "DC00", "bank": 3,
+                           "hex_bytes": b"FMT!".hex(" ")})
+            self.check_xtetest(self.drive_xtetest(), "10.FMT")
+            # Logical track 39 is cylinder 39 of a single-sided disc and
+            # cylinder 19, side 1 of the 720K one.
+            sides = 2 if scratch.stat().st_size > 400 * 1024 else 1
+            for sector in range(1, 10):
+                dump = self.mcp.call("sector_read", {
+                    "track": 39 // sides, "sector": sector,
+                    "side": 39 % sides, "length": 512})
+                if dump.upper().count("A7") < 512:
+                    raise SmokeError(
+                        f"DD_FORMAT did not fill sector {sector} of track "
+                        "39:\n" + dump)
+            if self.memory(3, 0xDC00, 4) != bytes(4):
+                raise SmokeError("XTETEST left its format signature behind")
             # Test 10 deliberately reads the absent ninth sector of its
             # 8-sector scratch track.  Drop that expected error from the FDC
             # log so the final check still treats any real retry as a bug.
@@ -2398,6 +2455,7 @@ class Smoke:
         character buffer, then the key releases the next phase.
         """
         self.log("TERMTEST")
+        console_mode = self.memory(4, self.con_mode, 2)
         self.command("TERMTEST", 1200)
 
         screen = self._termtest_marker("VIS32")
@@ -2448,6 +2506,8 @@ class Smoke:
         if self.memory(4, self.scr_cols, 1)[0] != 51:
             raise SmokeError("TERMTEST: 51 columns were not restored")
         self.expect("TERMTEST prompt", "A>")
+        if self.memory(4, self.con_mode, 2) != console_mode:
+            raise SmokeError("TERMTEST did not restore the console mode")
 
     def run_set24x80(self) -> None:
         """SET24X80.COM enters/leaves 24x80 from the prompt."""
@@ -2514,44 +2574,86 @@ class Smoke:
             raise SmokeError("SET24X80 OFF: console width not back to 51")
         self.expect("SET24X80 OFF after the wide tools", "A>")
 
+    def disktest_results(self, prompt: str) -> dict[int, str]:
+        """Run every DISKTEST case; return the result line of each number."""
+        results: dict[int, str] = {}
+        ended = False
+
+        def collect() -> None:
+            nonlocal ended
+            for line in self.screen():
+                line = line.strip()
+                match = re.match(r"T(\d+) .* (?:PASS|FAIL|SKIP)\b", line)
+                if match:
+                    results[int(match[1])] = line
+                ended = ended or line.startswith("All tests done.")
+
+        self.fresh_command("DISKTEST", 200)
+        for _ in range(120):
+            collect()
+            if ended and self.prompt_line() == prompt:
+                break
+            if "Press RETURN" in self.text():
+                self.mcp.call("key", {"name": "enter"})
+            self.mcp.call("run", {"frames": 200})
+        else:
+            raise SmokeError("DISKTEST did not finish:\n" + self.text())
+        if "Failures:" in self.text():
+            raise SmokeError("DISKTEST reported failures:\n"
+                             + "\n".join(results.values()))
+        return results
+
+    def check_disktest(self, prompt: str) -> None:
+        """Every test DISKTEST has must pass; T30 needs a 16-bit B:."""
+        source = (ROOT / "src" / "test" / "disktest.asm").read_text("utf-8")
+        titles = {int(n): f"T{n} {title}" for n, title in
+                  re.findall(r'db "T(\d+) ([^"$]*)\$"', source)}
+        results = self.disktest_results(prompt)
+        want = {n: title + (" SKIP" if n == 30 else " PASS")
+                for n, title in titles.items()}
+        # T25 prints a block between its title and its result.
+        want[25] = titles[25] + " [BLOCKIO OK] PASS"
+        wrong = [f"T{n}: {results.get(n, 'no result')!r}"
+                 for n in sorted(want) if results.get(n) != want[n]]
+        if wrong:
+            raise SmokeError("DISKTEST: " + ", ".join(wrong))
+
     def run_disktest(self) -> None:
         self.log("DISKTEST")
-        self.mcp.call("type", {"text": "DISKTEST"})
-        self.mcp.call("key", {"name": "enter"})
-        self.mcp.call("run", {"frames": 200})
-        self.record()
-        for _ in range(8):
-            self.record()
-            screen = self.text()
-            if "Press RETURN" in screen:
-                self.mcp.call("key", {"name": "enter"})
-                self.mcp.call("run", {"frames": 1500})
-                continue
-            if "A>" in screen and any("T29 " in line for line in self.history):
-                break
-            self.mcp.call("run", {"frames": 1200})
-        else:
-            self.record()
-            screen = self.text()
-            if not ("A>" in screen and
-                    any("T29 " in line for line in self.history)):
-                raise SmokeError("DISKTEST did not finish:\n" + screen)
-
-        history = "\n".join(self.history)
-        missing = [n for n in range(1, 30)
-                   if not any(f"T{n} " in line and "PASS" in line
-                              for line in self.history)]
-        if missing:
-            raise SmokeError(f"DISKTEST missing PASS for T{missing}")
-        # T30 is the 16-bit block test; without a 16-bit B: it must skip,
-        # not fail.  The late 720K run below exercises the real thing.
-        if not any("T30 " in line and "SKIP" in line for line in self.history):
-            raise SmokeError("DISKTEST T30 did not skip without a 16-bit B:")
-        if any(" FAIL" in line for line in self.history):
-            raise SmokeError("DISKTEST reported a failure:\n" + history)
-        self.expect("DISKTEST prompt", "A>")
-
+        self.check_disktest("A>")
+        # Again: the first run must leave nothing that upsets the next.
+        self.check_disktest("A>")
         self.check_disk_cache()
+
+    def run_disktest_180k(self) -> None:
+        """DISKTEST on a 180K B:, with 1K blocks and 8-bit block numbers."""
+        tools = str(ROOT / "tools")
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        import mkdsk  # noqa: E402
+
+        system = mkdsk.DSKImage().load(self.dsk)
+        image = mkdsk.DSKImage("180k")
+        image.set_disc_spec()
+        for name in ("CPM3.SYS", "SMOKE.TXT", "DISKTEST.COM"):
+            data = system.read_cpm_file(name, user=0)
+            if not image.add_cpm_file(name, data):
+                raise SmokeError(f"{name} does not fit the 180K test disc")
+        path = ROOT / "build" / "disktest-180.dsk"
+        image.save(path)
+        self.log("DISKTEST on a 180K B:")
+        self.mcp.call("load", {"file": str(path), "drive": "B"})
+        try:
+            self.command("B:", 400)
+            self.expect_prompt("180K B:", "B>")
+            self.check_disktest("B>")
+            self.command("A:", 400)
+            self.expect_prompt("back to A:", "A>")
+        finally:
+            self.mcp.call("eject", {"target": "disk", "drive": "B"})
+        # The next disc in B: may have another format: Ctrl-C (Extend+C)
+        # makes the BDOS forget this one.
+        self.key("shift+sym+c", 300)
 
     def check_disk_cache(self) -> None:
         """Isolate the physical transfers for individual and grouped writes."""
@@ -2709,81 +2811,75 @@ class Smoke:
         self.expect("FIXTEST prompt", "A>")
 
     def run_bdostest(self) -> None:
+        """BDOSTEST: every function must report its own result line."""
         self.log("BDOSTEST")
-        self.mcp.call("type", {"text": "BDOSTEST"})
-        self.mcp.call("key", {"name": "enter"})
-        self.mcp.call("run", {"frames": 3500})
-        for _ in range(12):
-            self.record()
+        source = (ROOT / "src" / "test" / "bdostest.asm").read_text("utf-8")
+        labels = {int(n): text for n, text in
+                  re.findall(r'DB "(?=F(\d+))(F\d+ [^"$]*)\$"', source)}
+        # The console calls print what they do; the rest give a verdict.
+        want = {n: "PASS" for n in labels}
+        want.update({
+            1: "SKIP (no char ready)", 2: "Z] visual OK", 4: "00h (ret)",
+            5: "00h (ret)", 6: "00h (ret)", 9: "TEST] visual OK",
+            10: "SKIP (blocks)", 12: "0031h OK (round-trip)",
+            29: "00h OK (round-trip)", 111: "F111OK",
+        })
+        self.fresh_command("BDOSTEST")
+        lines: dict[str, None] = {}
+        for _ in range(300):
+            lines.update(dict.fromkeys(l.strip() for l in self.screen()))
             screen = self.text()
             if "Press RETURN" in screen:
                 self.mcp.call("key", {"name": "enter"})
-                self.mcp.call("run", {"frames": 1500})
-                continue
             # F6 E=FDh blocks on a key; the program prints this prompt first.
-            if "FDh wait:" in screen and not screen.split("FDh wait: press K")[-1].strip():
-                self.mcp.call("key", {"name": "k"})
-                self.mcp.call("run", {"frames": 300})
-                continue
-            if "Done." in screen:
+            elif ("FDh wait:" in screen and
+                  not screen.split("FDh wait: press K")[-1].strip()):
+                # Give a call that does not block time to show itself.
+                self.mcp.call("run", {"frames": 50})
+                if not self.text().split("FDh wait: press K")[-1].strip():
+                    self.mcp.call("key", {"name": "k"})
+            elif "Done." in screen:
                 break
-            self.mcp.call("run", {"frames": 1200})
+            self.mcp.call("run", {"frames": 25})
         else:
             raise SmokeError("BDOSTEST did not finish:\n" + self.text())
-        lines = [l for l in self.history if re.match(r"^F\d", l.strip())]
-        failures = [l for l in lines if "FAIL" in l]
-        if failures:
-            raise SmokeError("BDOSTEST failures:\n" + "\n".join(failures))
-        if not any("F59 LOADOVL" in l for l in self.history):
-            raise SmokeError("BDOSTEST did not reach F59")
-        f111 = [l for l in self.history if "F111 PRTBLK" in l]
-        if not any("F111OK" in l for l in f111):
-            raise SmokeError("BDOSTEST F111 did not print its block")
-        if any("F104" in l for l in f111):
-            raise SmokeError("BDOSTEST F111 label ran into F104:\n"
-                             + "\n".join(f111))
-        if not any("F104 SETDATE" in l for l in self.history):
-            raise SmokeError("BDOSTEST did not reach F104")
-        for marker in ("F07 AUX_IST  : PASS", "F08 AUX_OST  : PASS",
-                       "F37 RESETDRV : PASS", "F98 CLEANUP  : PASS",
-                       "F107 SERIAL  : PASS", "F112 PRTBLK  : PASS",
-                       "F152 PARSE   : PASS", "F17 SEARCH1  : PASS"):
-            if not any(marker in l for l in self.history):
-                raise SmokeError("BDOSTEST did not report " + marker)
-        # F6 E=FDh must block until a key arrives.  A FAIL line means it
-        # returned immediately, which makes "press any key" prompts run
-        # straight through (this truncated DISCKIT's confirmation page).
-        for line in self.history:
-            if "FDh FAIL" in line:
-                raise SmokeError(
-                    "F6 E=FDh did not block until a key was pressed:\n" + line)
+
+        wrong = [line for line in lines if "FAIL" in line or "Failures" in line]
+        # E=FDh must hold up "press any key" prompts such as DISCKIT's.
+        if "FDh wait: press K OK (blocked)" not in lines:
+            wrong.append("F6 E=FDh did not block until a key was pressed")
+        for number, label in labels.items():
+            # The last one: a line may have been read before it was complete.
+            got = [line for line in lines if line.startswith(label.strip())][-1:]
+            ok = [label + want[number]]
+            if number in (24, 25):          # these print the value they got
+                ok = [line for line in got if line.endswith("h OK (round-trip)")]
+            if not got or got != ok:
+                wrong.append(f"{label}{want[number]}: got {got}")
+        if wrong:
+            raise SmokeError("BDOSTEST:\n" + "\n".join(wrong))
+        self.wait_for(["A>"], frames=100, attempts=10)
 
     def run_biostest(self) -> None:
         """BIOSTEST: the BIOS jump table called directly."""
         self.log("BIOSTEST")
-        self.mcp.call("type", {"text": "BIOSTEST"})
-        self.mcp.call("key", {"name": "enter"})
+        self.fresh_command("BIOSTEST")
         # Small steps so the 24-line screen does not scroll the early
-        # per-function lines out of the history before they are recorded.
+        # per-function lines away before they are read.
         # Page mode pauses after 23 lines, so answer the pager too.
-        for _ in range(40):
-            self.record()
+        lines: dict[str, None] = {}
+        for _ in range(200):
+            lines.update(dict.fromkeys(l.strip() for l in self.screen()))
             screen = self.text()
             if "Press RETURN" in screen:
                 self.mcp.call("key", {"name": "enter"})
-                self.mcp.call("run", {"frames": 200})
-                continue
-            if "BIOS DONE" in screen:
+            elif "BIOS DONE" in screen:
                 break
-            self.mcp.call("run", {"frames": 100})
+            self.mcp.call("run", {"frames": 25})
         else:
             raise SmokeError("BIOSTEST did not finish:\n" + self.text())
         self.wait_for(["A>"], frames=200, attempts=10)
-        if any(re.match(r"^B\d\d ", l.strip()) and "FAIL" in l
-               for l in self.history):
-            bad = [l for l in self.history if re.match(r"^B\d\d ", l.strip())
-                   and "FAIL" in l]
-            raise SmokeError("BIOSTEST failures:\n" + "\n".join(bad))
+        bad = [l for l in lines if "FAIL" in l or "Failures" in l]
         for fn, name in ((2, "CONST"), (4, "CONOUT"), (5, "LIST"),
                          (6, "AUXOUT"), (7, "AUXIN"), (8, "HOME"),
                          (9, "SELDSK"), (10, "SETTRK"), (11, "SETSEC"),
@@ -2793,9 +2889,12 @@ class Smoke:
                          (21, "DEVINIT"), (22, "DRVTBL"), (23, "MULTIO"),
                          (24, "FLUSH"), (25, "MOVE"), (26, "TIME"),
                          (28, "SETBNK"), (29, "XMOVE")):
-            marker = f"B{fn:02d} {name}"
-            if not any(marker in l and "PASS" in l for l in self.history):
-                raise SmokeError("BIOSTEST did not report " + marker)
+            # CONOUT prints a full stop before its verdict.
+            want = f"B{fn:02d} {name:<8}: " + ("." if fn == 4 else "") + "PASS"
+            if want not in lines:
+                bad.append("missing: " + want)
+        if bad:
+            raise SmokeError("BIOSTEST:\n" + "\n".join(bad))
 
     def run_chaintest(self) -> None:
         """CHAINTST: F47 hands a command tail to the CCP and warm-boots."""
@@ -2811,6 +2910,19 @@ class Smoke:
         self.expect("CHAINTST ARG", "CHAINTEST START", "SMOKE    TXT")
         if any("CHAINTEST RETURNED" in l for l in self.history[-6:]):
             raise SmokeError("F47 with an argument returned instead of chaining")
+
+        # CHAINTST moves to C: and user 3 first.  Flag 0 must put the CCP back
+        # on its own drive and user before it runs the line; FFh adopts the
+        # program's, where user 0's SMOKE.TXT is not visible.
+        self.command("CHAINTST DROP", 1200)
+        self.expect("CHAINTST DROP", "CHAINTEST START", "SMOKE    TXT")
+        self.expect_prompt("F47 with flag 0", "A>")
+        self.command("CHAINTST KEEP", 1200)
+        self.expect("CHAINTST KEEP", "CHAINTEST START", "No File")
+        self.expect_prompt("F47 with flag FFh", "3C>")
+        self.command("USER 0", 300)
+        self.command("A:", 300)
+        self.expect_prompt("back on A:", "A>")
 
     def run_date(self) -> None:
         """Compare DATE with independent day counts and check DATE S writes."""
@@ -3712,13 +3824,15 @@ class Smoke:
                     "Hex code and glyph per cell.")
         self.key("w", 800)
         self.expect("FONTTEST back to 51", "FONTTEST 1/6  51 COL")
+        self.key("w", 800)
+        self.expect("FONTTEST quit at 64", "FONTTEST 1/6  64 COL")
 
         self.key("q", 800)
         self.expect("FONTTEST quit", "A>")
         if self.memory(4, self.scr_wrap, 1)[0] != 1:
             raise SmokeError("FONTTEST did not restore autowrap")
         if self.memory(4, self.scr_cols, 1)[0] != 51:
-            raise SmokeError("FONTTEST did not leave 51 columns")
+            raise SmokeError("FONTTEST did not go back to 51 columns")
 
     def fonttest_full_set(self, width: int, raw) -> None:
         """Every printable code 20-FF is in the text buffer at this width.
@@ -3959,12 +4073,14 @@ class Smoke:
         self.command("DIR TEST.PMA", 500)
         self.expect("PMA cleanup", "No File")
 
-    def check_fdc(self) -> None:
+    def check_fdc(self, missing: int | None = None) -> None:
+        """Fail if the controller reported a missing sector or refused a call."""
         log = self.mcp.call("fdc_log", {})
         bad = [l for l in log.splitlines()
-               if "retry" in l.lower() or "rejected" in l.lower()]
+               if re.search(r"not found on track|rejected|INVALID", l)
+               and f"R={missing} not found" not in l]
         if bad:
-            raise SmokeError("FDC retry/error lines:\n" + "\n".join(bad[:20]))
+            raise SmokeError("FDC error lines:\n" + "\n".join(bad[:20]))
 
     def run_undelete(self) -> None:
         """UNDELETE: list and restore a deleted file, protect live names.
@@ -4093,12 +4209,6 @@ class Smoke:
         self.command("CRC", 900)
         self.expect("CRC usage", "CRC filespec")
 
-        self.command("CRC SMOKE.TXT", 1200)
-        line = [l for l in self.text().splitlines() if l.startswith("SMOKE.TXT")]
-        if not line:
-            raise SmokeError("CRC printed no line for SMOKE.TXT:\n" + self.text())
-        got = line[-1].split()[1]
-
         # CRC.COM hashes the records on disk, including final record padding.
         tools = str(ROOT / "tools")
         if tools not in sys.path:
@@ -4106,86 +4216,111 @@ class Smoke:
         import mkdsk  # noqa: E402
 
         image = mkdsk.DSKImage().load(self.dsk)
-        try:
-            records = image.read_cpm_file("SMOKE.TXT", user=0)
-        except KeyError as exc:
-            raise SmokeError("SMOKE.TXT is not on the image") from exc
-        want = f"{zlib.crc32(records) & 0xFFFFFFFF:08X}"
-        if got != want:
-            raise SmokeError(f"CRC SMOKE.TXT gave {got}, zlib says {want}")
 
+        def check(*names: str) -> None:
+            """Compare every checksum on the screen; `names` must be there."""
+            screen = self.text()
+            shown = dict(re.findall(r"^(\S+\.\S*) ([0-9A-F]{8})\s*$", screen, re.M))
+            for name in names:
+                if name not in shown:
+                    raise SmokeError(f"CRC printed no line for {name}:\n{screen}")
+            for name, got in shown.items():
+                try:
+                    records = image.read_cpm_file(name, user=0)
+                except KeyError as exc:
+                    raise SmokeError(f"{name} is not on the image") from exc
+                want = f"{zlib.crc32(records) & 0xFFFFFFFF:08X}"
+                if got != want:
+                    raise SmokeError(f"CRC {name} gave {got}, zlib says {want}")
+
+        # One record: only the loop for a partial page runs.
+        self.command("CRC SMOKE.TXT", 1200)
+        check("SMOKE.TXT")
+        # More than the 8K buffer: whole pages, and the CRC carried across reads.
+        if len(image.read_cpm_file("DISKTEST.COM", user=0)) <= 8192:
+            raise SmokeError("DISKTEST.COM no longer fills CRC's buffer")
+        self.command("CRC DISKTEST.COM", 1500)
+        check("DISKTEST.COM")
         # A wildcard must hash every match, and CRC.COM itself is one.
         self.command("CRC *.COM", 4000)
-        screen = self.text()
-        for name in ("CRC.COM", "DUMP.COM", "STAT.COM"):
-            if name not in screen:
-                raise SmokeError(f"CRC *.COM did not hash {name}:\n{screen}")
+        check("CRC.COM", "DUMP.COM", "STAT.COM")
+
+    def step(self, run, missing: int | None = None) -> None:
+        """Run one group of checks, then look through its disc commands.
+
+        The controller log keeps its last 2000 lines, so it is read after
+        every group.  `missing` is a sector ID the group asks for on purpose.
+        """
+        self.mcp.call("fdc_log", {"clear": True})
+        run()
+        self.check_fdc(missing)
 
     def run(self, quick: bool = False) -> None:
         self.boot()
-        self.run_loader_stage()
-        self.run_bank6_sentinels()
-        self.run_performance()
-        self.run_systest()
-        self.run_xtetest()
-        self.run_termtest()
-        self.run_set24x80()
+        self.step(self.run_loader_stage)
+        self.step(self.run_bank6_sentinels)
+        self.step(self.run_performance)
+        self.step(self.run_systest)
+        # Test 28 asks for a sector that is not there: ID 20.
+        self.step(self.run_xtetest, missing=20)
+        self.step(self.run_termtest)
+        self.step(self.run_set24x80)
         # SYSTEST deliberately changes and restores the delimiter; DIR must
         # still be clean afterwards.
         self.command("DIR", 500)
         self.expect("DIR after SYSTEST", "CPM3     SYS", "A>")
-        self.run_disktest()
-        self.run_fixtest()
-        self.run_rsxtest()
-        self.run_bdostest()
-        self.run_biostest()
-        self.run_chaintest()
-        self.run_ccp()
-        self.run_ccp_dma()
-        self.run_dump()
-        self.run_inptest_edit()
-        self.run_line_editor()
-        self.run_ccp_names()
-        self.run_era()
-        self.run_ren()
-        self.run_erase_confirm()
-        self.run_dir_options()
-        self.run_device()
-        self.run_user()
-        self.run_screen64()
-        self.run_fonttest()
-        self.run_terminal_escapes()
-        self.run_pagination()
-        self.run_block16()
-        self.run_ccp_external()
-        self.run_pmautoae()
-        self.run_stat()
-        self.run_crc()
+        self.step(self.run_disktest)
+        self.step(self.run_fixtest)
+        self.step(self.run_rsxtest)
+        self.step(self.run_bdostest)
+        self.step(self.run_biostest)
+        self.step(self.run_chaintest)
+        self.step(self.run_ccp)
+        self.step(self.run_ccp_dma)
+        self.step(self.run_dump)
+        self.step(self.run_inptest_edit)
+        self.step(self.run_line_editor)
+        self.step(self.run_ccp_names)
+        self.step(self.run_era)
+        self.step(self.run_ren)
+        self.step(self.run_erase_confirm)
+        self.step(self.run_dir_options)
+        self.step(self.run_device)
+        self.step(self.run_user)
+        self.step(self.run_screen64)
+        self.step(self.run_fonttest)
+        self.step(self.run_terminal_escapes)
+        self.step(self.run_pagination)
+        self.step(self.run_disktest_180k)
+        self.step(self.run_block16)
+        self.step(self.run_ccp_external)
+        self.step(self.run_pmautoae)
+        self.step(self.run_stat)
+        self.step(self.run_crc)
         # Check before the scratch-image format test reboots the machine.
         self.check_bank6_sentinels()
         self.check_bank5_code("after the app tests")
-        self.run_screen_fonts()
-        self.run_rsx_lifetime()
-        self.run_ren_replace()
-        self.run_profile()
-        self.run_submit_input()
-        self.run_editor()
-        self.run_setdef()
+        self.step(self.run_screen_fonts)
+        self.step(self.run_rsx_lifetime)
+        self.step(self.run_ren_replace)
+        self.step(self.run_profile)
+        self.step(self.run_submit_input)
+        self.step(self.run_editor)
+        self.step(self.run_setdef)
         if quick:
             self.log("quick mode: skipping the destructive format test")
         else:
-            self.run_xtetest_format()
-            self.run_format()
-            self.run_diskcopy()
-            self.run_sysgen()
+            self.step(self.run_xtetest_format)
+            self.step(self.run_format)
+            self.step(self.run_diskcopy)
+            self.step(self.run_sysgen)
         # The distribution image is a different file; this reboots into it.
-        self.run_bbcbasic()
+        self.step(self.run_bbcbasic)
         # The 720K distribution is another different file; likewise.
-        self.run_dist720()
+        self.step(self.run_dist720)
         # UNDELETE needs a 180K image (16-bit block directories are refused),
         # so it boots its own scratch copy and therefore runs last.
-        self.run_undelete()
-        self.check_fdc()
+        self.step(self.run_undelete)
         self.log("all checks passed")
 
 

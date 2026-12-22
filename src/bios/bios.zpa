@@ -1339,7 +1339,7 @@ xbios_handler:
     cp 0x80
     jr nc, .dri_data_error
     ld a, (dd_results + 2)        ; ST1
-    and 0x3B
+    and 0x37                      ; DE, OR, ND, NW, MA
     jr nz, .dri_data_error
     ld a, (dd_results + 6)        ; R
     scf
@@ -2380,9 +2380,8 @@ xbios_handler:
     ld a, ixh
     cp 0xC0
     jr c, .ddp_bad_bank
-    ld a, (dd_sector)
-    ld e, a
-    call .dd_map_sector
+    ld a, (dd_sector)             ; whole sectors from 0, not 128-byte records
+    add a, (ix + XDPB_FIRST)
     ld (dd_phys_sec), a
     ld a, (dd_track)
     ld d, a
@@ -2429,19 +2428,6 @@ xbios_handler:
     ld (disk_head), a
     ld a, d
     srl a
-    ret
-
-; E = logical sector, IX = XDPB; returns A = physical sector ID.
-.dd_map_sector:
-    ld a, e
-    ld b, (ix + XDPB_PSH)
-.dms_shift:
-    dec b
-    jp m, .dms_done
-    srl a
-    jr .dms_shift
-.dms_done:
-    add a, (ix + XDPB_FIRST)
     ret
 
 .dd2_bad_bank:

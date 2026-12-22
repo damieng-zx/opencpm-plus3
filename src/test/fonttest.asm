@@ -16,7 +16,7 @@
 ;                             cannot be printed
 ;
 ; Keys: N/SPACE next, P previous, 1-6 jump, W cycle 32/51/64, R redraw,
-;       Q/ESC quit.
+;       Q/ESC quit, back in the width it started in.
 ;
 ; All three fonts (32, 51 and 64 columns) carry the full 256-code set, so
 ; every page draws the same glyphs in every width: ASCII 20-7F on page 1,
@@ -54,6 +54,8 @@ start:
     call no_wrap
     call stl_off
     call read_width
+    ld a, (actual_cols)
+    ld (start_cols), a
     call set_layout
     xor a
     ld (page), a
@@ -118,6 +120,17 @@ start:
     jr .main
 
 quit:
+    ld a, (start_cols)
+    ld hl, actual_cols
+    cp (hl)
+    jr z, .same_width
+    cp 80
+    ld de, s_enter80
+    push af
+    call z, puts
+    pop af
+    call nz, set_width
+.same_width:
     call clear_screen
     call wrap_on
     call flush
@@ -228,14 +241,19 @@ cycle_width:
 .to64:
     ld a, 64
 .set:
-    ld (bios_pb + 1), a
-    ld de, bios_pb
-    ld c, F_BIOS
-    call BDOS
+    call set_width
     call no_wrap
     call stl_off
     call read_width
     jp set_layout
+
+; set_width - BIOS function 32: A = 32, 51 or 64 columns
+;   Clobbers: AF, BC, DE, HL
+set_width:
+    ld (bios_pb + 1), a
+    ld de, bios_pb
+    ld c, F_BIOS
+    jp BDOS
 
 ; --------------------------------------------------------------------------
 ; draw_page - clear, frame, header, current page, help line
@@ -1117,6 +1135,7 @@ th_symbols:  db 'Symbols in use', 0
 th_maths:    db 'Maths in use', 0
 th_controls: db 'Controls & limits', 0
 
+s_enter80:     db ESC, 'x', 0
 s_clear:       db ESC, 'E', ESC, 'H', 0   ; clear, home: the Amstrad codes, not ANSI
 
 ; --------------------------------------------------------------------------
@@ -1299,6 +1318,7 @@ s_help_long:
 page:        db 0
 cols:        db 51
 actual_cols: db 51
+start_cols:  db 51
 cells:       db 9
 ctl_cells:   db 6
 grid_left:   db 3

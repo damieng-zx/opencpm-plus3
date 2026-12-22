@@ -351,7 +351,9 @@ class DiscPhase2(unittest.TestCase):
     def test_prepare_maps_geometry(self):
         body = handler_body(".dd_prepare:", ".dd_map_track:")
         self.assertIn("call flush_deblock_body", body)
-        self.assertIn("call .dd_map_sector", body)
+        # E counts whole sectors, as DISCKIT passes it, not records.
+        self.assertRegex(body, r"ld a, \(dd_sector\)[^\n]*\n"
+                               r"\s+add a, \(ix \+ XDPB_FIRST\)")
         self.assertIn("call .dd_map_track", body)
         self.assertIn("call fdc_seek", body)
 
@@ -377,7 +379,7 @@ class DiscPhase2(unittest.TestCase):
         self.assertIn("fmt_sc", body)
         self.assertIn("fmt_left", body)
         self.assertIn("bit 1, b", body)        # ST1.NW: write protected
-        self.assertIn("0x3B", body)            # data/ID error bits
+        self.assertIn("0x37", body)            # data/ID error bits
         self.assertIn("call fdc_read_result", body)   # A = ST0, B = ST1
 
     def test_tester_covers_phase2(self):
@@ -400,7 +402,7 @@ class DiscPhase2(unittest.TestCase):
         self.assertIn("fmtwrite_multi_pb", text)
         self.assertIn("0x45, 0x00, 0x26", text)
         self.assertIn("dw 1024", text)
-        # Non-destructive rejection cases: bad bank, low XDPB, unit 1.
+        # Non-destructive rejection cases: bad bank, low XDPB, unit 2.
         self.assertIn("32.FMTBAD", text)
         self.assertIn("0xB000", text)
         # ESC X viewport check in the same destructive run.
@@ -409,7 +411,7 @@ class DiscPhase2(unittest.TestCase):
     def test_smoke_runs_format_on_scratch(self):
         text = source("tools/zx84_smoke.py")
         self.assertIn("run_xtetest_format", text)
-        self.assertIn("10.FMT..OK", text)
+        self.assertIn('"10.FMT"', text)
         self.assertIn("format-test.dsk", text)
 
     def test_quick_mode_skips_the_destructive_test(self):
@@ -452,8 +454,8 @@ class DdSetup(unittest.TestCase):
         self.assertIn("30.SETUPX", tester)
         self.assertIn("setup_pb_edge", tester)
         smoke = source("tools/zx84_smoke.py")
-        self.assertIn("11.SETUP..OK", smoke)
-        self.assertIn("30.SETUPX..OK", smoke)
+        self.assertIn('"11.SETUP"', smoke)
+        self.assertIn('"30.SETUPX"', smoke)
         self.assertIn("motor_off_ticks", smoke)
         self.assertIn("fdc_spec1", smoke)
         self.assertIn('"fdc_spec2", 0xFD', smoke)
@@ -514,7 +516,7 @@ class DdLDpb(unittest.TestCase):
         self.assertIn("DD_L_XDPB", tester)
         self.assertIn("13.XDPB", tester)
         smoke = source("tools/zx84_smoke.py")
-        self.assertIn("13.XDPB..OK", smoke)
+        self.assertIn('"13.XDPB"', smoke)
 
     def test_tester_covers_dpb(self):
         tester = source("src/test/xtetest.asm")
@@ -523,8 +525,8 @@ class DdLDpb(unittest.TestCase):
         self.assertIn("29.BADSPEC", tester)
         self.assertIn("bad_specs:", tester)
         smoke = source("tools/zx84_smoke.py")
-        self.assertIn("12.DPB..OK", smoke)
-        self.assertIn("29.BADSPEC..OK", smoke)
+        self.assertIn('"12.DPB"', smoke)
+        self.assertIn('"29.BADSPEC"', smoke)
 
 
 class DdLRead(unittest.TestCase):
@@ -569,8 +571,8 @@ class DdLRead(unittest.TestCase):
         self.assertIn("lread_bad_pb", tester)     # missing sector
         self.assertIn("lwrite_bank0_pb", tester)  # write bank rejection
         smoke = source("tools/zx84_smoke.py")
-        self.assertIn("14.LREAD..OK", smoke)
-        self.assertIn("28.LREADX..OK", smoke)
+        self.assertIn('"14.LREAD"', smoke)
+        self.assertIn('"28.LREADX"', smoke)
 
 
 class DdLWrite(unittest.TestCase):
@@ -600,7 +602,7 @@ class DdLWrite(unittest.TestCase):
         self.assertIn("DD_L_WRITE", tester)
         self.assertIn("15.LWRITE", tester)
         smoke = source("tools/zx84_smoke.py")
-        self.assertIn("15.LWRITE..OK", smoke)
+        self.assertIn('"15.LWRITE"', smoke)
 
 
 class KmSetSpeed(unittest.TestCase):
@@ -640,12 +642,12 @@ class KmSetSpeed(unittest.TestCase):
         self.assertIn("16.KMSPD", tester)
         self.assertIn("27.KMZERO", tester)
         self.assertIn("31.KREPEAT", tester)
-        self.assertIn("0x00FA", tester)          # slow start-up delay
+        self.assertIn("0xFA01", tester)          # slow start-up delay
         smoke = source("tools/zx84_smoke.py")
-        self.assertIn("16.KMSPD..OK", smoke)
-        self.assertIn("27.KMZERO..OK", smoke)
-        self.assertIn("31.KREPEAT..OK", smoke)
-        self.assertIn('self.key("a", frames=60)', smoke)
+        self.assertIn('"16.KMSPD"', smoke)
+        self.assertIn('"27.KMZERO"', smoke)
+        self.assertIn('"31.KREPEAT"', smoke)
+        self.assertIn('{"name": "a", "frames": 60}', smoke)    # held down
         self.assertIn("value != 256", smoke)
         self.assertIn("kbd_repeat_delay", smoke)
 
@@ -682,7 +684,7 @@ class KmKtPut(unittest.TestCase):
         self.assertIn("KM_KT_PUT", tester)
         self.assertIn("17.KTPUT", tester)
         smoke = source("tools/zx84_smoke.py")
-        self.assertIn("17.KTPUT..OK", smoke)
+        self.assertIn('"17.KTPUT"', smoke)
         self.assertIn("kbd_token_count", smoke)
 
 
@@ -711,7 +713,7 @@ class KmKtGet(unittest.TestCase):
         self.assertIn("KM_KT_GET", tester)
         self.assertIn("18.KTGET", tester)
         smoke = source("tools/zx84_smoke.py")
-        self.assertIn("18.KTGET..OK", smoke)
+        self.assertIn('"18.KTGET"', smoke)
         self.assertIn("kbd_token_head", smoke)
 
 
@@ -760,9 +762,9 @@ class KmSetKey(unittest.TestCase):
         self.assertIn("0x4828", tester)          # invalid key 40
         smoke = source("tools/zx84_smoke.py")
         self.assertIn("19.KTAB..", smoke)
-        self.assertIn("19.CAPS..OK", smoke)
+        self.assertIn('"19.CAPS"', smoke)
         self.assertIn('self.key("shift+x"', smoke)
-        self.assertIn("25.SETKEY..OK", smoke)
+        self.assertIn('"25.SETKEY"', smoke)
         self.assertIn('self.key("z")', smoke)
         self.assertIn("0xA900", smoke)
 
@@ -811,8 +813,8 @@ class KmSetExpand(unittest.TestCase):
         self.assertIn("26.EXPMAX", tester)
         self.assertIn('db "HELLO"', tester)
         smoke = source("tools/zx84_smoke.py")
-        self.assertIn("20.EXP..OK", smoke)
-        self.assertIn("26.EXPMAX..OK", smoke)
+        self.assertIn('"20.EXP"', smoke)
+        self.assertIn('"26.EXPMAX"', smoke)
         self.assertIn("0xA9A0 + 5 * 32", smoke)
         self.assertIn("0xA9A0 + 30 * 32", smoke)
 
@@ -876,12 +878,12 @@ class Bank6Scratch(unittest.TestCase):
         for token in ("BANK6_GAPS", "(0xA6FD, 3)", "(0xA83D, 3)",
                       "(0xA870, 0x10)", "(0xA882, 0x0E)", "(0xA8E7, 0x19)",
                       "(0xADA4, 0x25C)",
-                      "self.run_bank6_sentinels()",
+                      "self.step(self.run_bank6_sentinels)",
                       "self.check_bank6_sentinels()"):
             self.assertIn(token, smoke)
         # The check must run before the scratch-image test reboots.
         self.assertLess(smoke.index("self.check_bank6_sentinels()"),
-                        smoke.index("self.run_xtetest_format()"))
+                        smoke.index("self.step(self.run_xtetest_format)"))
 
     def test_smoke_reads_moved_state_from_bank6(self):
         smoke = source("tools/zx84_smoke.py")
@@ -911,7 +913,7 @@ class CdVersion(unittest.TestCase):
         self.assertIn("CD_VERSION", tester)
         self.assertIn("21.CDVER", tester)
         smoke = source("tools/zx84_smoke.py")
-        self.assertIn("21.CDVER..OK", smoke)
+        self.assertIn('"21.CDVER"', smoke)
 
 
 class CdInfo(unittest.TestCase):
@@ -950,7 +952,7 @@ class CdInfo(unittest.TestCase):
         self.assertIn("CD_INFO", tester)
         self.assertIn("22.CDINFO", tester)
         smoke = source("tools/zx84_smoke.py")
-        self.assertIn("22.CDINFO..OK", smoke)
+        self.assertIn('"22.CDINFO"', smoke)
 
 
 class DdDriveStatus(unittest.TestCase):
@@ -975,7 +977,7 @@ class DdDriveStatus(unittest.TestCase):
         self.assertIn("DD_DRIVE_STATUS", tester)
         self.assertIn("23.DRIVESTAT", tester)
         smoke = source("tools/zx84_smoke.py")
-        self.assertIn("23.DRIVESTAT..OK", smoke)
+        self.assertIn('"23.DRIVESTAT"', smoke)
 
 
 class XbiosCoverage(unittest.TestCase):
@@ -1005,9 +1007,8 @@ class KmKtWrap(unittest.TestCase):
         self.assertIn("ld ix, 20", body)          # wrap cycles
         self.assertIn("24.KTWRAP", tester)
         smoke = source("tools/zx84_smoke.py")
-        self.assertIn("24.KTWRAP..OK", smoke)
-        self.assertIn('("kbd_token_head", 6)', smoke)
-        self.assertIn('("kbd_token_tail", 6)', smoke)
+        self.assertIn('"24.KTWRAP"', smoke)
+        self.assertIn("(ring_start + 6) % 16", smoke)
 
 
 class TesterConstants(unittest.TestCase):

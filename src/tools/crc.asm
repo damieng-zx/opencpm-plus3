@@ -679,24 +679,18 @@ CRC_STEP        macro
     ld a, h
     add a, CRC32_TAB / 256        ; entry page = table page + index >> 6
     ld h, a                       ; HL = address of the 4-byte entry
-    ; crc >>= 8: little-endian, so the bytes each move down one slot
+    ; crc = (crc >> 8) ^ entry in one pass: little-endian, so each byte moves
+    ; down one slot and picks up its entry byte on the way.  crc[3] is loaded
+    ; rather than xored because the shift leaves it zero.
     ld a, (crc32 + 1)
+    xor (hl)
     ld (crc32 + 0), a
+    inc hl
     ld a, (crc32 + 2)
+    xor (hl)
     ld (crc32 + 1), a
+    inc hl
     ld a, (crc32 + 3)
-    ld (crc32 + 2), a
-    ; xor the entry into it; crc[3] is loaded rather than xored because the
-    ; shift left it zero and e[3] is the whole top byte.
-    ld a, (crc32 + 0)
-    xor (hl)
-    ld (crc32 + 0), a
-    inc hl
-    ld a, (crc32 + 1)
-    xor (hl)
-    ld (crc32 + 1), a
-    inc hl
-    ld a, (crc32 + 2)
     xor (hl)
     ld (crc32 + 2), a
     inc hl
@@ -714,14 +708,8 @@ CRC_STEP        macro
 ; everything else is in registers: DE walks the buffer, B drives `djnz` and HL
 ; addresses the table entry.  No call per byte.
 ;
-; The old form kept the pointer and count in fb_ptr/fb_left and called
-; crc32_byte for every byte.  Measured in isolation, with no disk or BDOS in
-; the loop (8K, markers around the fold only):
-;
-;     old 558 T/byte (6.1 KB/s)   ->   new 311 T/byte (11.0 KB/s)
-;
-; tools/ckbench.py measures a tighter CRC-32 byte-table loop at 282 T/byte;
-; the difference is this routine's extra `inc hl` per table byte.
+; tools/ckbench.py measures this loop as its phase 9: 233 T/byte, against 311
+; for one that shifts the CRC and xors the entry in two passes (phase 8).
 ;
 ; The walk is 256 bytes at a time so `djnz` can be the inner counter; the page
 ; count and the final partial page arrive in B and C.

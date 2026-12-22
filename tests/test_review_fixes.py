@@ -673,12 +673,12 @@ class P2F49Bounds(unittest.TestCase):
 
 
 class P2FdcSt1Mask(unittest.TestCase):
-    """ST1 error mask must include ND (0x08) and exclude reserved bit 2."""
+    """ST1 error mask must include ND (bit 2) and exclude unused bit 3."""
 
     def test_st1_mask(self):
         text = source("src/bios/fdc765.zpa")
-        self.assertGreaterEqual(text.count("and 0x3B"), 2)
-        self.assertNotIn("and 0x37", text)
+        self.assertGreaterEqual(text.count("and 0x37"), 2)
+        self.assertNotIn("and 0x3B", text)
 
 
 class P2TabExpansion(unittest.TestCase):

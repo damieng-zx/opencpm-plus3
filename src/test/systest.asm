@@ -5,7 +5,8 @@
 ; it is on; it changes nothing on disc.
 ;
 ; Runs:
-;   1. TPA stack top / bios_visible path / deep stack
+;   1. TPA stack top / bios_visible path / deep stack / BDOS and BIOS calls
+;      with the stack in each bank of the TPA
 ;   2. BIOS MOVE direction (XMOVE TPA->TPA)
 ;   3. Clock ticking in TPA mode without BDOS calls
 ;   4. BDOS F14/F32 leave page-zero 0004h (user/drive) to the CCP
@@ -77,7 +78,7 @@ start:
     ; Direct BIOS CONOUT via the visible table: BIOS base = (0001h) - 3.
     call bios_conout_x
 
-    ; --- 3. Deep stack, then another direct BIOS call --------------------
+    ; --- 3. BDOS and BIOS calls on a deep stack, which must come back whole
     ld bc, 0x0200                 ; 512 words = 1K
 .deep:
     push bc
@@ -86,8 +87,36 @@ start:
     or c
     jr nz, .deep
 
-    ld sp, (tpa_top)              ; discard the deep stack
     call bios_conout_y
+    ld c, 12
+    call BDOS                     ; F12: no output
+
+    ld bc, 1                      ; pushed last
+.shallow:
+    pop hl
+    or a
+    sbc hl, bc
+    jr nz, .sp_bad
+    inc bc
+    ld a, b
+    cp 0x02                       ; 0200h was pushed first
+    jr nz, .shallow
+    pop hl
+    or a
+    sbc hl, bc
+    jr nz, .sp_bad
+
+    ; The system bank maps other memory over the whole TPA below C000h, so
+    ; a stack in any of its banks has to survive the switch.
+    ld hl, 0x3000                 ; bank 0
+    call stack_at
+    jr nz, .sp_bad
+    ld hl, 0x6000                 ; bank 1, under the RAM disk and the screen
+    call stack_at
+    jr nz, .sp_bad
+    ld hl, 0xA000                 ; bank 2, under the system's buffers
+    call stack_at
+    jr nz, .sp_bad
 
     ld de, msg_stack_ok
     call print
@@ -193,15 +222,29 @@ p0_test:
 
     ld c, 25
     call BDOS
+    ld (p0_drive), a
     ld e, a
+    ld a, (ours)
+    or a
+    jr z, .p0_same                ; elsewhere F14 may log the drive in
+    ld a, e
+    or a
+    ld e, 0                       ; A:, or C: when A: is current
+    jr nz, .p0_same
+    ld e, 2
+.p0_same:
     ld c, 14
-    call BDOS                     ; F14: select the current drive again
+    call BDOS                     ; F14: select a different drive
 
     ld a, (0x0004)
     ld b, a
     ld a, (p0_before)
     cp b
     push af                       ; Z = unchanged
+    ld a, (p0_drive)
+    ld e, a
+    ld c, 14
+    call BDOS                     ; put the drive back
     ld a, (p0_before)
     rrca
     rrca
@@ -282,6 +325,32 @@ print:
     call BDOS
     ret
 
+; stack_at — BDOS and BIOS calls with SP = HL.  Out: Z = the word on that
+; stack and SP itself came back unchanged.
+stack_at:
+    ; lint-exempt: stack  ; borrows another stack
+    ld (caller_sp), sp
+    ld (test_sp), hl
+    ld sp, hl
+    ld de, 0x55AA
+    push de
+    ld c, 12
+    call BDOS
+    ld a, 2
+    call compute_bios_entry
+    call call_bios_ent            ; CONST
+    pop de
+    ld hl, 0
+    add hl, sp
+    ld sp, (caller_sp)
+    ld bc, (test_sp)
+    or a
+    sbc hl, bc
+    ret nz
+    ld hl, 0x55AA
+    sbc hl, de
+    ret
+
 ; compute_bios_entry — A = function number; store its bank-4 entry in
 ; (bios_ent).  BIOS base = word at 0001h - 3.
 compute_bios_entry:
@@ -332,6 +401,8 @@ bios_conout:
 ; ==========================================================================
 entry_sp:      dw 0
 tpa_top:       dw 0
+caller_sp:     dw 0
+test_sp:       dw 0
 ours:          db 0           ; 1 = this is our CP/M 3
 bios_ent:      dw 0
 src_txt:       db 'MOVE1234'
@@ -348,6 +419,7 @@ msg_clock_skip: db 13, 10, 'CLOCK SKIP (not this system)', 13, 10, '$'
 msg_p0_ok:     db 13, 10, 'P0 PASS', 13, 10, '$'
 msg_p0_bad:    db 13, 10, 'P0 BAD', 13, 10, '$'
 p0_before:     db 0
+p0_drive:      db 0
 msg_tab:       db 13, 10, 'TAB:', 13, 10, '$'
 msg_delim_pass: db 13, 10, 'DELIM PASS', 13, 10, '#'
 msg_delim_bad: db 13, 10, 'DELIM BAD', 13, 10, '$'

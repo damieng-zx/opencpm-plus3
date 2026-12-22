@@ -71,9 +71,9 @@ class DisktestCoverage(unittest.TestCase):
         text = source("src/test/disktest.asm")
         body = text[text.index("test22:"):text.index("t22_new:")]
         self.assertIn("ld c, 40", body)             # write random zero fill
-        self.assertIn("call t22_all_zero", body)    # gap records read empty
+        self.assertIn("call t22_gap", body)         # gap records read empty
         self.assertIn("ld c, 34", body)             # plain write random
-        self.assertIn("cp 0xAA", body)              # F34 leaves stale data
+        self.assertIn("ld a, 0xAA", body)           # F34 leaves stale data
         self.assertIn("0xAA", body)                 # stale pattern source
 
 

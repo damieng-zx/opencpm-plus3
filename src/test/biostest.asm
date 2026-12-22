@@ -6,13 +6,16 @@
 ; points are covered directly.  BOOT/WBOOT, CONIN (blocking), BNKSEL (it
 ; would leave the TPA) and the XBIOS USERF entry (XTETEST) are skipped.
 ;
-; The disc checks read the boot-track record, write it back unchanged and
-; read it into a second buffer, so the running system disc is not altered.
+; The disc checks read records of tracks 0 and 1 of the drive it is run from.
+; WRITE changes the last record of track 0, which no boot code uses, and puts
+; it back; nothing is written unless it could be read first.
 ;
 ; Runs on this system and on Locomotive's CP/M Plus.  Here the printer and the
-; serial port are null devices that are always ready; elsewhere there may be
-; nothing attached and the call would wait for ever, so those tests ask the
+; serial port are null devices that take every character; elsewhere there may
+; be nothing attached and the call would wait for ever, so those tests ask the
 ; device's status first and show SKIP if it is not ready.
+;
+; The number of failures is printed at the end, if there were any.
 ;
 ; Build: sjasmplus --raw=build/biostest.com src/test/biostest.asm
 
@@ -49,6 +52,15 @@ B_MOVE      equ 25
 B_TIME      equ 26
 B_SETBNK    equ 28
 B_XMOVE     equ 29
+
+; Disc buffers above the program.  512 bytes each: READ delivers a 128-byte
+; record here, but a whole sector on a BIOS that leaves deblocking to the BDOS.
+buf0        equ 4000h           ; track 0, first sector
+buf1        equ 4200h           ; track 1, first sector
+buf2        equ 4400h
+buf3        equ 4600h
+SENTINEL    equ 0E6h
+F10_HIST    equ 0BF00h          ; our bank 6: the previous command line
 
 start:
     ; Is this our CP/M 3?  F120 (the SETDEF order byte) is ours, 0-3; any other
@@ -98,9 +110,36 @@ start:
     call t_b26
     call t_b28
 
+    ld a, (failures)
+    or a
+    jr z, .done
+    ld b, a
+    xor a
+.decimal:
+    add a, 1
+    daa
+    djnz .decimal
+    ld hl, msg_count
+    call .digit                 ; the tens, then the units
+    call .digit
+    ld de, msg_failures
+    call print
+.done:
     ld de, msg_done
     call print
     rst 0
+.digit:
+    rlca
+    rlca
+    rlca
+    rlca
+    push af
+    and 0Fh
+    add a, '0'
+    ld (hl), a
+    inc hl
+    pop af
+    ret
 
 ; --------------------------------------------------------------------------
 ; B02 CONST - A = 00h (no key) or FFh (key ready)
@@ -178,7 +217,7 @@ t_b07:
     jp bpass
 
 ; --------------------------------------------------------------------------
-; B08-B12 HOME, SELDSK, SETTRK, SETSEC, SETDMA - set up a boot-record read
+; B08-B13 - each entry must have its own effect on what READ delivers
 ; --------------------------------------------------------------------------
 t_b08:
     ld de, lbl_08
@@ -186,9 +225,38 @@ t_b08:
     ; HOME acts on the selected drive, and CP/M 3 wants a SELDSK first: the
     ; drive the CCP last selected may not be the one under test.
     call select_drive
-    ld a, B_HOME
+    ld bc, 0                   ; the first sectors of tracks 0 and 1
+    ld de, 0
+    ld hl, buf0
+    call read_at
+    jp nz, bfail
+    ld bc, 1
+    ld de, 0
+    ld hl, buf1
+    call read_at
+    jp nz, bfail
+    ld hl, buf0                ; they differ on any disc with a system or a
+    ld de, buf1                ; directory, so the track can be told
+    call same
+    jp z, bfail
+    ld a, B_HOME               ; the head is on track 1
     call compute_bios_entry
     call call_bios_ent
+    ld hl, buf2
+    call wipe
+    ld a, B_SETDMA
+    call compute_bios_entry
+    ld bc, buf2
+    call call_bios_ent
+    ld a, B_READ
+    call compute_bios_entry
+    call call_bios_ent
+    or a
+    jp nz, bfail
+    ld hl, buf2
+    ld de, buf0
+    call same
+    jp nz, bfail
     jp bpass
 
 t_b09:
@@ -198,97 +266,232 @@ t_b09:
     ld a, h
     or l
     jp z, bfail
+    ld (dph), hl
+    ld a, (ours)
+    or a
+    jp z, bpass
+    ld a, B_SELDSK             ; there is no drive P:
+    call compute_bios_entry
+    ld c, 15
+    ld e, 0
+    call call_bios_ent
+    ld a, h
+    or l
+    jp nz, bfail
+    call select_drive
     jp bpass
 
 t_b10:
     ld de, lbl_10
     call print
-    ld a, B_SETTRK
-    call compute_bios_entry
-    ld bc, 0                   ; boot track
-    call call_bios_ent
+    ld hl, buf0                ; from t_b08: two tracks, two contents
+    ld de, buf1
+    call same
+    jp z, bfail
+    ld bc, 1                   ; there and back, sector 0 each time
+    ld de, buf1
+    call .track
+    jp nz, bfail
+    ld bc, 0
+    ld de, buf0
+    call .track
+    jp nz, bfail
     jp bpass
+.track:
+    push de
+    ld de, 0
+    ld hl, buf2
+    call read_at
+    pop de
+    ret nz
+    ld hl, buf2
+    jp same
 
 t_b11:
     ld de, lbl_11
     call print
-    ld a, B_SETSEC
-    call compute_bios_entry
-    ld bc, 0                   ; first 128-byte record
-    call call_bios_ent
+    ld bc, 0                   ; the next sector holds something else
+    ld de, 1
+    ld hl, buf2
+    call read_at
+    jp nz, bfail
+    ld hl, buf2
+    ld de, buf0
+    call same
+    jp z, bfail
+    ld bc, 0                   ; and the first is still itself
+    ld de, 0
+    ld hl, buf3
+    call read_at
+    jp nz, bfail
+    ld hl, buf3
+    ld de, buf0
+    call same
+    jp nz, bfail
     jp bpass
 
 t_b12:
     ld de, lbl_12
     call print
-    ld a, B_SETDMA
-    call compute_bios_entry
-    ld bc, disk_buf
-    call call_bios_ent
+    ld bc, 0
+    ld de, 0
+    ld hl, buf3
+    call read_at
+    jp nz, bfail
+    ld hl, buf3
+    call wipe
+    ld bc, 0                   ; same sector, another address
+    ld de, 0
+    ld hl, buf2
+    call read_at
+    jp nz, bfail
+    ld hl, buf2
+    ld de, buf0
+    call same
+    jp nz, bfail
+    ld hl, buf2
+    call is_wiped
+    jp z, bfail
+    ld hl, buf3                ; and nothing at the old one
+    call is_wiped
+    jp nz, bfail
     jp bpass
 
 ; --------------------------------------------------------------------------
-; B13 READ - read the boot-track record into disk_buf
+; B13 READ - the whole record must arrive
 ; --------------------------------------------------------------------------
 t_b13:
     ld de, lbl_13
     call print
-    ld a, B_READ
-    call compute_bios_entry
-    call call_bios_ent
-    or a
+    ld hl, buf0                ; the first read of all, in t_b08
+    call is_wiped
+    jp z, bfail
+    ld hl, buf1
+    call is_wiped
+    jp z, bfail
+    ld bc, 0
+    ld de, 0
+    ld hl, buf2
+    call read_at
+    jp nz, bfail
+    ld hl, buf2
+    ld de, buf0
+    call same
     jp nz, bfail
     jp bpass
 
 ; --------------------------------------------------------------------------
-; B14 WRITE - write the same record back, then read it into disk_buf2 and
-; compare.  The buffer already holds the bytes the READ returned, so the
-; disc contents do not change.
+; B14 WRITE - complement the last record of track 0, see that it reached the
+; disc, and put it back.  Reading a sector of track 1 in between empties a
+; one-sector deblocking buffer, so the read-back comes from the disc.
 ; --------------------------------------------------------------------------
 t_b14:
     ld de, lbl_14
     call print
+    ld hl, buf2                ; what is there now
+    call .read
+    jp nz, bfail
+    ld hl, buf2                ; never write what READ did not deliver
+    call is_wiped
+    jp z, bfail
+    ld hl, buf2
+    ld de, buf3
+    ld bc, 512
+.invert:
+    ld a, (hl)
+    cpl
+    ld (de), a
+    inc hl
+    inc de
+    dec bc
+    ld a, b
+    or c
+    jr nz, .invert
+
+    ld hl, buf3
+    call .write
+    push af
+    call .verify               ; against buf3
+    push af
+    ld hl, buf2                ; put it back whatever happened
+    ld de, buf3
+    ld bc, 512
+    ldir
+    ld hl, buf3
+    call .write
+    push af
+    call .verify
+    pop bc
+    or b
+    pop bc
+    or b
+    pop bc
+    or b
+    jp nz, bfail
+    jp bpass
+
+; .verify - does the disc hold buf3?  Out: A = 0 if so
+.verify:
+    ld bc, 1
+    ld de, 0
+    ld hl, buf1
+    call read_at
+    ret nz
+    ld hl, disk_buf
+    call .read
+    ret nz
+    ld hl, disk_buf
+    ld de, buf3
+    call same
+    ld a, 1
+    ret nz
+    dec a
+    ret
+
+; .read - the record under test into HL.  Out: A = READ's result, Z = 0
+.read:
+    call .where
+    jp read_at
+
+; .write - HL to the record under test.  Out: A = WRITE's result
+.write:
+    call .where
+    call set_up
     ld a, B_WRITE
     call compute_bios_entry
     xor a                      ; write type 0 (normal)
     ld c, a
-    call call_bios_ent
-    or a
-    jp nz, bfail
+    jp call_bios_ent
 
-    ; Read it back into a second buffer.
-    ld a, B_SETDMA
-    call compute_bios_entry
-    ld bc, disk_buf2
-    call call_bios_ent
-    ld a, B_READ
-    call compute_bios_entry
-    call call_bios_ent
+; .where - BC = track 0, DE = its last record (ours) or sector (elsewhere)
+.where:
+    ld bc, 0
+    ld de, 35
+    ld a, (ours)
     or a
-    jp nz, bfail
-
-    ld hl, disk_buf
-    ld de, disk_buf2
-    ld b, 8
-.cmp:
-    ld a, (de)
-    cp (hl)
-    jp nz, bfail
-    inc hl
-    inc de
-    djnz .cmp
-    jp bpass
+    ret nz
+    ld e, 8
+    ret
 
 ; --------------------------------------------------------------------------
-; B15-B19 status stubs
+; B15-B19 status calls
+; Here a device is ready to take output only while its redirection vector
+; names the console (DEVICE LST:=CRT); a null device reports 0.
 ; --------------------------------------------------------------------------
 t_b15:
     ld de, lbl_15
     call print
+    ld a, (ours)
+    or a
+    jp z, bskip_ours
+    ld a, 02Ah             ; LOVEC
+    call vector_ready
+    push af
     ld a, B_LISTST
     call compute_bios_entry
     call call_bios_ent
-    or a
+    pop bc
+    cp b
     jp nz, bfail
     jp bpass
 
@@ -334,10 +537,17 @@ t_b18:
 t_b19:
     ld de, lbl_19
     call print
+    ld a, (ours)
+    or a
+    jp z, bskip_ours
+    ld a, 028h             ; AOVEC
+    call vector_ready
+    push af
     ld a, B_AUXOST
     call compute_bios_entry
     call call_bios_ent
-    or a
+    pop bc
+    cp b
     jp nz, bfail
     jp bpass
 
@@ -373,6 +583,21 @@ t_b22:
     ld a, h
     or l
     jp z, bfail
+    ld a, (ours)               ; ours is in common memory, so look inside:
+    or a                       ; the drive's entry is the DPH SELDSK gave
+    jp z, bpass
+    ld a, (drive)
+    add a, a
+    ld e, a
+    ld d, 0
+    add hl, de
+    ld e, (hl)
+    inc hl
+    ld d, (hl)
+    ld hl, (dph)
+    or a
+    sbc hl, de
+    jp nz, bfail
     jp bpass
 
 ; --------------------------------------------------------------------------
@@ -401,7 +626,7 @@ t_b24:
     jp bpass
 
 ; --------------------------------------------------------------------------
-; B29 XMOVE (TPA -> TPA), then B25 MOVE
+; B29 XMOVE (system -> TPA, and here the other way), then B25 MOVE
 ; --------------------------------------------------------------------------
 t_b29:
     ld de, lbl_29
@@ -409,6 +634,12 @@ t_b29:
     ; CP/M 3 numbers the banks: 0 = system, 1 = TPA.  Move from the system
     ; bank to the TPA first: the 64 bytes at 0000h there are the system's
     ; own, not page zero, so they must differ from what the TPA holds.
+    ld hl, move_big
+    ld b, 64
+.fill:
+    ld (hl), SENTINEL
+    inc hl
+    djnz .fill
     ld a, B_XMOVE
     call compute_bios_entry
     ld bc, 0x0100              ; B = destination 1 (TPA), C = source 0 (system)
@@ -419,6 +650,16 @@ t_b29:
     ld de, 0                   ; source, in the system bank
     ld bc, 64
     call call_bios_ent
+    ld hl, move_big + 63       ; all 64 must have been written
+    ld b, 64
+.arrived:
+    ld a, (hl)
+    cp SENTINEL
+    jr nz, .moved
+    dec hl
+    djnz .arrived
+    jp bfail                   ; nothing came
+.moved:
     ld hl, move_big
     ld de, 0                   ; the TPA's page zero
     ld b, 64
@@ -431,6 +672,8 @@ t_b29:
     djnz .sysdiff
     jp bfail                   ; identical: bank 0 was the TPA
 .differs:
+    call xmove_round
+    jp nz, bfail
     ; XMOVE lasts one MOVE, so t_b25's MOVE (no XMOVE) is within the TPA.
     jp bpass
 
@@ -447,6 +690,16 @@ t_b25:
     ld de, move_src
     ld bc, 8
     call call_bios_ent
+    push de                    ; both come back past the last byte
+    ld de, move_dst + 8
+    or a
+    sbc hl, de
+    pop hl
+    jp nz, bfail
+    ld de, move_src + 8
+    or a
+    sbc hl, de
+    jp nz, bfail
     ld hl, move_src
     ld de, move_dst
     ld b, 8
@@ -480,9 +733,144 @@ t_b28:
     call call_bios_ent
     jp bpass
 
+; xmove_round - TPA to the system bank and back, on our system only: 64
+; bytes of the saved command line in bank 6, which are put back.
+;   Out: Z = the bytes came back (or another system)
+xmove_round:
+    ld a, (ours)
+    or a
+    jr z, .skip
+    ld bc, 0x0100              ; system -> TPA: keep what is there
+    ld hl, buf2
+    ld de, F10_HIST
+    call .move
+    ld bc, 0x0001              ; TPA -> system
+    ld hl, F10_HIST
+    ld de, .pattern
+    call .move
+    ld hl, buf3
+    call wipe
+    ld bc, 0x0100              ; and back
+    ld hl, buf3
+    ld de, F10_HIST
+    call .move
+    ld bc, 0x0001              ; put the line back
+    ld hl, F10_HIST
+    ld de, buf2
+    call .move
+    ld hl, buf3
+    ld de, .pattern
+    ld b, 64
+    jp same.next
+.skip:
+    xor a
+    ret
+; .move - XMOVE with BC, then 64 bytes from DE to HL
+.move:
+    push hl
+    push de
+    push bc
+    ld a, B_XMOVE
+    call compute_bios_entry
+    pop bc
+    call call_bios_ent
+    ld a, B_MOVE
+    call compute_bios_entry
+    pop de
+    pop hl
+    ld bc, 64
+    jp call_bios_ent
+.pattern:
+    db "0123456789ABCDEF0123456789abcdefGHIJKLMNOPQRSTUVghijklmnopqrstuv"
+
 ; --------------------------------------------------------------------------
 ; Helpers
 ; --------------------------------------------------------------------------
+
+; set_up - SETTRK BC, SETSEC DE, SETDMA HL
+set_up:
+    push hl
+    push de
+    ld a, B_SETTRK
+    call entry_keep_bc
+    call call_bios_ent
+    ld a, B_SETSEC
+    pop bc
+    call entry_keep_bc
+    call call_bios_ent
+    ld a, B_SETDMA
+    pop bc
+    call entry_keep_bc
+    jp call_bios_ent
+
+entry_keep_bc:
+    push bc
+    call compute_bios_entry
+    pop bc
+    ret
+
+; read_at - wipe the buffer HL, then READ track BC, sector DE into it
+;   Out: A = READ's result, Z = success
+read_at:
+    push bc
+    push de
+    push hl
+    call wipe
+    pop hl
+    pop de
+    pop bc
+    call set_up
+    ld a, B_READ
+    call compute_bios_entry
+    call call_bios_ent
+    or a
+    ret
+
+; wipe - fill the first 128 bytes at HL with SENTINEL
+wipe:
+    ld b, 128
+.next:
+    ld (hl), SENTINEL
+    inc hl
+    djnz .next
+    ret
+
+; is_wiped - Z if the 128 bytes at HL are all still SENTINEL
+is_wiped:
+    ld b, 128
+    ld a, SENTINEL
+.next:
+    cp (hl)
+    ret nz
+    inc hl
+    djnz .next
+    ret
+
+; same - Z if the 128 bytes at HL and DE are equal
+same:
+    ld b, 128
+.next:
+    ld a, (de)
+    cp (hl)
+    ret nz
+    inc hl
+    inc de
+    djnz .next
+    ret
+
+; vector_ready - A = FFh if the redirection vector at SCB offset A names the
+; console (bit 15), else 0
+vector_ready:
+    ld l, a
+    ld h, 0                    ; operation 0: get
+    ld (scb_pb), hl
+    ld de, scb_pb
+    ld c, 49
+    call BDOS
+    ld a, h
+    rla
+    sbc a, a
+    ret
 
 ; compute_bios_entry - A = function number; store its bank-4 entry
 ;   BIOS base = word at 0001h - 3 (0001h points at WBOOT, entry 1).
@@ -528,6 +916,8 @@ bpass:
     jp print_crlf
 
 bfail:
+    ld hl, failures
+    inc (hl)
     ld de, msg_fail
     ld c, F_PSTR
     call BDOS
@@ -585,6 +975,11 @@ msg_skip:   db "SKIP (device not ready)$"
 msg_skip_ours: db "SKIP (result is this system's own)$"
 ours:       db 0                ; 1 = this is our CP/M 3
 drive:      db 0                ; the drive the disc checks use
+failures:   db 0
+dph:        dw 0                ; what SELDSK gave for it
+scb_pb:     dw 0, 0
+msg_failures: db 0Dh, 0Ah, "Failures: "
+msg_count:  db "00$"
 crlf:       db 0Dh, 0Ah, '$'
 
 lbl_02:  db "B02 CONST   : $"
@@ -620,5 +1015,4 @@ move_dst:   ds 8
 move_big:   ds 64
 
 bios_ent:   dw 0
-disk_buf:   ds 128
-disk_buf2:  ds 128
+disk_buf:   ds 512              ; the record read back

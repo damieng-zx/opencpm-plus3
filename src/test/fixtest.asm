@@ -11,7 +11,7 @@
 ;   X6  F23 refuses an existing new name, then renames
 ;   X7  F19 deletes nothing when a match is read-only
 ;   X8  F14 refuses a drive with no DPH
-;   X9  F16 after a read works on a read-only drive
+;   X9  F28 marks the drive read-only; F16 after a read still works on it
 ;   X10 F37 clears the drive's read-only bit
 ;   X11 F15 opens a user-0 system file from another user, read-only
 ;   X12 F15 ignores junk in S2, as CP/M's Open clears it
@@ -19,18 +19,26 @@
 ;   X14 F20 ends at a short extent, whatever a random write left after it
 ;   X15 F34, F35 and F33 agree on record 40000
 ;
+; The checks run in user 0 (X11 needs it), and the caller's user is put back.
+;
 ; Build: sjasmplus --raw=build/fixtest.com src/test/fixtest.asm
 
     ORG 0100h
 
 BDOS    EQU 0005h
 FCB     EQU 005Ch
-DMA     EQU 0080h
 
 start:
     ld c, 25
     call BDOS
     ld (home), a
+    ld e, 0xFF
+    ld c, 32
+    call BDOS
+    ld (user), a
+    ld e, 0
+    ld c, 32
+    call BDOS
     ld e, 0xFF                 ; error mode: return, so a failure is seen
     ld c, 45
     call BDOS
@@ -193,6 +201,10 @@ x6:
     call open
     cp 0xFF
     jr z, x6_fail
+    ld hl, fn_fix
+    call open
+    cp 0xFF
+    jr nz, x6_fail             ; the old name is gone
     call pass
     jr x7
 x6_fail:
@@ -223,11 +235,7 @@ x7:
     call open
     cp 0xFF
     jr z, x7_fail              ; FIXA must still be there
-    ld hl, fn_fixb
-    call set_name              ; clear R/O again
-    ld de, FCB
-    ld c, 30
-    call BDOS
+    call clear_ro
     call pass
     jr x8
 x7_fail:
@@ -262,11 +270,17 @@ x9:
     call pstr
     ld c, 28                   ; F28: write-protect the current drive
     call BDOS
+    call home_ro
+    jr z, x9_fail              ; or X9 and X10 prove nothing
     ld hl, fn_fix2
     call open
+    cp 0xFF
+    jr z, x9_fail
     ld de, FCB
     ld c, 20
     call BDOS
+    or a
+    jr nz, x9_fail
     call close
     or a
     jr nz, x9_fail
@@ -279,28 +293,10 @@ x9_fail:
 x10:
     ld de, msg_x10
     call pstr
-    ld a, (home)
-    ld hl, 1
-    or a
-    jr z, .mask
-.shift:
-    add hl, hl
-    dec a
-    jr nz, .shift
-.mask:
-    push hl
-    ex de, hl
+    call home_mask
     ld c, 37
     call BDOS
-    ld c, 29                   ; F29: read-only vector
-    call BDOS
-    pop de
-    ld a, l
-    and e
-    ld b, a
-    ld a, h
-    and d
-    or b
+    call home_ro
     jr nz, x10_fail
     call pass
     jr x11
@@ -423,6 +419,8 @@ x14:
     ld de, FCB
     ld c, 34
     call BDOS                  ; and record 130, in extent 1
+    or a
+    jr nz, .bad                ; or there is nothing after the short extent
     call close
     ld hl, fn_fixs
     call open
@@ -442,6 +440,10 @@ x14:
     jr nz, .bad
     ld a, b
     cp 3                       ; ... after three records
+    jr nz, .bad
+    ld hl, 130
+    call rand_read             ; which is not where the file ends
+    or a
     jr nz, .bad
     call pass
     jr x15
@@ -469,6 +471,9 @@ x15:
     ld de, 40001
     or a
     sbc hl, de
+    ld a, (FCB + 35)
+    or h
+    or l
     jr nz, .bad
     ld hl, fn_fixs
     call open
@@ -486,6 +491,10 @@ x15:
 
 finish:
     call cleanup
+    ld a, (user)
+    ld e, a
+    ld c, 32
+    call BDOS
     ld e, 0
     ld c, 45
     call BDOS
@@ -496,10 +505,48 @@ finish:
 ; ---------------------------------------------------------------------------
 
 cleanup:
+    call clear_ro              ; X7 may have failed with FIXB read-only
     ld hl, fn_fixq
     call delete
     ld hl, fn_fixs
     jp delete
+
+; clear_ro — F30 FIXB.TMP with no attributes
+clear_ro:
+    ld hl, fn_fixb
+    call set_name
+    ld de, FCB
+    ld c, 30
+    jp BDOS
+
+; home_mask — DE = the current drive's bit
+home_mask:
+    ld a, (home)
+    ld hl, 1
+    or a
+    jr z, .done
+.shift:
+    add hl, hl
+    dec a
+    jr nz, .shift
+.done:
+    ex de, hl
+    ret
+
+; home_ro — NZ if F29's read-only vector has the current drive's bit
+home_ro:
+    ld c, 29
+    call BDOS
+    push hl
+    call home_mask
+    pop hl
+    ld a, l
+    and e
+    ld b, a
+    ld a, h
+    and d
+    or b
+    ret
 
 ; set_name — FCB = current drive, the 11-byte name at HL, the rest zero
 set_name:
@@ -610,6 +657,7 @@ pstr:
     jp BDOS
 
 home:   db 0
+user:   db 0
 count:  db 0
 
 fn_fix:  db "FIX     TMP"

@@ -59,7 +59,9 @@ scb_datefmt:
     db 1                           ; 0x0D: DATE order (0=US, 1=UK, 2=YMD)
 scb_swap_drive:
     db 0                           ; 0x0E: drive needing a swap (FCB numbering), 0 = none
-    ds 11                          ; 0x0F-0x19: reserved
+scb_ccpdu:
+    db 0                           ; 0x0F: the CCP's user << 4 | drive (restored by F47)
+    ds 10                          ; 0x10-0x19: reserved
 scb_conwidth:
     db 50                          ; 0x1A: console width - 1
     db 0                           ; 0x1B: reserved
@@ -121,6 +123,7 @@ scb_tpa:
     assert scb_rc == 0xF608, "miniccp.zpa CCP_RC_ADDR must match scb_rc"
     assert scb_coldboot == 0xF60A, "miniccp.zpa CCP_COLD_ADDR must match scb_coldboot"
     assert scb_swap_drive == 0xF60E, "miniccp.zpa CCP_SWAP_ADDR must match scb_swap_drive"
+    assert scb_ccpdu == 0xF60F, "miniccp.zpa CCP_DU_ADDR must match scb_ccpdu"
     assert scb_subdrv == 0xF60B, "miniccp.zpa CCP_SUB_ADDR must match scb_subdrv"
 
 ; Between the SCB and the BIOS jump table at F700h: the BIOS trampoline,
@@ -1197,6 +1200,7 @@ start_tpa:
     add a, a
     add a, a
     or h
+    ld (scb_ccpdu), a          ; the CCP starts on this drive and user
     ld h, a
     ld l, 0                    ; 0003 is reserved in CP/M 3: keep it zero
 

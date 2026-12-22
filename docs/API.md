@@ -540,7 +540,8 @@ BDOS restores the requested unit even when its drive parameters are cached.
   blocks that are allocated in the directory.
 
 #### F47 — Chain to Program
-- **In**: E=0xFF to adopt the current drive/user as the CCP's
+- **In**: E=0xFF to adopt the current drive/user as the CCP's; with any other
+  value the CCP goes back to the drive and user it had at its last prompt
 - **Note**: Sets a chain flag in the SCB (`scb_chain`, offset 0x07) and
   warm boots. The CCP sees the flag and executes the command line
   already at [0080h] instead of prompting, without clearing the program
@@ -567,6 +568,8 @@ BDOS restores the requested unit even when its drive parameters are cached.
   requires a swap (1 for A:, 2 for B:, 0 for neither). The CCP skips
   an idle check for `$$$.SUB` on that disc. A running submit still reads
   its saved drive and user. Writing the hint cannot change the BIOS mapping.
+- Open CP/M reserves offset 0x0F for the CCP's own drive (low nibble) and
+  user (high nibble), which F47 restores. The CCP writes it at each prompt.
 
 #### F50 — Direct BIOS Call
 - **In**: DE=PB (parameter block address)
@@ -604,6 +607,9 @@ BDOS restores the requested unit even when its drive parameters are cached.
   file is read-only, or R2 is non-zero (this filesystem never exceeds
   65535 records). H=1 (disc error) or H=2 (write-protected) reports a failed
   directory write.
+- **Note**: The read-only attribute is taken from the directory, whatever the
+  FCB says, and is reported as F19 does: 0xFF in error mode, otherwise
+  `Bdos Err: R/O` and a warm boot.
 - **Effect**: Shortening the file clears the archive bit on extent zero.
   Extents past the new length are removed from the directory
   and their blocks returned to the allocation vector. The extent holding
@@ -962,8 +968,8 @@ The erase, scroll and line operations all act inside the current viewport
 | `ESC M` | DL | Delete cursor row (rows below pull up) |
 | `ESC N` | DCH | Delete character at cursor (shift the viewport row left) |
 
-`ESC L`/`ESC M`/`ESC N` stay inside the viewport: the line moves use the
-viewport rows and the character move uses the viewport columns.  When the
+`ESC L`/`ESC M`/`ESC N` stay inside the viewport: only its rows and columns
+move, and text on either side of it is left alone.  When the
 cursor is on the last row of a scrolled viewport, a line feed scrolls only
 the viewport and leaves the rest of the screen alone.
 

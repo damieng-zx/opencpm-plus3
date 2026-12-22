@@ -20,11 +20,16 @@
 ; fits in registers it is kept there; where it does not (CRC-32) it lives in
 ; memory, which is what actual Z80 implementations do.
 ;
+; Each phase leaves its checksum in RESULTS, 4 bytes per phase, low byte
+; first.  tools/ckbench.py compares them with the same algorithms run on the
+; host, so a loop that computes the wrong thing cannot be timed.
+;
 ; Build: sjasmplus --raw=build/ckbench.com src/test/ckbench.asm
 
     org 0x0100
 
 MARKER      equ 0x3F00
+RESULTS     equ 0x3F10
 BUFFER      equ 0x2000
 BUFLEN      equ 4096
 PASSES      equ 4
@@ -67,10 +72,12 @@ start:
     ld (passes), a
     jr nz, .p1_pass
 
-; ==========================================================================
-
     ld a, 1
     call phase_close
+    ld d, 0
+    ld (RESULTS + 0), de
+
+; ==========================================================================
 ; 2: 16-bit additive sum
 ; ==========================================================================
     ld a, 2
@@ -98,10 +105,11 @@ start:
     ld (passes), a
     jr nz, .p2_pass
 
-; ==========================================================================
-
     ld a, 2
     call phase_close
+    ld (RESULTS + 4), de
+
+; ==========================================================================
 ; 3: 8-bit XOR
 ; ==========================================================================
     ld a, 3
@@ -126,10 +134,12 @@ start:
     ld (passes), a
     jr nz, .p3_pass
 
-; ==========================================================================
-
     ld a, 3
     call phase_close
+    ld d, 0
+    ld (RESULTS + 8), de
+
+; ==========================================================================
 ; 4: Fletcher-16, mod 255
 ;   sum1 += byte; sum2 += sum1; both fold with end-around carry, which is
 ;   the mod-255 reduction and what makes it position-sensitive.
@@ -170,10 +180,12 @@ start:
     ld (passes), a
     jr nz, .p4_pass
 
-; ==========================================================================
-
     ld a, 4
     call phase_close
+    ld hl, (f1)                   ; L = sum1, H = sum2
+    ld (RESULTS + 12), hl
+
+; ==========================================================================
 ; 5: CRC-16-CCITT, bit at a time (poly 1021h, init FFFFh)
 ;   State in BC.
 ; ==========================================================================
@@ -216,10 +228,11 @@ start:
     ld (passes), a
     jr nz, .p5_pass
 
-; ==========================================================================
-
     ld a, 5
     call phase_close
+    ld (RESULTS + 16), bc
+
+; ==========================================================================
 ; 6: CRC-16-CCITT, byte table
 ;   crc = (crc << 8) xor table[(crc >> 8) xor byte]
 ; The table is split into two 256-byte pages, so the lookup is `ld l,index /
@@ -265,13 +278,18 @@ start:
     ld (passes), a
     jr nz, .p6_pass
 
-; ==========================================================================
-
     ld a, 6
     call phase_close
+    ld a, (c16l)
+    ld l, a
+    ld a, (c16h)
+    ld h, a
+    ld (RESULTS + 20), hl
+
+; ==========================================================================
 ; 7: CRC-32, nibble table (16 entries x 4 bytes)
-;   The classic small-table compromise: half the table of the byte version,
-;   twice the iterations.
+;   The classic small-table compromise: a sixteenth of the byte version's
+;   table, twice the iterations.
 ; ==========================================================================
     ld a, 7
     call phase_open
@@ -285,16 +303,14 @@ start:
 .p7_outer:
     ld b, 0
 .p7:
-    ; Two nibbles per byte: high nibble first.
+    ; Two nibbles per byte: low nibble first, as the CRC is reflected.
     ld a, (de)
-    rra
-    rra
-    rra
-    rra
-    and 0x0F
     call crc32_nibble_step
     ld a, (de)
-    and 0x0F
+    rrca
+    rrca
+    rrca
+    rrca
     call crc32_nibble_step
     inc de
     djnz .p7
@@ -307,10 +323,12 @@ start:
     ld (passes), a
     jr nz, .p7_pass
 
-; ==========================================================================
-
     ld a, 7
     call phase_close
+    ld de, RESULTS + 24
+    call store_crc32
+
+; ==========================================================================
 ; 8: CRC-32, byte table (256 entries x 4 bytes)
 ;   crc = (crc >> 8) xor table[(crc xor byte) & 0FFh]
 ; ==========================================================================
@@ -330,10 +348,13 @@ start:
     ld c, a
     ld a, (c32 + 0)
     xor c                         ; index
-    add a, a
-    add a, a                      ; * 4
     ld l, a
-    ld h, C32_PAGE
+    ld h, 0
+    add hl, hl
+    add hl, hl                    ; * 4: ten bits, so not add a, a
+    ld a, h
+    add a, C32_PAGE
+    ld h, a
     ; crc >>= 8 then xor the 4-byte table entry
     ld a, (c32 + 1)
     ld (c32 + 0), a
@@ -341,9 +362,6 @@ start:
     ld (c32 + 1), a
     ld a, (c32 + 3)
     ld (c32 + 2), a
-    ld a, (hl)
-    ld (c32 + 3), a
-    inc hl
     ld a, (c32 + 0)
     xor (hl)
     ld (c32 + 0), a
@@ -355,6 +373,9 @@ start:
     ld a, (c32 + 2)
     xor (hl)
     ld (c32 + 2), a
+    inc hl
+    ld a, (hl)
+    ld (c32 + 3), a
     inc de
     djnz .p8
     ld a, (outer)
@@ -366,14 +387,15 @@ start:
     ld (passes), a
     jr nz, .p8_pass
 
-; ==========================================================================
-
     ld a, 8
     call phase_close
-; 9: CRC-32, byte table, tabulated shift
-;   Same table, but the four "shift down by a byte" moves are avoided by
-;   keeping the index and adding the table base once; this is the form to use
-;   when the tool hashes many small files and the loop dominates.
+    ld de, RESULTS + 28
+    call store_crc32
+
+; ==========================================================================
+; 9: CRC-32, byte table, one pass
+;   Same table, but the shift down by a byte and the xor are one pass over the
+;   state instead of two.  CRC.COM's fold loop has this form.
 ; ==========================================================================
     ld a, 9
     call phase_open
@@ -391,33 +413,28 @@ start:
     ld c, a
     ld a, (c32 + 0)
     xor c
-    add a, a
-    add a, a                      ; * 4
     ld l, a
-    ld h, C32_PAGE
-    ; Load the entry into registers first, then shift-and-xor in one pass,
-    ; so the state is read and written once instead of twice.
-    ld a, (hl)
-    ld (t0), a
-    inc hl
-    ld a, (hl)
-    ld (t1), a
-    inc hl
-    ld a, (hl)
-    ld (t2), a
-    inc hl
-    ld a, (hl)
-    ld (t3), a
+    ld h, 0
+    add hl, hl
+    add hl, hl                    ; * 4: ten bits, so not add a, a
+    ld a, h
+    add a, C32_PAGE
+    ld h, a
+    ; Shift and xor in one pass, so the state is read and written once
+    ; instead of twice.
     ld a, (c32 + 1)
-    xor (t0 + 0)
+    xor (hl)
     ld (c32 + 0), a
+    inc hl
     ld a, (c32 + 2)
-    xor (t1 + 0)
+    xor (hl)
     ld (c32 + 1), a
+    inc hl
     ld a, (c32 + 3)
-    xor (t2 + 0)
+    xor (hl)
     ld (c32 + 2), a
-    ld a, (t3 + 0)
+    inc hl
+    ld a, (hl)
     ld (c32 + 3), a
     inc de
     djnz .p9
@@ -430,10 +447,10 @@ start:
     ld (passes), a
     jr nz, .p9_pass
 
-; ==========================================================================
-
     ld a, 9
     call phase_close
+    ld de, RESULTS + 32
+    call store_crc32
 
 ; --------------------------------------------------------------------------
 ; Done
@@ -455,8 +472,8 @@ crc32_reset:
     ld (c32 + 3), a
     ret
 
-; crc32_nibble_step - fold one nibble (0-15 in A) into the CRC
-;   In:       A = nibble
+; crc32_nibble_step - fold the low nibble of A into the CRC
+;   In:       A = nibble (the high half is ignored)
 ;   Clobbers: AF, HL, BC
 crc32_nibble_step:
     ld c, a
@@ -473,8 +490,8 @@ crc32_nibble_step:
     rrca
     rrca
     rrca
-    ld c, a                       ; C = old low >> 4 (the nibble shifted in
-                                  ; from c32+1 must be merged first)
+    and 0x0F
+    ld c, a                       ; C = old low >> 4
     ld a, (c32 + 1)
     and 0x0F
     rlca
@@ -488,6 +505,7 @@ crc32_nibble_step:
     rrca
     rrca
     rrca
+    and 0x0F
     ld c, a
     ld a, (c32 + 2)
     and 0x0F
@@ -502,6 +520,7 @@ crc32_nibble_step:
     rrca
     rrca
     rrca
+    and 0x0F
     ld c, a
     ld a, (c32 + 3)
     and 0x0F
@@ -516,6 +535,7 @@ crc32_nibble_step:
     rrca
     rrca
     rrca
+    and 0x0F
     ld (c32 + 3), a
     ; xor the table entry
     ld a, (c32 + 0)
@@ -536,26 +556,33 @@ crc32_nibble_step:
     ret
 
 
+; store_crc32 - copy the CRC-32 state to DE
+;   Clobbers: BC, DE, HL
+store_crc32:
+    ld hl, c32
+    ld bc, 4
+    ldir
+    ret
+
+; fill_buffer - BUFLEN bytes of x = 5x + 1, starting after 5Ah
+;   Clobbers: AF, BC, E, HL
 fill_buffer:
     ld hl, BUFFER
     ld bc, BUFLEN
-    ld a, 0x5A
+    ld e, 0x5A
 .fill:
-    ld d, a
+    ld a, e
     add a, a
     add a, a
-    add a, d
+    add a, e
     inc a
+    ld e, a
     ld (hl), a
     inc hl
     dec bc
+    ld a, b
+    or c
     jr nz, .fill
-    ret
-
-next_phase:
-    ld a, (MARKER)
-    inc a
-    ld (MARKER), a
     ret
 
 ; phase_open - write 0x10 + N, opening a measured region
@@ -563,8 +590,7 @@ next_phase:
 ;   Clobbers: AF
 ;   The 0x10/0x20 pairing is the convention tools/ckbench.py looks for: a
 ;   region opens at 0x10+n and closes at 0x20+n, so the T-states at the two
-;   writes differ by exactly the work between them.  Markers 1..9 are also
-;   written for readability, but the timing comes from the pairs.
+;   writes differ by exactly the work between them.
 phase_open:
     add a, 0x10
     ld (MARKER), a
@@ -628,14 +654,14 @@ build_crc32_nibble:
     ld de, crc32_nib
     ld b, 0                       ; B = nibble 0..15
 .nib:
-    ; crc = nibble; eight shifts
+    ; crc = nibble; four shifts, one per bit folded
     ld a, b
     ld (c32 + 0), a
     xor a
     ld (c32 + 1), a
     ld (c32 + 2), a
     ld (c32 + 3), a
-    ld c, 8
+    ld c, 4
 .shift:
     ; crc >>= 1, and if the bit shifted out was 1, xor the polynomial
     ld a, (c32 + 0)
@@ -679,14 +705,13 @@ build_crc32_nibble:
     jr nz, .nib
     ret
 
-; build_crc32_byte - 256 entries of 4 bytes, from the nibble table
+; build_crc32_byte - 256 entries of 4 bytes
 ;   Clobbers: everything
 build_crc32_byte:
     ld hl, crc32_tab
     ld b, 0
 .byte:
-    ; entry[b] = crc32 of byte b = nibble[b >> 4] then nibble[b & 15]
-    ; Computed the slow way once; this is outside the timed region.
+    ; entry[b] = byte b shifted out a bit at a time, outside the timed region
     ld a, b
     ld (c32 + 0), a
     xor a
@@ -759,20 +784,6 @@ outer:      db 0
 t_bit:      db 0
 f1:         db 0
 f2:         db 0
-t0:         db 0
-t1:         db 0
-t2:         db 0
-t3:         db 0
-f_tmp:      db 0
-f_tmp2:     db 0
-r_carry:    db 0
-m_ptr:      dw 0
-m_a:        ds 4
-m_b:        ds 4
-m_c:        ds 4
-m_d:        ds 4
-m_x:        ds 4
-m_t:        ds 4
 c16h:       db 0
 c16l:       db 0
 c32:        ds 4

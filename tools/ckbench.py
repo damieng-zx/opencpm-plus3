@@ -7,6 +7,10 @@ the T-states at the two writes bracket exactly the work between them.  That is
 the same technique tools/screen_bench.py uses, and it is exact - no polling
 granularity, no guest clock.
 
+Each phase also leaves its checksum in memory.  The run fails unless every one
+matches the same algorithm computed here, so a loop that is fast because it is
+wrong is never reported.
+
 Every phase hashes the same 16K, so the useful comparison is T-states per
 byte, and from that the throughput at 3.5 MHz.
 
@@ -18,15 +22,18 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import binascii
 import json
 import re
 import shutil
 import sys
+import zlib
 from pathlib import Path
 
 from zx84_smoke import MCP, ROOT, SmokeError, find_zx84
 
 MARKER = 0x3F00
+RESULTS = 0x3F10          # 4 bytes per phase, low byte first
 BYTES_PER_PHASE = 16384
 CLOCK_HZ = 3_500_000
 
@@ -41,6 +48,48 @@ PHASES = [
     (8, "crc32_tab", "CRC-32, byte table"),
     (9, "crc32_tab2", "CRC-32, byte table (second form)"),
 ]
+
+
+def expected() -> dict[int, int]:
+    """Each phase's checksum of CKBENCH's sample: 4 passes over 4K."""
+    x, block = 0x5A, bytearray()
+    for _ in range(4096):
+        x = (5 * x + 1) & 0xFF
+        block.append(x)
+    data = bytes(block) * 4
+    xor = 0
+    s1 = s2 = 0
+    for b in data:
+        xor ^= b
+        # End-around carry, so 255 is not folded to 0.
+        s1 += b
+        s1 = (s1 + 1) & 0xFF if s1 > 0xFF else s1
+        s2 += s1
+        s2 = (s2 + 1) & 0xFF if s2 > 0xFF else s2
+    crc16 = binascii.crc_hqx(data, 0xFFFF)
+    crc32 = zlib.crc32(data) ^ 0xFFFFFFFF      # the guest skips the final xor
+    return {1: sum(data) & 0xFF, 2: sum(data) & 0xFFFF, 3: xor,
+            4: s2 << 8 | s1, 5: crc16, 6: crc16, 7: crc32, 8: crc32, 9: crc32}
+
+
+def check_results(mcp: MCP) -> None:
+    txt = mcp.call("read_memory", {
+        "address": hex(RESULTS), "length": 4 * len(PHASES), "bank": 0})
+    raw = bytearray()
+    for line in txt.splitlines():
+        m = re.match(r"^[0-9A-F]{4}\s+((?:[0-9A-F]{2} )+)", line)
+        if m:
+            raw.extend(bytes.fromhex(m.group(1)))
+    want = expected()
+    bad = []
+    for num, _, label in PHASES:
+        got = int.from_bytes(raw[4 * num - 4:4 * num], "little")
+        # Phases 1-6 leave the high half of their slot alone.
+        got &= 0xFFFF if num < 7 else 0xFFFFFFFF
+        if got != want[num]:
+            bad.append(f"{label}: {got:X}, host {want[num]:X}")
+    if bad:
+        raise SmokeError("wrong checksum:\n  " + "\n  ".join(bad))
 
 
 def tstates(mcp: MCP) -> int:
@@ -72,9 +121,8 @@ def measure(mcp: MCP, verbose: bool = False) -> list[dict]:
         "address": f"{MARKER:04X}", "length": 1, "mode": "write"})
 
     marks: list[tuple[int, int]] = []      # (marker value, T-states at write)
-    # MD5 is far slower than everything else, so its phase needs more frames
-    # between markers than the watchpoint call returns by default.  Raise the
-    # allowance and keep going until the run really stops.
+    # A phase can need more frames between markers than the watchpoint call
+    # allows by default.  Raise the allowance and go on until the run stops.
     for _ in range(200):
         hit = mcp.call("continue", {"max_frames": 200000})
         if "Memory watchpoint" not in hit:
@@ -84,6 +132,7 @@ def measure(mcp: MCP, verbose: bool = False) -> list[dict]:
         if marks[-1][0] == 0xFF:
             break
     mcp.call("delete_memory_watchpoint", {})
+    check_results(mcp)
 
     seen = {v for v, _ in marks}
     out = []
@@ -96,9 +145,7 @@ def measure(mcp: MCP, verbose: bool = False) -> list[dict]:
         t0 = next(t for v, t in marks if v == opens)
         t1 = next(t for v, t in marks if v == closes)
         cycles = t1 - t0
-        # Phase 10 measures only MD5_STEPS steps, not the full sample.
-        steps = 256 if num == 10 else BYTES_PER_PHASE
-        per_byte = cycles / steps
+        per_byte = cycles / BYTES_PER_PHASE
         rec = {
             "key": key,
             "label": label,
@@ -143,6 +190,9 @@ def main(argv: list[str] | None = None) -> int:
         mcp.call("type", {"text": "CKBENCH"})
         mcp.call("key", {"name": "enter"})
         results = measure(mcp, args.verbose)
+    except SmokeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     finally:
         mcp.close()
         if not args.keep:

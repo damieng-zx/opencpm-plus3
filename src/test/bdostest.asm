@@ -1,17 +1,21 @@
-; BDOSTEST.COM — BDOS function tester, F1..F35 plus F104/F105
+; BDOSTEST.COM — BDOS function tester: F1..F35, F37, F59, F98, F104, F105,
+; F107, F111, F112 and F152
 ;
 ; For each function, prints: "Fnn FNAME  : result"
 ; Non-blocking calls are executed and return value shown.
-; Blocking calls (F1, F3, F10) are skipped unless console has input.
+; Blocking calls (F1, F10, and F3 on another system) are skipped unless the
+; console has input.  F6 waits for you to press K.  The last lines give the
+; number of failures, if there were any.
 ;
 ; The file and drive tests work on the drive the program is run from (its
 ; "home"), not always A:: F13 selects A: again, so each test that follows an F13
-; selects home back first.  The write tests create and delete files there, so
-; run it from a scratch disc.
+; selects home back first.  The write tests create and delete TEMP.$$$ and
+; TEMP2.$$$ there, so run it from a scratch disc.  It must hold CPM3.SYS and
+; SMOKE.TXT in user 0, where the tests run.
 ;
 ; Runs on this system and on Locomotive's CP/M Plus.  Here the printer and the
-; serial port are null devices that are always ready; elsewhere there may be
-; nothing attached and F4, F5 and F112 would wait for ever, so they ask the
+; serial port are null devices that take every character; elsewhere there may
+; be nothing attached and F4, F5 and F112 would wait for ever, so they ask the
 ; BIOS for the device's status first and show SKIP if it is not ready.
 ;
 ; Build: sjasmplus --raw=build/bdostest.com src/test/bdostest.asm
@@ -39,6 +43,17 @@ start:
     ld c, 25                ; F25: the drive this is run from
     call BDOS
     ld (home), a
+    ld e, 0xFF              ; F32: work in user 0, and go back at the end
+    ld c, 32
+    call BDOS
+    ld (home_user), a
+    ld e, 0
+    ld c, 32
+    call BDOS
+    ld de, dat_saved        ; the F104 test sets the clock
+    ld c, 105
+    call BDOS
+    call wipe_temps         ; what an interrupted run left
 
     ld de, msg_header
     ld c, 9
@@ -49,7 +64,7 @@ start:
     call tst_f09        ; F9  C_WSTR   — always works (non-blocking)
     call tst_f11        ; F11 C_STAT   — check before F1/F10
     call tst_f01        ; F1  C_READ   — skip if F11 returned 0
-    call tst_f03        ; F3  A_READ   — skip (always blocks in CP/M 2.2)
+    call tst_f03        ; F3  A_READ   — ours returns 1Ah; blocks elsewhere
     call tst_f04        ; F4  A_WRITE  — non-blocking output (may be unimpl)
     call tst_f05        ; F5  L_WRITE  — non-blocking output (may be unimpl)
     call tst_f06        ; F6  D_IO     — test read-status mode (E=FFh)
@@ -89,6 +104,29 @@ start:
     call tst_f111       ; F111 PRINTBLK - print a block
     call tst_f104       ; F104 SETDATE — set date/time + F105 round-trip
 
+    ld de, dat_saved        ; F104 clears the seconds
+    ld c, 104
+    call BDOS
+    ld a, (home_user)
+    ld e, a
+    ld c, 32
+    call BDOS
+    ld a, (failures)
+    or a
+    jr z, .done
+    ld b, a
+    xor a
+.decimal:
+    add a, 1
+    daa
+    djnz .decimal
+    push af
+    ld de, msg_failures
+    ld c, 9
+    call BDOS
+    pop af
+    call print_hex_a
+.done:
     ld de, msg_done
     ld c, 9
     call BDOS
@@ -100,6 +138,8 @@ start:
 cons_stat: DB 0
 ours:      DB 0                 ; 1 = this is our CP/M 3
 home:      DB 0                 ; the drive it was run from (0 = A:)
+home_user: DB 0                 ; the user number it was run from
+failures:  DB 0
 
 ; reselect_home: F14 to the home drive (F13 leaves A: selected).
 reselect_home:
@@ -107,6 +147,60 @@ reselect_home:
     ld e, a
     ld c, 14
     jp BDOS
+
+; fail_short, fail_suffix: count a failure, print it and end the line.  The
+; test may have left its files behind, so delete them too.
+fail_suffix:
+    ld de, msg_fail_suffix
+    jr fail_out
+fail_short:
+    ld de, msg_fail_short
+fail_out:
+    ld hl, failures
+    inc (hl)
+    ld c, 9
+    call BDOS
+    call wipe_temps
+    jp print_crlf
+
+; wipe_temps: delete TEMP.$$$ and TEMP2.$$$, even if they are read-only.
+; Leaves the normal error mode.
+;   Clobbers: AF, BC, DE, HL
+wipe_temps:
+    ld hl, fn_temp
+    call .wipe
+    ld hl, fn_temp2
+.wipe:
+    push hl
+    ld e, 0xFF              ; F45: return errors, the file may not exist
+    ld c, 45
+    call BDOS
+    call clear_test_fcb
+    pop hl
+    ld de, 0x005D
+    ld bc, 11
+    ldir
+    ld de, 0x005C           ; F30 with no attribute bits, then F19
+    ld c, 30
+    call BDOS
+    ld de, 0x005C
+    ld c, 19
+    call BDOS
+    ld e, 0
+    ld c, 45
+    jp BDOS
+
+; dir_entry: HL = the entry F17 or F18 found, with the DMA at DE
+;   In:  A = the index returned, DE = DMA address
+;   Clobbers: AF
+dir_entry:
+    rrca
+    rrca
+    rrca                    ; index x 32
+    ld l, a
+    ld h, 0
+    add hl, de
+    ret
 
 ; home_mask: A = login-vector bit of the home drive (1 for A:, 2 for B:)
 ; Clobbers: B
@@ -146,16 +240,16 @@ device_ready:
     dec hl
     dec hl
     add hl, de              ; HL = the BIOS entry
+    call .entry
+    or a                    ; the BIOS returns A = 0 or FFh, not a flag
+    ret
+.entry:
     ; lint-exempt: stack  ; indirect jump; the BIOS returns to our caller
     jp (hl)
 
 ; ============================================================
-; skip_ours: print "SKIP (this system only)" and the line end, unless this is
-;   our CP/M 3.  Out: returns to the caller's caller only when skipping.
-; ============================================================
-; ours_only: A = 1 if this is our CP/M 3
-; ============================================================
 ; skip_device: print "SKIP (device not ready)" and the line end
+; skip_foreign: print "SKIP (this system only)" and the line end
 ; ============================================================
 skip_device:
     ld de, msg_skip_device
@@ -205,7 +299,7 @@ tst_f09:
 
 ; ============================================================
 ; F11: Console Status
-;   Returns 0=no char, FFh=char available.
+;   Returns 0=no char, 01h or FFh=char available.
 ;   Save result in cons_stat for F1/F10 gating.
 ; ============================================================
 tst_f11:
@@ -215,11 +309,14 @@ tst_f11:
     ld c, 11
     call BDOS               ; Returns in A (and L)
     ld (cons_stat), a       ; Save for F1/F10 tests
-
-    call print_hex_a        ; Print return value
-    ld de, msg_h
+    ; CP/M 3 gives 0 or 1 or 0 or FFh, and L = A
+    cp 1
+    jp nz, aux_status_report
+    dec l
+    jp nz, fail_short
+    ld de, msg_pass_short
     ld c, 9
-    call BDOS               ; Print "h"
+    call BDOS
     jp print_crlf
 
 ; ============================================================
@@ -249,11 +346,24 @@ tst_f01:
     jp print_crlf
 
 ; ============================================================
-; F3: Auxiliary (Reader) Input — always skip (blocks)
+; F3: Auxiliary (Reader) Input
+;   Ours is a null device that returns ^Z.  Elsewhere it would block.
 ; ============================================================
 tst_f03:
     ld de, lbl_f03
     call print_label
+    ld a, (ours)
+    or a
+    jr z, .skip
+    ld c, 3
+    call BDOS
+    cp 0x1A
+    jp nz, fail_short
+    ld de, msg_pass_short
+    ld c, 9
+    call BDOS
+    jp print_crlf
+.skip:
     ld de, msg_skip_blocks
     ld c, 9
     call BDOS
@@ -323,10 +433,9 @@ tst_f06:
 
     ; E=FDh: wait for a key and return it without echoing.  The runner
     ; presses 'K' when it sees the prompt, so this call must block
-    ; and then hand back 'K'.  If E=FDh were treated as output (as
-    ; it once was) it would return at once and a "press any key"
-    ; prompt would carry straight on - which is exactly how
-    ; DISCKIT's confirmation page vanished.
+    ; and then hand back 'K'.  If E=FDh were treated as output it
+    ; would return at once, and a "press any key" prompt such as
+    ; DISCKIT's confirmation page would carry straight on.
     ld de, msg_fd_wait
     ld c, 9
     call BDOS
@@ -336,9 +445,8 @@ tst_f06:
     and 5Fh                 ; fold to upper case
     cp 'K'
     ld de, msg_fd_bad
-    jr nz, .f06_fd_out
+    jp nz, fail_out
     ld de, msg_fd_ok
-.f06_fd_out:
     ld c, 9
     call BDOS
     jp print_crlf
@@ -395,10 +503,7 @@ aux_status_report:
     ld de, msg_h
     ld c, 9
     call BDOS
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F10: Read Console Buffer (blocks until CR)
@@ -414,7 +519,7 @@ tst_f10:
 
 ; ============================================================
 ; F12: Return Version
-;   Returns HL = version. H=system type (1=CP/M Plus), L=0x31.
+;   Returns HL = version. H=system type (0=CP/M), L=0x31.
 ; ============================================================
 tst_f12:
     ld de, lbl_f12
@@ -446,10 +551,7 @@ tst_f12:
     call BDOS
     jp print_crlf
 .f12_fail:
-    ld de, msg_fail_suffix
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_suffix
 
 ; ============================================================
 ; F13: Reset Disk System
@@ -461,7 +563,7 @@ tst_f13:
     call print_label
 
     ; Set DMA to a non-default address
-    ld de, 0x0100
+    ld de, dma_test_buf
     ld c, 26                ; F26: Set DMA
     call BDOS
 
@@ -469,18 +571,19 @@ tst_f13:
     ld c, 13
     call BDOS
 
-    ; F13 should have reset DMA to 0080h.
-    ; Verify by doing a search (F17) which writes to DMA.
-    ; If DMA was reset, the search result goes to 0080h.
-    ; We check by reading 0080h after the search.
-    ; First, clear 0080h
-    xor a
-    ld (0x0080), a
+    ; F13 should have reset DMA to 0080h.  Clear that record, search
+    ; (F17 writes to the DMA) and look for the entry there.
+    ld hl, 0x0080
+    ld b, l
+.f13_clear:
+    ld (hl), 0
+    inc hl
+    djnz .f13_clear
 
     ; Search for *.* (any file) — should find at least one
     ld hl, fcb_wild
     ld de, 0x005C
-    ld bc, 12
+    ld bc, 13
     ldir
     ld de, 0x005C
     ld c, 17                ; F17: Search First
@@ -488,14 +591,21 @@ tst_f13:
     cp 0xFF
     jr z, .f13_fail         ; No files found = something wrong
 
-    ; If DMA was correctly reset to 0080h, the directory data
-    ; should be at 0080h. Check that byte 1 is not zero
-    ; (first file's name byte 1 should be a letter).
-    ld a, (0x0081)          ; First byte of first dir entry's name
-    cp 'A'
-    jr c, .f13_fail         ; Below 'A' = probably not reset
-    cp 'Z' + 1
-    jr nc, .f13_fail        ; Above 'Z' = not a filename char
+    ; The entry's name starts with a printing character.
+    ld de, 0x0080
+    call dir_entry
+    inc hl
+    ld a, (hl)
+    cp '!'
+    jr c, .f13_fail         ; nothing arrived at 0080h
+    cp 0x7F
+    jr nc, .f13_fail
+
+    ; and A: is selected
+    ld c, 25
+    call BDOS
+    or a
+    jr nz, .f13_fail
 
     call reselect_home
     ld de, msg_pass_short
@@ -504,39 +614,79 @@ tst_f13:
     jp print_crlf
 .f13_fail:
     call reselect_home
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F14: Select Disk
 ;   E = drive (0=A:). Returns 0 on success, 0xFF on invalid.
-;   Test: select A: (should succeed), select P: (should fail).
+;   Test: select another drive (C:, or A: when home is not A:) and see F25
+;   follow, select P: (refused, F25 unchanged), then go back home.
 ; ============================================================
 tst_f14:
     ld de, lbl_f14
     call print_label
-
-    ; Select the home drive then verify with F25 (return current disk)
-    call reselect_home
-
-    ; F25 returns the current disk in A
-    ld c, 25
+    ld e, 0xFF              ; F45: return errors
+    ld c, 45
     call BDOS
-    ld hl, home
-    cp (hl)
-    jr nz, .f14_fail        ; Should be the home drive
+
+    ld a, (home)
+    or a
+    ld a, 0
+    jr nz, .f14_other
+    ld a, 2
+.f14_other:
+    call .f14_select
+    cp 0xFF
+    jr z, .f14_no_c         ; a system without a C:
+    ld a, b
+    cp c
+    jr nz, .f14_fail
+.f14_no_c:
+    ld a, c
+    ld (.f14_was), a
+    ld a, 15                ; P:
+    call .f14_select
+    inc a
+    jr nz, .f14_fail
+    ld a, (.f14_was)
+    cp c
+    jr nz, .f14_fail
+    ld a, (home)
+    call .f14_select
+    or a
+    jr nz, .f14_fail
+    ld a, b
+    cp c
+    jr nz, .f14_fail
+    ld e, 0
+    ld c, 45
+    call BDOS
 
     ld de, msg_pass_short
     ld c, 9
     call BDOS
     jp print_crlf
 .f14_fail:
-    ld de, msg_fail_short
-    ld c, 9
+    call reselect_home
+    jp fail_short           ; also restores the error mode
+
+.f14_was: DB 0
+
+; .f14_select: F14 to drive A.  Out: A = F14's result, B = the drive asked
+; for, C = the drive F25 gives
+.f14_select:
+    ld e, a
+    push de
+    ld c, 14
     call BDOS
-    jp print_crlf
+    push af
+    ld c, 25
+    call BDOS
+    ld c, a
+    pop af
+    pop de
+    ld b, e
+    ret
 
 ; ============================================================
 ; F15: Open File
@@ -584,10 +734,7 @@ tst_f15:
     call BDOS
     jp print_crlf
 .f15_fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F16: Close File
@@ -628,10 +775,7 @@ tst_f16:
     call BDOS
     jp print_crlf
 .f16_fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F17: Search First
@@ -705,10 +849,7 @@ tst_f17:
     call BDOS
     jp print_crlf
 .f17_fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F18: Search Next
@@ -734,23 +875,31 @@ tst_f18:
     call BDOS
     cp 0xFF
     jr z, .f18_fail             ; No files at all?
+    ld de, 0x0080               ; keep the user and name found
+    call dir_entry
+    ld de, dma_test_buf
+    ld bc, 12
+    ldir
 
-    ; Search Next — should find at least one more file
+    ; Search Next — should find another file
     ld de, 0x005C
     ld c, 18
     call BDOS
     cp 0xFF
     jr z, .f18_fail             ; Only one file on disk?
+    ld de, 0x0080
+    call dir_entry
+    ld de, dma_test_buf
+    ld b, 12
+    call cmp_b
+    jr z, .f18_fail             ; the same entry again
 
     ld de, msg_pass_short
     ld c, 9
     call BDOS
     jp print_crlf
 .f18_fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F19: Delete File
@@ -814,10 +963,7 @@ tst_f19:
     call BDOS
     jp print_crlf
 .f19_fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F20: Read Sequential
@@ -864,10 +1010,7 @@ tst_f20:
     call BDOS
     jp print_crlf
 .f20_fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F21: Write Sequential
@@ -892,7 +1035,7 @@ tst_f21:
     ld c, 22                    ; Make
     call BDOS
     cp 0xFF
-    jr z, .f21_fail
+    jp z, .f21_fail
 
     ; Fill DMA with 'W'
     ld hl, 0x0080
@@ -932,6 +1075,7 @@ tst_f21:
     ; Clear DMA, read
     xor a
     ld (0x0080), a
+    ld (0x00FF), a
     ld de, 0x0080
     ld c, 26
     call BDOS
@@ -941,8 +1085,11 @@ tst_f21:
     or a
     jr nz, .f21_fail
 
-    ; Verify first byte = 'W'
+    ; Verify the first and last bytes = 'W'
     ld a, (0x0080)
+    cp 'W'
+    jr nz, .f21_fail
+    ld a, (0x00FF)
     cp 'W'
     jr nz, .f21_fail
 
@@ -961,10 +1108,7 @@ tst_f21:
     call BDOS
     jp print_crlf
 .f21_fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F22: Make File
@@ -1032,10 +1176,7 @@ tst_f22:
     call BDOS
     jp print_crlf
 .f22_fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F23: Rename File
@@ -1122,14 +1263,11 @@ tst_f23:
     call BDOS
     jp print_crlf
 .f23_fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F24: Return Login Vector
-;   After boot, drive A: is logged in. Bit 0 should be set.
+;   The home drive is logged in, so its bit should be set.
 ; ============================================================
 tst_f24:
     ld de, lbl_f24
@@ -1155,14 +1293,11 @@ tst_f24:
     call BDOS
     jp print_crlf
 .f24_fail:
-    ld de, msg_fail_suffix
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_suffix
 
 ; ============================================================
 ; F25: Return Current Disk
-;   Should return 0 (A:) at boot.
+;   Should return the drive the program was run from.
 ; ============================================================
 tst_f25:
     ld de, lbl_f25
@@ -1185,10 +1320,7 @@ tst_f25:
     call BDOS
     jp print_crlf
 .f25_fail:
-    ld de, msg_fail_suffix
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_suffix
 
 ; ============================================================
 ; F26: Set DMA Address
@@ -1204,8 +1336,12 @@ tst_f26:
     call BDOS
 
     ; Clear test buffer
-    xor a
-    ld (dma_test_buf), a
+    ld hl, dma_test_buf
+    ld b, 128
+.f26_clear:
+    ld (hl), 0
+    inc hl
+    djnz .f26_clear
 
     ; Search for CPM3.SYS — result should go to dma_test_buf
     call clear_test_fcb
@@ -1219,9 +1355,13 @@ tst_f26:
     cp 0xFF
     jp z, .f26_fail
 
-    ; Check that byte 1 of result is 'C' (from CPM3)
-    ld a, (dma_test_buf + 1)
-    cp 'C'
+    ; The entry found must hold the name (attribute bits are in the type)
+    ld de, dma_test_buf
+    call dir_entry
+    inc hl
+    ld de, fn_cpm3sys
+    ld b, 8
+    call cmp_b
     jp nz, .f26_fail
 
     ; Restore DMA to default
@@ -1237,10 +1377,7 @@ tst_f26:
     ld de, 0x0080
     ld c, 26
     call BDOS
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F27: Get Allocation Vector
@@ -1263,10 +1400,7 @@ tst_f27:
     call BDOS
     jp print_crlf
 .f27_fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F28: Write Protect Disk
@@ -1284,7 +1418,7 @@ tst_f28:
     or h
     jp nz, .f28_fail        ; Already read-only?
 
-    ; Write-protect current disk (A:)
+    ; Write-protect current disk
     ld c, 28
     call BDOS
 
@@ -1315,10 +1449,8 @@ tst_f28:
     ; Reset disk system to restore state
     ld c, 13
     call BDOS
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    call reselect_home
+    jp fail_short
 
 ; ============================================================
 ; F29: Get Read-Only Vector
@@ -1346,10 +1478,7 @@ tst_f29:
     call BDOS
     jp print_crlf
 .f29_fail:
-    ld de, msg_fail_suffix
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_suffix
 
 ; ============================================================
 ; F30: Set File Attributes
@@ -1456,10 +1585,7 @@ tst_f30:
     ld de, 0x005C
     ld c, 19
     call BDOS
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F31: Get DPB Address
@@ -1482,10 +1608,7 @@ tst_f31:
     call BDOS
     jp print_crlf
 .f31_fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F32: Get/Set User Code
@@ -1529,10 +1652,7 @@ tst_f32:
     ld e, 0
     ld c, 32
     call BDOS
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F33: Read Random
@@ -1585,10 +1705,7 @@ tst_f33:
     call BDOS
     jp print_crlf
 .f33_fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F34: Write Random
@@ -1711,14 +1828,11 @@ tst_f34:
     ld de, 0x005C
     ld c, 19
     call BDOS
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F35: Compute File Size
-;   Check file size of SMOKE.TXT (should be > 0 records).
+;   SMOKE.TXT is one record.
 ; ============================================================
 tst_f35:
     ld de, lbl_f35
@@ -1737,13 +1851,11 @@ tst_f35:
     ld c, 35                    ; Compute File Size
     call BDOS
 
-    ; R0 (FCB+33) should be > 0
-    ld a, (0x005C + 33)
-    or a
-    jp z, .f35_fail
-    ; R1 should be 0 (small file)
-    ld a, (0x005C + 34)
-    or a
+    ld a, (0x005C + 33)         ; R0
+    dec a
+    ld hl, (0x005C + 34)        ; R1, R2
+    or h
+    or l
     jp nz, .f35_fail
 
     ld de, msg_pass_short
@@ -1751,18 +1863,8 @@ tst_f35:
     call BDOS
     jp print_crlf
 .f35_fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
-; ============================================================
-; F104/F105: Set/Get Date and Time
-;   Round-trip: load DAT buffer with known values, call F104,
-;   then F105 into a separate buffer, compare all 4 fields.
-;   Regression guard for the F104 minute-pointer bug where DE
-;   got clobbered by the hour*60 computation and scb_minute
-;   was written from a byte at (hour*4) in the TPA.
 ; ============================================================
 ; ============================================================
 ; F59: Load Overlay
@@ -1821,6 +1923,13 @@ tst_f59:
     cp 0xFF
     jp z, .f59_fail
 
+    ld hl, 0xE000               ; an earlier run may have left the pattern
+    ld b, 128
+.f59_clear:
+    ld (hl), 0
+    inc hl
+    djnz .f59_clear
+
     xor a
     ld (0x005C + 33), a          ; R0 = E000h (load address low)
     ld a, 0xE0
@@ -1828,6 +1937,8 @@ tst_f59:
     ld de, 0x005C
     ld c, 59                    ; Load Overlay
     call BDOS
+    or a
+    jp nz, .f59_fail
 
     ; Verify all 128 bytes.
     ld hl, 0xE000
@@ -1854,10 +1965,7 @@ tst_f59:
     call BDOS
     jp print_crlf
 .f59_fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F111: Print Block
@@ -1873,17 +1981,23 @@ tst_f111:
 
     jp print_crlf
 
+; ============================================================
+; F104/F105: Set/Get Date and Time
+;   Round-trip: load DAT buffer with known values, call F104,
+;   then F105 into a separate buffer, compare all 4 fields.  F104 clears
+;   the seconds, which F105 returns in A (and here the day in HL).
+; ============================================================
 tst_f104:
     ld de, lbl_f104
     call print_label
 
-    ; Input: days=0x1234 (Sat 1998-06-13), hour=0x14 (BCD), min=0x37 (BCD)
+    ; Input: days=0x1234 (Fri 1990-10-05), hour=0x14 (BCD), min=0x37 (BCD)
     ld hl, dat_in
     ld (hl), 0x34          ; days_lo
     inc hl
     ld (hl), 0x12          ; days_hi
     inc hl
-    ld (hl), 0x14          ; BCD hour (20 decimal — hour*4=0x50 is the buggy read addr)
+    ld (hl), 0x14          ; BCD hour
     inc hl
     ld (hl), 0x37          ; BCD min
 
@@ -1906,6 +2020,15 @@ tst_f104:
     ld de, dat_out         ; F105 takes the buffer in DE
     ld c, 105              ; F105 Get Date/Time
     call BDOS
+    cp 0x05
+    jp nc, .f104_fail      ; the clock has only just been set
+    ld a, (ours)
+    or a
+    jr z, .f104_dat
+    ld de, 0x1234
+    sbc hl, de
+    jp nz, .f104_fail
+.f104_dat:
 
     ld a, (dat_out)
     cp 0x34
@@ -1925,10 +2048,7 @@ tst_f104:
     call BDOS
     jp print_crlf
 .f104_fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; Helpers
@@ -2013,10 +2133,7 @@ tst_f37:
     call BDOS
     jp print_crlf
 .fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F98: Clean Up Disc
@@ -2034,10 +2151,7 @@ tst_f98:
     call BDOS
     jp print_crlf
 .fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F107: Get Serial Number
@@ -2070,10 +2184,7 @@ tst_f107:
     call BDOS
     jp print_crlf
 .fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; F152: Parse Filename
@@ -2125,10 +2236,7 @@ tst_f152:
     call BDOS
     jp print_crlf
 .fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; do_f152: parse the string at HL into p152_fcb. Out: HL = F152's result
 do_f152:
@@ -2176,10 +2284,7 @@ tst_f112:
     call BDOS
     jp print_crlf
 .fail:
-    ld de, msg_fail_short
-    ld c, 9
-    call BDOS
-    jp print_crlf
+    jp fail_short
 
 ; ============================================================
 ; Strings
@@ -2187,7 +2292,7 @@ tst_f112:
 
 msg_header:
     DB 0Dh, 0Ah
-    DB "BDOS Tester F01..F35, F104", 0Dh, 0Ah
+    DB "BDOS Tester", 0Dh, 0Ah
     DB "--------------------", 0Dh, 0Ah
     DB '$'
 
@@ -2259,9 +2364,11 @@ fn_temp2:   DB "TEMP2   $$$"
 fcb_wild:   DB 0, "???????????", 0
 
 dma_test_buf: DS 128           ; Safe DMA target for F26 test
+dat_saved:    DS 4             ; the clock before the F104 test
 dat_in:       DS 4             ; 4-byte DAT input to F104
 dat_out:      DS 5             ; 5-byte DAT output from F105 (includes sec)
 
+msg_failures: DB 0Dh, 0Ah, "Failures: $"
 msg_done:
     DB 0Dh, 0Ah
     DB "--------------------", 0Dh, 0Ah

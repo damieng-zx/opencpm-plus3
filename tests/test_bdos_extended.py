@@ -174,6 +174,23 @@ class ChainAndReturnCode(unittest.TestCase):
         self.assertIn("ld (scb_chain), a", body)
         self.assertIn("jp fn_wboot", body)
 
+    def test_f47_restores_the_ccp_drive_and_user_unless_told_to_adopt(self):
+        text = source("src/bdos/bdos.zpa")
+        body = text[text.index("bf_f47:"):text.index("; F48: Flush Buffers")]
+        self.assertRegex(body, r"inc e\s+jr z, \.adopt")
+        restore = body[body.index("jr z, .adopt"):body.index(".adopt:")]
+        for line in ("ld a, (scb_ccpdu)", "ld (cur_disk), a", "ld (cur_user), a"):
+            self.assertIn(line, restore)
+        # Kept current at every prompt and at every warm boot.
+        ccp = source("src/ccp/miniccp.zpa")
+        self.assertIn("CCP_DU_ADDR    equ 0xF60F", ccp)
+        prompt = ccp[ccp.index("print_prompt:"):ccp.index("; parse_cmd")]
+        self.assertIn("ld (CCP_DU_ADDR), a", prompt)
+        common = source("src/bios/common.zpa")
+        start = common[common.index("\nstart_tpa:"):]
+        self.assertIn("ld (scb_ccpdu), a", start)
+        self.assertIn("assert scb_ccpdu == 0xF60F", common)
+
     def test_ccp_reads_a_null_terminated_line_not_a_length_byte(self):
         """CP/M 3: the chained line is a string in the DMA buffer, no length byte."""
         text = source("src/ccp/miniccp.zpa")
@@ -255,9 +272,8 @@ class LoadOverlay(unittest.TestCase):
         self.assertIn("ld c, 59", body)
         self.assertIn("0x005C + 33", body)
         self.assertIn("0xE000", body)
-        self.assertIn("F59 LOADOVL", tester)
-        smoke = source("tools/zx84_smoke.py")
-        self.assertIn("F59 LOADOVL", smoke)
+        # run_bdostest takes its expected lines from these labels.
+        self.assertRegex(tester, r'DB "F59 LOADOVL')
 
 
 class PrintBlock(unittest.TestCase):
@@ -272,7 +288,8 @@ class PrintBlock(unittest.TestCase):
         self.assertIn("ld c, 111", tester)
         self.assertIn("F111OK", tester)
         smoke = source("tools/zx84_smoke.py")
-        self.assertIn("F111 PRTBLK", smoke)
+        self.assertRegex(tester, r'DB "F111 PRTBLK')
+        self.assertIn('111: "F111OK"', smoke)
 
 
 class DiskTestScreenWidth(unittest.TestCase):

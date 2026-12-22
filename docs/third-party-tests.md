@@ -35,6 +35,9 @@ bottom-left corner and up the left edge, requiring at least four complete
 boxes.  This pins BS as a pure cursor motion: the menu draws each box
 right-to-left with BC (backspace) between glyphs, so a destructive BS eats
 the glyphs it has just written and loses every box's bottom and left edges.
+Finally it verifies the scratch disc from the menu and requires the
+controller's log to show a read of every sector, 1 to 9 on all 40 tracks:
+DISCKIT cannot tell if `DD_READ_SECTOR` hands it the wrong one.
 Nothing is written back to `references/` and nothing is committed.  Without
 a local copy the tool prints the notice and exits 0, so CI does not need the
 binary.
@@ -148,4 +151,4 @@ roughly 57K free, and the archive plus its ten extracted files need about
 
 `references/binaries/` may also contain tools with different provenance
 (for example a host-generated `FORMAT.COMx`); the DISCKIT harness only
-targets `DISCKIT.COMx` and checks the banner, never a destructive action.
+targets `DISCKIT.COMx` and only reads the disc, never a destructive action.

@@ -7,7 +7,12 @@
 ; and rewrite tracks.  Checks of our own limits and extensions (a bank other
 ; than 1, bad-spec rejection, the key-token queue as a retrievable queue, the
 ; expansion-string limit, CD_INFO, our device names) run only here and show
-; SKIP elsewhere, and the two that need a held or injected key SKIP too.
+; SKIP elsewhere, and the ones that need a held or injected key SKIP too.
+;
+; Test 10 formats tracks 38 and 39.  It runs only when "FMT!" is at DC00h,
+; which the emulator runner puts there; the program clears it at once.
+;
+; The number of failures is printed at the end.
 ;
 ; Build: sjasmplus --raw=build/xtetest.com src/test/xtetest.asm
 
@@ -27,6 +32,7 @@ BDOS        EQU 0005h
 
 ; XBIOS extended jumpblock entries (bank 0, per the +3 CP/M Plus manual).
 ; USERF takes the entry address inline; our dispatcher uses its low byte.
+XB_UNKNOWN      EQU 0xB6        ; no such entry
 TE_ASK          EQU 0x00BF
 TE_RESET        EQU 0x00C2
 TE_STL_ASK      EQU 0x00C5
@@ -63,10 +69,20 @@ CD_VERSION      EQU 0x00E3
 CD_INFO         EQU 0x00E6
 DD_DRIVE_STATUS EQU 0x0098
 
+FILLER          EQU 0xA7       ; test 10's format filler
+WIPE            EQU 0xE6       ; what a read buffer holds before the read
+ST1_ERRORS      EQU 0x37       ; DE, OR, ND, NW, MA (EN is normal)
+
 ; ============================================================
 ; Entry
 ; ============================================================
 start:
+    ; The tests keep fonts and sectors up to EFFFh.
+    ld a, (0x0007)
+    cp 0xF1
+    ld de, msg_memory
+    jr c, .refuse
+
     ; The drive under test: the current drive, which must be A: or B: (the
     ; only units the XBIOS disc calls address).
     ld c, 25                    ; F25: return the current disc
@@ -74,12 +90,12 @@ start:
     cp 2
     jr c, .unit_ok
     ld de, msg_unit
+.refuse:
     ld c, 9
     call BDOS
     rst 0
 .unit_ok:
     ld (unit), a
-    call patch_pb_units
 
     ; Is this our CP/M 3?  F120 (the SETDEF order byte) is ours, 0-3; any other
     ; CP/M 3 answers an unknown function with FFh.
@@ -101,6 +117,37 @@ start:
     ld de, 90
     add hl, de                  ; HL = USERF entry
     ld (userf_trampoline + 1), hl  ; Patch CALL in trampoline
+
+    ; With one drive, B: is a second disc in unit 0.
+    ld hl, CD_INFO
+    ld (userf_dw), hl
+    call userf_trampoline
+    or a
+    jr nz, .two_drives
+    ld (unit), a
+.two_drives:
+    call patch_pb_units
+
+    ; The screen tests need the whole text on the screen at once.
+    ld hl, TE_ASK
+    ld (userf_dw), hl
+    call userf_trampoline
+    ld a, e
+    cp 79
+    ld de, msg_80
+    jp z, .refuse
+
+    ; What the tests change and xt_cleanup puts back.
+    ld hl, TE_STL_ASK
+    ld (userf_dw), hl
+    call userf_trampoline
+    ld (stl_was), a
+    ld c, 109                   ; F109: console mode (TE_RESET clears part)
+    ld de, 0xFFFF
+    call BDOS
+    ld (conmode_was), hl
+    xor a
+    ld (0xD100), a              ; test 7's flag
 
     ; === Test 0: TE_RESET (run first — clears screen) ===
     ld hl, TE_RESET
@@ -127,6 +174,8 @@ start:
     call BDOS
 
     ; === Test 2: TE_ASK ===
+    ; The verdicts of tests 2-4 go into early_results: test 6 clears the
+    ; screen, so they are printed after it.
     ld de, msg_t2
     ld c, 9
     call BDOS
@@ -135,40 +184,46 @@ start:
     ld (userf_dw), hl
     call userf_trampoline
     ; B=top, C=left, D=height-1, E=width-1, H=row, L=col
-
-    ; Save results before BDOS clobbers everything
+    ld (res_cursor), hl
     ld a, e
-    inc a                       ; width = width-1 + 1
+    inc a
     ld (res_w), a
     ld a, d
     inc a
     ld (res_h), a
-    ld a, h
-    ld (res_r), a
-    ld a, l
-    ld (res_c), a
+    push bc
+    call print_ask
+    pop bc
 
-    ld a, (res_w)
-    call print_dec
-    ld e, 'x'
-    ld c, 2
-    call BDOS
+    ld a, b                     ; the whole screen
+    or c
+    jr nz, .t2_bad
+    ld a, (stl_was)             ; 24 rows, or 23 with the status line on
+    or a
+    ld b, 24
+    jr z, .t2_height
+    dec b
+.t2_height:
     ld a, (res_h)
-    call print_dec
-    ld e, ' '
-    ld c, 2
-    call BDOS
-    ld a, (res_r)
-    call print_dec
-    ld e, ','
-    ld c, 2
-    call BDOS
-    ld a, (res_c)
-    call print_dec
-
-    ld de, msg_crlf
-    ld c, 9
-    call BDOS
+    cp b
+    jr nz, .t2_bad
+    ld a, (res_w)
+    cp 32
+    jr z, .t2_width
+    cp 51
+    jr z, .t2_width
+    cp 64
+    jr nz, .t2_bad
+.t2_width:
+    ; Two lines and "2.TE_ASK:" were printed since the reset homed the cursor.
+    ld hl, (res_cursor)
+    ld de, 0x0209
+    or a
+    sbc hl, de
+    jr nz, .t2_bad
+    ld a, 1
+    ld (r_ask), a
+.t2_bad:
 
     ; === Test 3: TE_SET_INK (yellow ink on black paper) ===
     ld de, msg_t3
@@ -194,6 +249,9 @@ start:
     ld de, msg_yellow
     ld c, 9
     call BDOS
+    ld b, 0x06                  ; yellow on black: bright needs both inks high
+    call check_attr
+    ld (r_ink), a
 
     ; --- Test 3b: both inks to a different flash colour ---
     ; Black paper with a yellow flash value, then yellow ink with a black
@@ -215,6 +273,9 @@ start:
     ld de, msg_flash
     ld c, 9
     call BDOS
+    ld b, 0x86
+    call check_attr
+    ld (r_flash), a
 
     ; === Test 4: TE_STL_ASK / TE_STL_ON_OFF ===
     ld de, msg_t4
@@ -289,13 +350,13 @@ start:
     jr nz, .stl_bad
     bit 6, c
     jr z, .stl_bad
-    ld de, msg_ok
-    jr .stl_print
+    ld a, 1
+    ld (r_stl), a
 .stl_bad:
-    ld de, msg_fail
-.stl_print:
-    ld c, 9
-    call BDOS
+    ld a, (stl_was)             ; as it was found
+    ld hl, TE_STL_ON_OFF
+    ld (userf_dw), hl
+    call userf_trampoline
 
     ; === Test 5: Restore border (blue) ===
     ld de, msg_t5
@@ -326,18 +387,62 @@ start:
     call BDOS
 
     ; === Test 6: TE_RESET (restore defaults after colour changes) ===
-    ld de, msg_t6
-    ld c, 9
-    call BDOS
-
     ld hl, TE_RESET
     ld (userf_dw), hl
     call userf_trampoline
 
-    ; Print after reset to confirm colours restored
-    ld de, msg_ok
+    ld hl, TE_ASK               ; it homes the cursor
+    ld (userf_dw), hl
+    call userf_trampoline
+    ld a, h
+    or l
+    push af
+    ld de, msg_t6
     ld c, 9
     call BDOS
+    ld b, 0x0F                  ; white on blue, white not bright
+    ld a, (ours)
+    or a
+    call nz, reset_attr
+    pop bc                      ; B = 0 if the cursor was home
+    or b
+    ld de, msg_ok
+    jr z, .t6_print
+    ld de, msg_fail
+.t6_print:
+    call verdict
+
+    ; Now the results of tests 2-4.
+    ld hl, early_results
+.early:
+    ld a, (hl)
+    inc hl
+    ld e, (hl)
+    inc hl
+    ld d, (hl)
+    inc hl
+    push hl
+    push af
+    ld a, d
+    or e
+    jr z, .early_done
+    ld c, 9
+    call BDOS
+    pop af
+    or a
+    ld de, msg_fail
+    jr z, .early_print
+    dec a
+    ld de, msg_ok
+    jr z, .early_print
+    ld de, msg_skip
+.early_print:
+    call verdict
+    pop hl
+    jr .early
+.early_done:
+    pop af
+    pop hl
 
     ; === Test 7: SCR_RUN_ROUTINE ===
     ; Copy the test routine into common memory (C000-F5FF), then run it
@@ -395,15 +500,30 @@ start:
     jr nz, .t7_fail
     ld a, (ours)
     or a
-    call nz, test_font_callbacks
+    jr z, .t7_ok
+    call test_font_callbacks
     jr nz, .t7_fail
+    ; A routine in the TPA would vanish with the bank switch: not run.
+    ld a, 2
+    ld (0xD100), a
+    ld bc, srr_code
+    ld de, 0x1111
+    ld hl, 0x2222
+    ld ix, 0x3333
+    ld iy, 0x4444
+    call userf_trampoline
+    ld hl, 0xD100
+    ld a, (hl)
+    ld (hl), 1                  ; for the smoke runner: the first call ran
+    cp 2
+    jr nz, .t7_fail
+.t7_ok:
     ld de, msg_ok
     jr .t7_print
 .t7_fail:
     ld de, msg_fail
 .t7_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 8: phase-1 XBIOS disc calls ===
     ld de, msg_t8
@@ -442,34 +562,16 @@ start:
 
     ; DD_L_ON_MOTOR must preserve AF/BC/DE/HL
     ld hl, DD_L_ON_MOTOR
-    ld (userf_dw), hl
-    ld bc, 0x1234
-    ld de, 0x5678
-    ld hl, 0x9ABC
-    ld a, 0x5A
-    scf
-    call userf_trampoline
-    jp nc, .t8_done
-    cp 0x5A
-    jp nz, .t8_done
-    ld a, b
-    cp 0x12
-    jp nz, .t8_done
-    ld a, d
-    cp 0x56
-    jp nz, .t8_done
-    ld a, h
-    cp 0x9A
+    call regs_kept
     jp nz, .t8_done
 
-    ; DD_L_SEEK: unit 0, head 0, track 0
-    ld hl, DD_L_SEEK
-    ld (userf_dw), hl
-    LD_BC_UNIT 0
+    ; DD_L_SEEK: out to track 5 and back, asking the disc each time
+    ld d, 5
+    call seek_and_ask
+    jp nz, .t8_done
     ld d, 0
-    ld ix, 0xD200
-    call userf_trampoline
-    jp nc, .t8_done
+    call seek_and_ask
+    jp nz, .t8_done
 
     ; DD_READ_ID: unit 0, logical track 0
     ld hl, DD_READ_ID
@@ -496,24 +598,7 @@ start:
 
     ; DD_L_T_OFF_MOTOR must preserve AF/BC/DE/HL
     ld hl, DD_L_T_OFF_MOTOR
-    ld (userf_dw), hl
-    ld bc, 0x1234
-    ld de, 0x5678
-    ld hl, 0x9ABC
-    ld a, 0x5A
-    scf
-    call userf_trampoline
-    jp nc, .t8_done
-    cp 0x5A
-    jp nz, .t8_done
-    ld a, b
-    cp 0x12
-    jp nz, .t8_done
-    ld a, d
-    cp 0x56
-    jp nz, .t8_done
-    ld a, h
-    cp 0x9A
+    call regs_kept
     jp nz, .t8_done
 
     ld a, 1
@@ -534,8 +619,7 @@ start:
     jr z, .t8_print
     ld de, msg_ok
 .t8_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 9: phase-2 disc calls ===
     ld de, msg_t9
@@ -619,6 +703,7 @@ start:
     jp nz, .t9_fail_restore
 .t9_spec:
     ; DD_READ_SECTOR: logical track 0, sector 0 into D300h
+    call wipe_d300
     ld hl, DD_READ_SECTOR
     ld (userf_dw), hl
     LD_BC_UNIT 1
@@ -664,9 +749,40 @@ start:
     ld ix, 0xD200
     call userf_trampoline
     jp nc, .t9_fail_restore
-    jr z, .t9_fail_restore
+    jp z, .t9_fail_restore
     xor a
     ld (0xD300), a
+
+    ; Change the last sector of track 0, which no boot code uses, and put it
+    ; back.  Sector 1 is read in between, and must not look like sector 0.
+    ld hl, DD_READ_SECTOR
+    ld de, 8
+    call sector_d300
+    jp nc, .t9_fail_restore
+    ld hl, 0xD300
+    ld de, 0xE000
+    ld bc, 512
+    ldir
+    call invert_d300
+    ld hl, DD_WRITE
+    ld de, 8
+    call sector_d300
+    jp nc, .t9_restore
+    ld hl, DD_READ_SECTOR
+    ld de, 1
+    call sector_d300
+    jp nc, .t9_restore
+    call check_boot_spec
+    jp z, .t9_restore
+    ld hl, DD_READ_SECTOR
+    ld de, 8
+    call sector_d300
+    jp nc, .t9_restore
+    call invert_d300            ; what was there again, if the write worked
+    call same_e000
+    jp nz, .t9_restore
+    call .t9_put_back
+    jp nz, .t9_fail_restore
 
     ; DD_FORMAT: an unsupported bank must fail without formatting.  Only our
     ; XBIOS refuses bank 0; Locomotive's accepts it and would format track 0
@@ -681,7 +797,7 @@ start:
     ld hl, 0xD400
     ld ix, 0xD200
     call userf_trampoline
-    jr c, .t9_fail_restore
+    jp c, .t9_fail_restore
     cp 9
     jp nz, .t9_fail_restore
 .t9_bank_ok:
@@ -690,6 +806,26 @@ start:
     ld (t9_ok), a
     jr .t9_done
 
+.t9_put_back:                   ; E000h to sector 8; Z = it is there
+    ld hl, 0xE000
+    ld de, 0xD300
+    ld bc, 512
+    ldir
+    ld hl, DD_WRITE
+    ld de, 8
+    call sector_d300
+    jr nc, .t9_not_back
+    ld hl, DD_READ_SECTOR
+    ld de, 8
+    call sector_d300
+    jr nc, .t9_not_back
+    jp same_e000
+.t9_not_back:
+    or 1
+    ret
+
+.t9_restore:
+    call .t9_put_back
 .t9_fail_restore:
     xor a
     ld (0xD300), a
@@ -700,18 +836,33 @@ start:
     jr z, .t9_print
     ld de, msg_ok
 .t9_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 10: optional destructive DD_FORMAT test ===
-    ; Only runs when the harness has set the DC00h magic byte, so the
+    ; Only runs when the harness has put the signature at DC00h, so the
     ; normal boot-disk self-test never formats anything.
-    ld a, (0xDC00)
-    cp 0xA5
+    ld hl, 0xDC00
+    ld de, fmt_signature
+    ld b, 4
+    ld c, 0                     ; C = 0 while it matches
+.t10_armed:
+    ld a, (de)
+    xor (hl)
+    or c
+    ld c, a
+    ld (hl), 0                  ; one run only
+    inc hl
+    inc de
+    djnz .t10_armed
+    or a
     jp nz, .t10_skip
     ld de, msg_t10
     ld c, 9
     call BDOS
+
+    ld a, (t9_ok)               ; needs the XDPB test 9 logged in
+    or a
+    jp z, .t10_fail
 
     ; Header table at D500h: logical track 39, sectors 1-9, N=2.
     ; The CHRN written into the sector IDs must be the physical cylinder
@@ -744,17 +895,19 @@ start:
     cp 10
     jr nz, .t10_hdr
 
-    ; DD_FORMAT: B=1, C=0, D=39, E=0xE5, HL=D500h, IX=D200h
+    ; DD_FORMAT: B=1, D=39, HL=D500h, IX=D200h; a filler no unused sector
+    ; holds already
     ld hl, DD_FORMAT
     ld (userf_dw), hl
     LD_BC_UNIT 1
-    ld de, 0x27E5
+    ld de, 0x2700 + FILLER
     ld hl, 0xD500
     ld ix, 0xD200
     call userf_trampoline
     jp nc, .t10_fail
 
     ; Read track 39 sector 0 back into D300h.
+    call wipe_d300
     ld hl, DD_READ_SECTOR
     ld (userf_dw), hl
     LD_BC_UNIT 1
@@ -764,15 +917,8 @@ start:
     call userf_trampoline
     jp nc, .t10_fail
 
-    ; The formatted data area is filled with 0xE5.
-    ld hl, 0xD300
-    ld b, 32
-.t10_check:
-    ld a, (hl)
-    cp 0xE5
+    call is_filler
     jp nz, .t10_fail
-    inc hl
-    djnz .t10_check
 
     ; READ ID on the freshly formatted 9-sector track.
     ld hl, DD_READ_ID
@@ -835,7 +981,7 @@ start:
     ld hl, DD_FORMAT
     ld (userf_dw), hl
     LD_BC_UNIT 1
-    ld de, 0x26E5
+    ld de, 0x2600 + FILLER
     ld hl, 0xD520
     ld ix, 0xD220
     call userf_trampoline
@@ -854,20 +1000,21 @@ start:
     cp 9
     jp nc, .t10_fail
 
-    ; The ninth physical sector was deliberately left out of the 8-sector
-    ; track.  Record 32 (its first 128-byte record) must fail instead of
-    ; wrapping round onto sector 1.  This stays on the formatted track, so no
-    ; head movement or read beyond the disc geometry is involved.
+    ; The ninth sector was left out of the 8-sector track, so reading it
+    ; must fail: the controller reports only "no data" (ST1 bit 2).
     ld hl, DD_READ_SECTOR
     ld (userf_dw), hl
     LD_BC_UNIT 1
-    ld de, 0x2620               ; track 38, record 32 = physical sector 9
+    ld de, 0x2608               ; track 38, sector 8 = ID 9
     ld hl, 0xD300
     ld ix, 0xD220
     call userf_trampoline
     jp c, .t10_fail
+    cp 3
+    jp nz, .t10_fail
 
-    ; Logical sector 7 (the eighth physical sector) is present and filled.
+    ; Sector 7 (ID 8) is present and filled.
+    call wipe_d300
     ld hl, DD_READ_SECTOR
     ld (userf_dw), hl
     LD_BC_UNIT 1
@@ -876,8 +1023,7 @@ start:
     ld ix, 0xD220
     call userf_trampoline
     jp nc, .t10_fail
-    ld a, (0xD300)
-    cp 0xE5
+    call is_filler
     jp nz, .t10_fail
 
     ; DD_L_WRITE multi-sector: write sectors 1-2 of track 38 in one WRITE
@@ -904,91 +1050,36 @@ start:
     jr nz, .t10_fill_b
 
     ld hl, fmtwrite_multi_pb
-    ld de, 0xD900
-    ld bc, 15
-    ldir
-    ld hl, DD_L_WRITE
-    ld (userf_dw), hl
-    ld hl, 0xD900
-    call userf_trampoline
-    ld a, (hl)
-    cp 7
-    jp nz, .t10_fail
-    inc hl
-    inc hl
-    ld a, (hl)                  ; ST1
-    and 0x7B                    ; WP, DE, OR, ND, NW, MA
+    ld de, DD_L_WRITE
+    call raw_cmd
     jp nz, .t10_fail
 
     ; Sector 1 must hold the 0xAA half.
+    call wipe_d300
     ld hl, fmtread1_pb
-    ld de, 0xD900
-    ld bc, 15
-    ldir
-    ld hl, DD_L_READ
-    ld (userf_dw), hl
-    ld hl, 0xD900
-    call userf_trampoline
-    ld a, (hl)
-    cp 7
+    ld de, DD_L_READ
+    call raw_cmd
     jp nz, .t10_fail
-    inc hl
-    inc hl
-    ld a, (hl)
-    and 0x3B
-    jp nz, .t10_fail
-    ld hl, 0xD300
     ld de, 0xC000
-    ld bc, 512
-.t10_cmp1:
-    ld a, (de)
-    cp (hl)
+    call same_d300
     jp nz, .t10_fail
-    inc hl
-    inc de
-    dec bc
-    ld a, b
-    or c
-    jr nz, .t10_cmp1
 
     ; Sector 2 must hold the 0x55 half.
+    call wipe_d300
     ld hl, fmtread2_pb
-    ld de, 0xD900
-    ld bc, 15
-    ldir
-    ld hl, DD_L_READ
-    ld (userf_dw), hl
-    ld hl, 0xD900
-    call userf_trampoline
-    ld a, (hl)
-    cp 7
+    ld de, DD_L_READ
+    call raw_cmd
     jp nz, .t10_fail
-    inc hl
-    inc hl
-    ld a, (hl)
-    and 0x3B
-    jp nz, .t10_fail
-    ld hl, 0xD300
     ld de, 0xC200
-    ld bc, 512
-.t10_cmp2:
-    ld a, (de)
-    cp (hl)
+    call same_d300
     jp nz, .t10_fail
-    inc hl
-    inc de
-    dec bc
-    ld a, b
-    or c
-    jr nz, .t10_cmp2
 
     ld de, msg_ok
     jr .t10_print
 .t10_fail:
     ld de, msg_fail
 .t10_print:
-    ld c, 9
-    call BDOS
+    call verdict
 .t10_skip:
 
     ; === Test 11: DD_SETUP ===
@@ -1088,8 +1179,7 @@ start:
 .t12_fail:
     ld de, msg_fail
 .t12_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 13: DD_L_XDPB ===
     ld de, msg_t13
@@ -1151,14 +1241,42 @@ start:
     ld a, (0xD83A)              ; freeze: 0
     or a
     jp nz, .t13_fail
+
+    ; DD_SEL_FORMAT's templates: tracks a side and first sector ID
+    ld hl, DD_SEL_FORMAT
+    ld (userf_dw), hl
+    ld hl, t13_formats
+    ld e, 0
+.t13_format:
+    push hl
+    push de
+    ld a, e
+    ld ix, 0xD820
+    call userf_trampoline
+    pop de
+    pop hl
+    jp nc, .t13_fail
+    cp e
+    jp nz, .t13_fail
+    ld a, (0xD832)
+    cp (hl)
+    jp nz, .t13_fail
+    inc hl
+    ld a, (0xD834)
+    cp (hl)
+    jp nz, .t13_fail
+    inc hl
+    inc e
+    ld a, e
+    cp 4
+    jr nz, .t13_format
 .t13_done:
     ld de, msg_ok
     jr .t13_print
 .t13_fail:
     ld de, msg_fail
 .t13_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 14: DD_L_READ ===
     ld de, msg_t14
@@ -1199,7 +1317,7 @@ start:
     jp nc, .t14_motor_off
     inc hl
     ld a, (hl)                  ; ST1
-    and 0x3B
+    and ST1_ERRORS
     jp nz, .t14_motor_off
     ld de, 4                    ; HL + 4 = R (ST0 ST1 ST2 C H R)
     add hl, de
@@ -1211,25 +1329,29 @@ start:
 
     ; READ DATA sector 1: command 46h, unit/head 0, C=0, H=0, R=1,
     ; N=2, EOT=1, GPL=2Ah, DTL=FFh, count=512, buffer=D300h.
+    call wipe_d300
     ld hl, lread_data_pb
-    ld de, 0xD900
-    ld bc, 15
-    ldir
-    ld hl, DD_L_READ
-    ld (userf_dw), hl
-    ld hl, 0xD900
-    call userf_trampoline
-    ld a, (hl)
-    cp 7
-    jp nz, .t14_motor_off
-    inc hl
-    inc hl
-    ld a, (hl)                  ; ST1
-    and 0x3B
+    ld de, DD_L_READ
+    call raw_cmd
     jp nz, .t14_motor_off
 
     ; Boot sector must carry the AMSDOS spec of the layout it is on.
     call check_boot_spec
+    jp nz, .t14_motor_off
+
+    ; Sector 2 on the disc is DD_READ_SECTOR's sector 1.
+    ld hl, 0xE000
+    ld bc, 512
+    call wipe
+    ld hl, lread_one_pb
+    ld de, DD_L_READ
+    call raw_cmd
+    jp nz, .t14_motor_off
+    ld hl, DD_READ_SECTOR
+    ld de, 1
+    call sector_d300
+    jp nc, .t14_motor_off
+    call same_e000
     jp nz, .t14_motor_off
 
     ld a, 1
@@ -1249,8 +1371,7 @@ start:
     jr z, .t14_print
     ld de, msg_ok
 .t14_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 15: DD_L_WRITE ===
     ld de, msg_t15
@@ -1271,54 +1392,67 @@ start:
     call userf_trampoline
     jp nc, .t15_motor_off
 
-    ; Read sector 1 into D300h with DD_L_READ.
-    ld hl, lread_data_pb
-    ld de, 0xD900
-    ld bc, 15
+    ; Change sector 9 of track 0 with raw commands and put it back, as test
+    ; 9 did.  Nothing is written that was not read first.
+    call .t15_read
+    jp nz, .t15_motor_off
+    ld hl, 0xD300
+    ld de, 0xE000
+    ld bc, 512
     ldir
-    ld hl, DD_L_READ
-    ld (userf_dw), hl
-    ld hl, 0xD900
-    call userf_trampoline
-    ld a, (hl)
-    cp 7
-    jp nz, .t15_motor_off
-
-    ; Write the same sector back with DD_L_WRITE (0x45 = WRITE DATA).
-    ld hl, lwrite_data_pb
-    ld de, 0xD900
-    ld bc, 15
+    call invert_d300
+    call .t15_write
+    push af
+    ld hl, DD_READ_SECTOR       ; another sector, then this one again
+    ld de, 0
+    call sector_d300
+    call .t15_read
+    push af
+    call invert_d300
+    call same_e000
+    push af
+    ld hl, 0xE000
+    ld de, 0xD300
+    ld bc, 512
     ldir
-    ld hl, DD_L_WRITE
-    ld (userf_dw), hl
-    ld hl, 0xD900
-    call userf_trampoline
-    ld a, (hl)
-    cp 7
-    jp nz, .t15_motor_off
-    inc hl
-    inc hl
-    ld a, (hl)                  ; ST1
-    and 0x7B                    ; WP, DE, OR, ND, NW, MA
-    jp nz, .t15_motor_off
-
-    ; Read it back and verify the boot-sector prefix.
-    ld hl, lread_data_pb
-    ld de, 0xD900
-    ld bc, 15
-    ldir
-    ld hl, DD_L_READ
-    ld (userf_dw), hl
-    ld hl, 0xD900
-    call userf_trampoline
-    ld a, (hl)
-    cp 7
-    jp nz, .t15_motor_off
-    call check_boot_spec
-    jp nz, .t15_motor_off
+    call .t15_write
+    push af
+    call .t15_read
+    call z, same_e000
+    push af
+    ld b, 5                     ; all five steps must have worked
+    ld c, 1
+.t15_sum:
+    pop af
+    jr z, .t15_step
+    ld c, 0
+.t15_step:
+    djnz .t15_sum
+    ld a, c
+    or a
+    jp z, .t15_motor_off
 
     ld a, 1
     ld (t15_ok), a
+    jr .t15_motor_off
+
+.t15_read:                      ; Z = sector 9 is in D300h
+    call wipe_d300
+    ld hl, lread_data_pb
+    ld de, DD_L_READ
+    jr .t15_raw
+.t15_write:                     ; Z = D300h is in sector 9
+    ld hl, lwrite_data_pb
+    ld de, DD_L_WRITE
+.t15_raw:
+    ld (userf_dw), de
+    ld de, 0xD900
+    ld bc, 15
+    ldir
+    ld a, 9
+    ld (0xD90A), a              ; R
+    ld (0xD90C), a              ; EOT
+    jp raw_go
 
 .t15_motor_off:
     ld hl, DD_L_T_OFF_MOTOR
@@ -1334,8 +1468,7 @@ start:
     jr z, .t15_print
     ld de, msg_ok
 .t15_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 16: KM_SET_SPEED ===
     ld de, msg_t16
@@ -1376,8 +1509,7 @@ start:
 .t17_fail:
     ld de, msg_fail
 .t17_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 18: KM_KT_GET ===
     ld de, msg_t18
@@ -1440,13 +1572,17 @@ start:
 .t18_fail:
     ld de, msg_fail
 .t18_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 19: KM_SET_KEY ===
     ; Remap Z (raw key 1) in the normal table to 'Q', then wait for the
     ; harness to press Z and check the translated character.
     ld de, msg_t19
+    ld a, (ours)
+    or a
+    jr nz, .t19_ask
+    ld de, msg_t19 + msg_t19_ask    ; no key wanted
+.t19_ask:
     ld c, 9
     call BDOS
     ld a, (ours)
@@ -1492,8 +1628,7 @@ start:
 .t19_fail:
     ld de, msg_fail
 .t19_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 19b: KM_SET_KEY CAPS table end-to-end ===
     ; Remap X (raw key 2) in the CAPS table to 'Q', then wait for the
@@ -1538,8 +1673,7 @@ start:
 .t19c_fail:
     ld de, msg_fail
 .t19c_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 20: KM_SET_EXPAND ===
     ld de, msg_t20
@@ -1583,8 +1717,7 @@ start:
 .t20_fail:
     ld de, msg_fail
 .t20_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 21: CD_VERSION ===
     ld de, msg_t21
@@ -1613,8 +1746,7 @@ start:
 .t21_fail:
     ld de, msg_fail
 .t21_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 22: CD_INFO ===
     ld de, msg_t22
@@ -1654,8 +1786,7 @@ start:
 .t22_fail:
     ld de, msg_fail
 .t22_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 23: DD_DRIVE_STATUS ===
     ld de, msg_t23
@@ -1699,31 +1830,23 @@ start:
     cp c
     jp nz, .t23_fail
 
-    ; The other drive: with our own disc in A: there is none in B:, so Ready
-    ; stays clear and the unit bits report unit 1 (the rest depends on the
-    ; drive's track/protection state).  Whether the other drive holds a disc
-    ; is down to how this is run, so only on our own setup.
-    ld a, (ours)
-    or a
-    jr z, .t23_end
+    ; The other drive: the unit bits follow the request.  Whether it is ready
+    ; is down to whether it exists and holds a disc.
     ld a, (unit)
-    or a
-    jr nz, .t23_end
-    ld bc, 0x1201
-    ld de, 0x3456
+    xor 1
+    ld c, a
+    ld b, a
     call userf_trampoline
-    and 0x23                    ; Ready + unit
-    cp 0x01                     ; unit 1, not ready
+    and 0x03
+    cp b
     jp nz, .t23_fail
-.t23_end:
 
     ld de, msg_ok
     jr .t23_print
 .t23_fail:
     ld de, msg_fail
 .t23_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 24: KM_KT queue overflow and wrap ===
     ld de, msg_t24
@@ -1798,8 +1921,7 @@ start:
 .t24_fail:
     ld de, msg_fail
 .t24_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 25: KM_SET_KEY masks and bounds ===
     ; The smoke runner reads the table back from bank 6; these calls just
@@ -1883,8 +2005,13 @@ start:
     jp c, .t26_fail
 .t26_big:
 
-    ; Token 9Eh, length 31 (maximum).
+    ; Token 9Eh, length 31 (maximum).  Ours takes a string below C000h too.
     ld hl, 0xDD20
+    ld a, (ours)
+    or a
+    jr z, .t26_max
+    ld hl, exp31
+.t26_max:
     ld bc, 0x9E1F
     call userf_trampoline
     jp nc, .t26_fail
@@ -1904,8 +2031,7 @@ start:
 .t26_fail:
     ld de, msg_fail
 .t26_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 27: KM_SET_SPEED 0 means 256 ===
     ; Leave 0/0 in place; the smoke runner reads the stored words.
@@ -1943,39 +2069,21 @@ start:
     jp nc, .t28_off
 
     ; Multi-sector READ DATA: sectors 1-2 into D400h (1024 bytes).
+    ld hl, 0xD400
+    ld bc, 1024
+    call wipe
     ld hl, lread_multi_pb
-    ld de, 0xD900
-    ld bc, 15
-    ldir
-    ld hl, DD_L_READ
-    ld (userf_dw), hl
-    ld hl, 0xD900
-    call userf_trampoline
-    ld a, (hl)
-    cp 7
-    jp nz, .t28_off
-    inc hl
-    inc hl
-    ld a, (hl)
-    and 0x3B
+    ld de, DD_L_READ
+    call raw_cmd
     jp nz, .t28_off
 
     ; Single-sector READ DATA for sector 2 into E000h.
+    ld hl, 0xE000
+    ld bc, 512
+    call wipe
     ld hl, lread_one_pb
-    ld de, 0xD900
-    ld bc, 15
-    ldir
-    ld hl, DD_L_READ
-    ld (userf_dw), hl
-    ld hl, 0xD900
-    call userf_trampoline
-    ld a, (hl)
-    cp 7
-    jp nz, .t28_off
-    inc hl
-    inc hl
-    ld a, (hl)
-    and 0x3B
+    ld de, DD_L_READ
+    call raw_cmd
     jp nz, .t28_off
 
     ; The second half of the multi-sector read must match sector 2.
@@ -2043,6 +2151,20 @@ start:
     and 0x05                    ; ND or MA
     jp z, .t28_off
 
+    ; DD_READ_SECTOR must report it too: 3 = data error (ours).
+    ld hl, DD_READ_SECTOR
+    ld de, 19                   ; ID 20
+    call sector_d300
+    jp c, .t28_off
+    ld b, a
+    ld a, (ours)
+    or a
+    jr z, .t28_ok
+    ld a, b
+    cp 3
+    jp nz, .t28_off
+.t28_ok:
+
     ld a, 1
     ld (t28_ok), a
 
@@ -2060,8 +2182,7 @@ start:
     jr z, .t28_print
     ld de, msg_ok
 .t28_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 29: invalid DPB/XDPB specs ===
     ld de, msg_t29
@@ -2127,8 +2248,7 @@ start:
 .t29_fail:
     ld de, msg_fail
 .t29_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 30: DD_SETUP edge values ===
     ; Motor-off 0 (never), step rate 0 (clamped to 16 ms), HUT 15,
@@ -2161,6 +2281,11 @@ start:
     ; Fast (delay 1, rate 1) while the harness holds a key must repeat;
     ; slow (delay 250) over the same hold must deliver exactly one character.
     ld de, msg_t31
+    ld a, (ours)
+    or a
+    jr nz, .t31_ask
+    ld de, msg_t31 + msg_t31_ask
+.t31_ask:
     ld c, 9
     call BDOS
     ld a, (ours)
@@ -2216,7 +2341,7 @@ start:
     ; Slow: the start-up delay outlasts the harness hold.
     ld hl, KM_SET_SPEED
     ld (userf_dw), hl
-    ld hl, 0x00FA               ; H = 250 scans, L = 250
+    ld hl, 0xFA01               ; H = delay 250 scans, L = rate 1
     call userf_trampoline
 
     ld de, msg_t31b
@@ -2270,8 +2395,7 @@ start:
 .t31_fail:
     ld de, msg_fail
 .t31_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 32: DD_FORMAT rejects bad banks and unfitted units ===
     ; These return before any FDC access, so this runs on the boot disk.
@@ -2298,9 +2422,52 @@ start:
     cp 9
     jp nz, .t32_fail
 
+    ; The sector calls refuse the same things, and bank 0.
+    ld hl, t32_calls
+    ld b, 3
+.t32_next:
+    push bc
+    ld e, (hl)
+    inc hl
+    ld d, 0
+    ld (userf_dw), de
+    push hl
+    ld ix, 0xD200
+    ld b, 0                     ; bank 0
+    call .t32_call
+    jr c, .t32_drop
+    cp 9
+    jr nz, .t32_drop
+    ld ix, 0xB000               ; XDPB in the TPA
+    ld b, 1
+    call .t32_call
+    jr c, .t32_drop
+    cp 9
+    jr nz, .t32_drop
+    ld ix, 0xD200
+    ld bc, 0x0102               ; unit 2
+    call .t32_unit
+    jr c, .t32_drop
+    or a
+    jr nz, .t32_drop
+    pop hl
+    pop bc
+    djnz .t32_next
+
+    ld hl, XB_UNKNOWN           ; an entry that does not exist
+    ld (userf_dw), hl
+    xor a
+    call userf_trampoline
+    cp 0xFF
+    jp nz, .t32_fail
+    ld hl, DD_FORMAT
+    ld (userf_dw), hl
+
     ; Unit 2 is not fitted -> A = 0.  (Units 0 and 1 are addressed; the
     ; FDC reports whether a drive is actually there.)
     ld bc, 0x0102
+    ld de, 0x26E5
+    ld hl, 0xD520
     ld ix, 0xD220
     call userf_trampoline
     jp c, .t32_fail
@@ -2309,11 +2476,20 @@ start:
 
     ld de, msg_ok
     jr .t32_print
+.t32_call:                      ; bank B, the drive under test
+    ld a, (unit)
+    ld c, a
+.t32_unit:
+    ld de, 0
+    ld hl, 0xD300
+    jp userf_trampoline
+.t32_drop:
+    pop hl
+    pop bc
 .t32_fail:
     ld de, msg_fail
 .t32_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Test 33: ESC X viewport and TE_ASK ===
     ; The marker is printed after the viewport is restored: text written
@@ -2345,27 +2521,11 @@ start:
     ld hl, TE_ASK
     ld (userf_dw), hl
     call userf_trampoline
-    ; B=2 C=3 D=3 E=9, cursor clamped to H=0 L=0
-    ld a, b
-    cp 2
-    jp nz, .t33_fail
-    ld a, c
-    cp 3
-    jp nz, .t33_fail
-    ld a, d
-    cp 3
-    jp nz, .t33_fail
-    ld a, e
-    cp 9
-    jp nz, .t33_fail
-    ld a, h
-    or a
-    jp nz, .t33_fail
-    ld a, l
-    or a
-    jp nz, .t33_fail
+    push hl
+    push de
+    push bc
 
-    ; Restore the whole-screen viewport: ESC X 0 0 23 50
+    ; Put the whole screen back before anything is judged or printed.
     ld a, 0x1B
     call t33_put
     ld a, 'X'
@@ -2374,9 +2534,11 @@ start:
     call t33_put
     ld a, 32
     call t33_put
-    ld a, 23 + 32
+    ld a, (res_h)
+    add a, 31                   ; height - 1 + 32
     call t33_put
-    ld a, 50 + 32
+    ld a, (res_w)
+    add a, 31
     call t33_put
 
     ; Back on the full screen: park the cursor at the bottom so the result
@@ -2387,22 +2549,36 @@ start:
     call t33_put
     ld a, 'Y'
     call t33_put
-    ld a, (23 - 1) + 32
+    ld a, (res_h)
+    add a, 30                   ; the last row but one
     call t33_put
     ld a, 32
     call t33_put
 
-    ; Print the marker and the result together.
     ld de, msg_t33
     ld c, 9
     call BDOS
+
+    ; B=2 C=3 D=3 E=9, cursor clamped to H=0 L=0
+    pop hl
+    ld bc, 0x0203
+    or a
+    sbc hl, bc
+    pop hl                      ; the size
+    pop de                      ; the cursor
+    jr nz, .t33_fail
+    ld a, d
+    or e
+    jr nz, .t33_fail
+    ld de, 0x0309
+    sbc hl, de
+    jr nz, .t33_fail
     ld de, msg_ok
     jr .t33_print
 .t33_fail:
     ld de, msg_fail
 .t33_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; ------------------------------------------------------------------
     ; Test 34: DEVTBL returns a table a TPA program can actually READ.
@@ -2487,14 +2663,18 @@ t34_ok:
 t34_fail:
     ld de, msg_fail
 t34_print:
-    ld c, 9
-    call BDOS
+    call verdict
 
     ; === Done ===
     ; Wait for a key before cleaning up: the smoke runner reads the
     ; KM_SET_KEY/KM_SET_EXPAND state this test deliberately leaves behind,
     ; then presses a key; a direct user run gets the same cleanup on the
     ; keypress that dismisses DONE.
+    ld de, msg_failures
+    ld c, 9
+    call BDOS
+    ld a, (failures)
+    call print_dec
     ld de, msg_done
     ld c, 9
     call BDOS
@@ -2533,7 +2713,10 @@ xt_cleanup:
     ld hl, KM_SET_KEY
     ld (userf_dw), hl
 
-    ; Key 2 CAPS (test 19b/25).
+    ; Key 1, if test 19 failed; key 2 CAPS (test 19b/25).
+    ld bc, 0xFF01
+    ld de, 0x0100
+    call userf_trampoline
     ld bc, 0xFF02
     ld de, 0x0200
     call userf_trampoline
@@ -2570,7 +2753,20 @@ xt_cleanup:
     ld bc, 0x9E00
     call userf_trampoline
 
-    ; Restore the DD_SETUP values test 11 used, then stop the motor.  Test 30
+    ; The key repeat, the status line and the console mode.
+    ld hl, KM_SET_SPEED
+    ld (userf_dw), hl
+    ld hl, 0x1903               ; 25 scans, then every 3
+    call userf_trampoline
+    ld hl, TE_STL_ON_OFF
+    ld (userf_dw), hl
+    ld a, (stl_was)
+    call userf_trampoline
+    ld de, (conmode_was)
+    ld c, 109
+    call BDOS
+
+    ; Restore the disc timings, then stop the motor.  Test 30
     ; deliberately left motor-off = 0 ("never") for the smoke to read; if
     ; that stayed in memory, the first warm-boot disk access would arm a
     ; zero countdown and the drive would spin forever.
@@ -2578,6 +2774,12 @@ xt_cleanup:
     ld de, 0xD600
     ld bc, 7
     ldir
+    ld a, (ours)
+    or a
+    jr z, .timings
+    ld a, 10                    ; this system starts with 1 second
+    ld (0xD601), a
+.timings:
     ld hl, DD_SETUP
     ld (userf_dw), hl
     ld hl, 0xD600
@@ -2602,6 +2804,279 @@ userf_trampoline:
     call 0                      ; Patched to USERF address (3 bytes)
 userf_dw:
     dw 0                        ; Target address patched per call
+    ret
+
+
+; ============================================================
+; Shared helpers
+; ============================================================
+; verdict - print the message DE and count it if it is msg_fail
+verdict:
+    ld hl, msg_fail
+    or a
+    sbc hl, de
+    jr nz, .print
+    ld hl, failures
+    inc (hl)
+.print:
+    ld c, 9
+    jp BDOS
+
+; print_ask - the size and cursor test 2 was given
+print_ask:
+    ld a, (res_w)
+    call print_dec
+    ld e, 'x'
+    ld c, 2
+    call BDOS
+    ld a, (res_h)
+    call print_dec
+    ld e, ' '
+    ld c, 2
+    call BDOS
+    ld a, (res_cursor + 1)
+    call print_dec
+    ld e, ','
+    ld c, 2
+    call BDOS
+    ld a, (res_cursor)
+    call print_dec
+    ld de, msg_crlf
+    ld c, 9
+    jp BDOS
+
+; check_attr - has the last line printed attribute B?  How a colour is shown
+; is the terminal's own choice, so this is checked on our system only.
+;   Out: A = 1 yes, 0 no, 2 not checked
+check_attr:
+    ld a, (ours)
+    or a
+    ld a, 2
+    ret z
+    ld c, 1                     ; the line above the cursor
+    call read_attr
+    ld a, 1
+    ret z
+    xor a
+    ret
+
+; reset_attr - Out: A = 0 if the cursor's line has attribute B
+reset_attr:
+    ld c, 0
+    call read_attr
+    ld a, 0
+    ret z
+    inc a
+    ret
+
+; read_attr - compare the attribute of a cell with B.  The colour lines are
+; 18 characters long and cover cell 8 at every width; the reset line is
+; looked at in cell 1.
+;   In: B = attribute, C = lines above the cursor
+;   Out: Z = the same
+read_attr:
+    push bc
+    ld hl, attr_code
+    ld de, 0xD000
+    ld bc, attr_code_end - attr_code
+    ldir
+    ld hl, TE_ASK
+    ld (userf_dw), hl
+    call userf_trampoline
+    pop bc
+    push bc
+    ld a, h
+    sub c
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    ld de, 0x5801
+    ld a, c
+    or a
+    jr z, .cell
+    ld de, 0x5808
+.cell:
+    add hl, de
+    ld de, SCR_RUN_ROUTINE
+    ld (userf_dw), de
+    ld bc, 0xD000
+    call userf_trampoline       ; E = the attribute
+    pop bc
+    ld a, e
+    cp b
+    ret
+attr_code:
+    ld e, (hl)
+    ret
+attr_code_end:
+
+; regs_kept - call HL with every register set; Z = all came back, carry too
+regs_kept:
+    ld (userf_dw), hl
+    ld bc, 0x1234
+    ld de, 0x5678
+    ld hl, 0x9ABC
+    ld a, 0x5A
+    scf
+    call userf_trampoline
+    push hl
+    push de
+    push bc
+    push af
+    ld hl, 0
+    add hl, sp
+    ld a, (hl)                  ; F
+    cpl
+    and 1                       ; 0 if carry is still set
+    ld c, a
+    inc hl
+    ld de, .want
+    ld b, 7
+.next:
+    ld a, (de)
+    xor (hl)
+    or c
+    ld c, a
+    inc hl
+    inc de
+    djnz .next
+    ld sp, hl                   ; past the four saved pairs
+    or a
+    ret
+.want:
+    db 0x5A, 0x34, 0x12, 0x78, 0x56, 0xBC, 0x9A
+
+; seek_and_ask - DD_L_SEEK to track D, then a raw READ ID must name it
+;   Out: Z = the head is there.  The motor must be on
+seek_and_ask:
+    push de
+    ld hl, DD_L_SEEK
+    ld (userf_dw), hl
+    LD_BC_UNIT 0
+    ld ix, 0xD200
+    call userf_trampoline
+    jr nc, .failed
+    ld hl, lread_id_pb
+    ld de, 0xD900
+    ld bc, 8
+    ldir
+    ld hl, DD_L_READ
+    ld (userf_dw), hl
+    call raw_go
+    jr nz, .failed
+    inc hl                      ; ST1 -> ST2 -> C
+    inc hl
+    pop de
+    ld a, (hl)
+    cp d
+    ret
+.failed:
+    pop de
+    or 1
+    ret
+
+; raw_cmd - run the 15-byte parameter block HL with entry DE
+; raw_go - run the block already at D900h with the entry already set
+;   Out: Z = seven result bytes and no error in ST0/ST1; HL -> ST1
+raw_cmd:
+    ld (userf_dw), de
+    ld de, 0xD900
+    ld bc, 15
+    ldir
+raw_go:
+    ld hl, 0xD900
+    call userf_trampoline
+    ld a, (hl)
+    cp 7
+    ret nz
+    inc hl
+    bit 7, (hl)                 ; ST0: not ready or invalid command
+    ret nz
+    inc hl
+    ld a, (hl)
+    and ST1_ERRORS
+    ret
+
+; sector_d300 - entry HL on logical track D, sector E, with D300h
+;   DD_READ_SECTOR finds the buffer wiped.  Out: carry as the entry leaves it
+sector_d300:
+    ld (userf_dw), hl
+    ld a, l
+    cp DD_READ_SECTOR & 0xFF
+    jr nz, .go
+    push de
+    call wipe_d300
+    pop de
+.go:
+    LD_BC_UNIT 1
+    ld hl, 0xD300
+    ld ix, 0xD200
+    jp userf_trampoline
+
+; wipe_d300 - fill the sector buffer so a read that delivers nothing shows
+; wipe - the same for BC bytes at HL
+wipe_d300:
+    ld hl, 0xD300
+    ld bc, 512
+wipe:
+    ld (hl), WIPE
+    inc hl
+    dec bc
+    ld a, b
+    or c
+    jr nz, wipe
+    ret
+
+; invert_d300 - complement the sector buffer
+invert_d300:
+    ld hl, 0xD300
+    ld bc, 512
+.next:
+    ld a, (hl)
+    cpl
+    ld (hl), a
+    inc hl
+    dec bc
+    ld a, b
+    or c
+    jr nz, .next
+    ret
+
+; same_e000, same_d300 - Z if D300h and E000h (or DE) hold the same sector
+same_e000:
+    ld de, 0xE000
+same_d300:
+    ld hl, 0xD300
+    ld bc, 512
+.next:
+    ld a, (de)
+    cp (hl)
+    ret nz
+    inc hl
+    inc de
+    dec bc
+    ld a, b
+    or c
+    jr nz, .next
+    ret
+
+; is_filler - Z if the sector buffer is all FILLER
+is_filler:
+    ld hl, 0xD300
+    ld bc, 512
+.next:
+    ld a, (hl)
+    cp FILLER
+    ret nz
+    inc hl
+    dec bc
+    ld a, b
+    or c
+    jr nz, .next
     ret
 
 
@@ -2923,40 +3398,29 @@ print_dec:
 
 
 ; ============================================================
-; print_hex — Print A as 2-digit hex
-;   In:  A = value
-;   Clobbers: AF, BC, DE
-; ============================================================
-print_hex:
-    push af
-    rrca
-    rrca
-    rrca
-    rrca
-    call .nib
-    pop af
-    call .nib
-    ret
-.nib:
-    and 0x0F
-    add a, '0'
-    cp '9' + 1
-    jr c, .dig
-    add a, 7                    ; A-F
-.dig:
-    ld e, a
-    ld c, 2
-    call BDOS
-    ret
-
-
-; ============================================================
 ; Result storage
 ; ============================================================
 res_w: db 0
 res_h: db 0
-res_r: db 0
-res_c: db 0
+res_cursor: dw 0                ; column, row
+stl_was: db 0                   ; the status line, FFh = on
+conmode_was: dw 0
+failures: db 0
+fmt_signature: db "FMT!"
+t13_formats: db 40, 0x01, 40, 0x41, 40, 0xC1, 80, 0x01
+t32_calls: db DD_READ_SECTOR, DD_WRITE, DD_CHECK_SECTOR
+; result (0 fail, 1 OK, 2 not checked) and label of the tests before the reset
+early_results:
+r_ask:   db 0
+    dw msg_r2
+r_ink:   db 0
+    dw msg_r3
+r_flash: db 0
+    dw msg_r3b
+r_stl:   db 0
+    dw msg_r4
+    db 0
+    dw 0
 unit:  db 0
 ours:  db 0                     ; 1 = this is our CP/M 3
 t8_ok: db 0
@@ -3052,6 +3516,13 @@ lwrite_data_pb:
 ; ============================================================
 msg_header: db "XTE-TEST", 0x0D, 0x0A, '$'
 msg_unit:   db "Run XTETEST from A: or B:", 0x0D, 0x0A, '$'
+msg_80:     db "Leave 24x80 first: SET24X80 OFF", 0x0D, 0x0A, '$'
+msg_memory: db "Not enough memory", 0x0D, 0x0A, '$'
+msg_failures: db 0x0D, 0x0A, "Failures: ", '$'
+msg_r2:     db "2.TE_ASK..", '$'
+msg_r3:     db "3.INK..", '$'
+msg_r3b:    db "3b.FLASH..", '$'
+msg_r4:     db "4.STL..", '$'
 msg_skip:   db "SKIP", 0x0D, 0x0A, '$'
 msg_t1:     db "1.BORDER red..", '$'
 msg_t2:     db "2.TE_ASK:", '$'
@@ -3072,8 +3543,10 @@ msg_t15:    db 0x0D, 0x0A, "15.LWRITE..", '$'
 msg_t16:    db 0x0D, 0x0A, "16.KMSPD..", '$'
 msg_t17:    db 0x0D, 0x0A, "17.KTPUT..", '$'
 msg_t18:    db 0x0D, 0x0A, "18.KTGET..", '$'
-msg_t19:    db 0x0D, 0x0A, "19.KTAB..", '$'
-msg_t19c:   db 0x0D, 0x0A, "19.CAPS..", '$'
+msg_t19:    db 0x0D, 0x0A, "Press Z"
+msg_t19_ask equ $ - msg_t19
+    db 0x0D, 0x0A, "19.KTAB..", '$'
+msg_t19c:   db 0x0D, 0x0A, "Press CAPS+X", 0x0D, 0x0A, "19.CAPS..", '$'
 msg_t20:    db 0x0D, 0x0A, "20.EXP..", '$'
 msg_t21:    db 0x0D, 0x0A, "21.CDVER..", '$'
 msg_t22:    db 0x0D, 0x0A, "22.CDINFO..", '$'
@@ -3085,9 +3558,11 @@ msg_t27:    db 0x0D, 0x0A, "27.KMZERO..", '$'
 msg_t28:    db 0x0D, 0x0A, "28.LREADX..", '$'
 msg_t29:    db 0x0D, 0x0A, "29.BADSPEC..", '$'
 msg_t30:    db 0x0D, 0x0A, "30.SETUPX..", '$'
-msg_t31:    db 0x0D, 0x0A, "31.KREPEAT..", '$'
-msg_t31b:   db 0x0D, 0x0A, "31.SLOWX..", '$'
-msg_t31ok:  db "31.KREPEAT..OK", 0x0D, 0x0A, '$'
+msg_t31:    db 0x0D, 0x0A, "Hold A for a second"
+msg_t31_ask equ $ - msg_t31
+    db 0x0D, 0x0A, "31.KREPEAT..", '$'
+msg_t31b:   db 0x0D, 0x0A, "Hold B for a second", 0x0D, 0x0A, "31.SLOWX..", '$'
+msg_t31ok:  db 0x0D, 0x0A, "31.KREPEAT..OK", 0x0D, 0x0A, '$'
 msg_t32:    db 0x0D, 0x0A, "32.FMTBAD..", '$'
 msg_t33:    db 0x0D, 0x0A, "33.VIEWPORT..", '$'
 msg_t34:    db 0x0D, 0x0A, "34.DEVTBL..", '$'
@@ -3097,11 +3572,8 @@ t34_start:  dw 0
 exp_string: db "HELLO"
 exp31:      db "0123456789ABCDEFGHIJKLMNOPQRSTU"
 msg_fail:   db "FAIL", 0x0D, 0x0A, '$'
-msg_t6ok:   db "6.RESET OK", 0x0D, 0x0A, '$'
 msg_ok:     db "OK", 0x0D, 0x0A, '$'
 msg_yellow: db "YELLOW TEXT", 0x0D, 0x0A, '$'
-msg_flash:  db "FLASH TEXT", 0x0D, 0x0A, '$'
-msg_nz:     db "NZ", 0x0D, 0x0A, '$'
-msg_zf:     db "Z", 0x0D, 0x0A, '$'
+msg_flash:  db "3b.INK..FLASH TEXT", 0x0D, 0x0A, '$'
 msg_crlf:   db 0x0D, 0x0A, '$'
-msg_done:   db "DONE - press a key", 0x0D, 0x0A, '$'
+msg_done:   db 0x0D, 0x0A, "DONE - press a key", 0x0D, 0x0A, '$'
