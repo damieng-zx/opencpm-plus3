@@ -9,6 +9,15 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces the run in progress. Every other run
+# gets a group of its own, so it always finishes.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUNBUFFERED: '1'
+
 jobs:
   build-test:
     name: Build and static tests
@@ -20,6 +29,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      - uses: actions/cache@v6
+        with:
+          path: build/sjasmplus-src/build/release/sjasmplus
+          key: sjasmplus-${{ runner.os }}-${{ hashFiles('tools/install-sjasmplus.sh') }}
+
       - name: Install sjasmplus
         run: echo "SJASMPLUS=$(tools/install-sjasmplus.sh build/sjasmplus-src)" >> "$GITHUB_ENV"
 
@@ -30,8 +44,23 @@ jobs:
         run: python3 -m unittest discover -s tests -t .
 
   emulator-test:
-    name: zx84 emulator smoke
+    name: zx84 ${{ matrix.suite }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: smoke
+            script: zx84_smoke.py
+          - suite: PIP
+            script: zx84_pip_test.py
+          - suite: edge cases
+            script: zx84_edge_test.py
+          - suite: ANSI subset
+            script: zx84_ansi.py
+          - suite: negative boot
+            script: zx84_negative.py
     steps:
       - uses: actions/checkout@v7
 
@@ -45,12 +74,22 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: zx84/package-lock.json
 
+      - uses: actions/cache@v6
+        id: zx84-modules
+        with:
+          path: zx84/node_modules
+          key: zx84-modules-${{ runner.os }}-${{ hashFiles('zx84/pnpm-lock.yaml') }}
+
+      # corepack reads the pnpm version from zx84's package.json.
       - name: Install zx84 dependencies
-        run: npm ci
+        if: steps.zx84-modules.outputs.cache-hit != 'true'
         working-directory: zx84
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
 
       # System ROMs are downloaded on first use and are not committed.
       # This cache keeps CI from re-fetching them; the copyright still
@@ -64,23 +103,16 @@ jobs:
         with:
           python-version: '3.12'
 
+      - uses: actions/cache@v6
+        with:
+          path: build/sjasmplus-src/build/release/sjasmplus
+          key: sjasmplus-${{ runner.os }}-${{ hashFiles('tools/install-sjasmplus.sh') }}
+
       - name: Install sjasmplus
         run: echo "SJASMPLUS=$(tools/install-sjasmplus.sh build/sjasmplus-src)" >> "$GITHUB_ENV"
 
       - name: Build
         run: ./build.sh
 
-      - name: Emulator smoke test
-        run: python3 tools/zx84_smoke.py --zx84 zx84
-
-      - name: PIP transfers and error recovery
-        run: python3 tools/zx84_pip_test.py --zx84 zx84
-
-      - name: Crafted discs, disc faults and editor sequences
-        run: python3 tools/zx84_edge_test.py --zx84 zx84
-
-      - name: ANSI/VT-100 subset tests
-        run: python3 tools/zx84_ansi.py --zx84 zx84
-
-      - name: Negative boot image tests
-        run: python3 tools/zx84_negative.py --zx84 zx84
+      - name: Run the ${{ matrix.suite }} suite
+        run: python3 tools/${{ matrix.script }} --zx84 zx84

@@ -79,14 +79,30 @@ def bank_for_address(addr: int) -> int:
     return 4
 
 
+def key_wait_address() -> int:
+    """The HALT in kbd_getchar, where the BIOS blocks until a key arrives."""
+    start = label_address("kbd_getchar")
+    listing = (ROOT / "build" / "bios.lst").read_text(
+        encoding="utf-8", errors="replace")
+    for m in re.finditer(r"^\s*\d+\+*\s+([0-9A-F]{4})\s+76\s+halt\b", listing, re.M):
+        if int(m.group(1), 16) >= start:
+            return int(m.group(1), 16)
+    raise SmokeError("no HALT after kbd_getchar in build/bios.lst")
+
+
 def char_buffer_address() -> int:
     return label_address("char_buffer")
 
 
 class MCP:
-    """Minimal newline-delimited JSON-RPC client for the zx84 MCP server."""
+    """Minimal newline-delimited JSON-RPC client for the zx84 MCP server.
 
-    def __init__(self, zx84: Path, model: str):
+    `fast` skips the emulator's audio and draws each frame once.  Neither
+    reaches the Z80, so only a caller that saves screenshots needs it off.
+    A zx84 without the option ignores it.
+    """
+
+    def __init__(self, zx84: Path, model: str, fast: bool = True):
         server = zx84 / "mcp" / "server.ts"
         if not server.exists():
             raise SmokeError(f"zx84 MCP server not found: {server}")
@@ -94,6 +110,8 @@ class MCP:
         if not npx:
             raise SmokeError("npx is not on PATH (install Node.js)")
         cmd = [npx, "--no-install", "tsx", "mcp/server.ts", "--model", model]
+        if fast:
+            cmd.append("--fast")
         if sys.platform == "win32":
             cmd = ["cmd", "/c"] + cmd
         self.proc = subprocess.Popen(
@@ -197,7 +215,16 @@ class MCP:
                 pass
 
 
+# Smoke.settle looks at the machine every IDLE_POLL frames and stops once it
+# has been idle for IDLE_POLLS looks in a row.
+IDLE_POLL = 10
+IDLE_POLLS = 2
+
+
 class Smoke:
+    # True runs every wait for its whole frame budget (--fixed-waits).
+    fixed_waits = False
+
     def __init__(self, mcp: MCP, dsk: Path, verbose: bool = False):
         self.mcp = mcp
         self.dsk = dsk
@@ -212,6 +239,8 @@ class Smoke:
         self.con_mode = label_address("con_mode")
         self.esc_state = label_address("esc_state")
         self.ccp_stage = label_address("CCP_STAGE")
+        self.motor_flag = label_address("motor_flag")
+        self.key_wait = key_wait_address()
         self.font_ptr = label_address("font_ptr")
         self.scb_conwidth = label_address("scb_conwidth")
         self.history: list[str] = []
@@ -219,9 +248,12 @@ class Smoke:
     def log(self, msg: str) -> None:
         print(f"[smoke] {msg}")
 
-    def memory(self, bank: int, addr: int, length: int) -> bytes:
-        txt = self.mcp.call("read_memory", {
-            "address": hex(addr), "length": length, "bank": bank})
+    def memory(self, bank: int | None, addr: int, length: int) -> bytes:
+        """Read a bank, or with None whatever the Z80 has paged in."""
+        args = {"address": hex(addr), "length": length}
+        if bank is not None:
+            args["bank"] = bank
+        txt = self.mcp.call("read_memory", args)
         out = bytearray()
         for line in txt.splitlines():
             m = re.match(r"^([0-9A-F]{4})\s+((?:[0-9A-F]{2} )+)", line)
@@ -248,10 +280,40 @@ class Smoke:
         if len(self.history) > 400:
             self.history = self.history[-400:]
 
+    def idle(self) -> bool:
+        """True when nothing can happen until a key is pressed.
+
+        The BIOS is halted in kbd_getchar and the drive motor has stopped.  A
+        program that polls the keyboard instead is never idle.
+        """
+        regs = self.mcp.call("registers", {})
+        pc = re.search(r"\bPC\s+([0-9A-F]{4})", regs)
+        if not pc or "HALT" not in regs:
+            return False
+        # A halted Z80 reports the HALT or the instruction after it.
+        if int(pc.group(1), 16) - self.key_wait not in (0, 1):
+            return False
+        # The same address in a ROM or the TPA is not the BIOS.
+        if self.memory(None, self.key_wait, 8) != self.memory(4, self.key_wait, 8):
+            return False
+        return self.memory(3, self.motor_flag, 1) == b"\0"
+
+    def settle(self, frames: int) -> None:
+        """Run until the machine is idle, for at most `frames`."""
+        if self.fixed_waits:
+            self.mcp.call("run", {"frames": frames})
+            return
+        quiet = 0
+        while frames > 0 and quiet < IDLE_POLLS:
+            chunk = min(IDLE_POLL, frames)
+            self.mcp.call("run", {"frames": chunk})
+            frames -= chunk
+            quiet = quiet + 1 if self.idle() else 0
+
     def wait_for(self, needles: list[str], frames: int = 500,
                  attempts: int = 8) -> str:
         for _ in range(attempts):
-            self.mcp.call("run", {"frames": frames})
+            self.settle(frames)
             self.record()
             screen = self.text()
             if all(n in screen for n in needles):
@@ -264,7 +326,7 @@ class Smoke:
         self.log(cmd)
         self.mcp.call("type", {"text": cmd})
         self.mcp.call("key", {"name": "enter"})
-        self.mcp.call("run", {"frames": frames})
+        self.settle(frames)
         self.record()
 
     def fresh_command(self, cmd: str, frames: int = 50) -> None:
@@ -351,14 +413,14 @@ class Smoke:
 
     def key(self, name: str, frames: int = 150) -> None:
         self.mcp.call("key", {"name": name})
-        self.mcp.call("run", {"frames": frames})
+        self.settle(frames)
 
     def esc(self, text: str, frames: int = 500) -> None:
         """Send BREAK (ESC) followed by a sequence, as at the A> prompt."""
         self.log(f"ESC {text}")
         self.key("shift+space")
         self.mcp.call("type", {"text": text})
-        self.mcp.call("run", {"frames": frames})
+        self.settle(frames)
         self.record()
         self.log(
             "  cols=%d wrap=%d attr=%02X mode=%04X state=%d" % (
@@ -414,7 +476,7 @@ class Smoke:
             raise SmokeError("ESC w did not clear the wrap flag")
         self.esc("H")
         self.mcp.call("type", {"text": "X" * 40})
-        self.mcp.call("run", {"frames": 1200})
+        self.settle(1200)
         row = self.memory(6, self.cursor_row, 1)[0]
         col = self.memory(6, self.cursor_col, 1)[0]
         if (row, col) != (0, 31):
@@ -426,7 +488,7 @@ class Smoke:
             raise SmokeError("ESC v did not set the wrap flag")
         self.esc("H")
         self.mcp.call("type", {"text": "X" * 40})
-        self.mcp.call("run", {"frames": 1200})
+        self.settle(1200)
         if self.memory(6, self.cursor_row, 1)[0] == 0:
             raise SmokeError("ESC v: a 40-character line did not wrap")
         self.finish_prompt()
@@ -449,7 +511,7 @@ class Smoke:
         # A character drawn now must carry the new attribute.
         self.esc("H")
         self.mcp.call("type", {"text": "Q"})
-        self.mcp.call("run", {"frames": 800})
+        self.settle(800)
         cell = self.memory(5, 0x5800, 2)
         if cell[0] != 0x4F:
             raise SmokeError(
@@ -578,7 +640,7 @@ class Smoke:
         self.mcp.call("model", {"target": "zx128kplus3"})
         self.mcp.call("load", {"file": str(self.dsk)})
         self.mcp.call("disk_boot", {})
-        self.mcp.call("run", {"frames": 1000})
+        self.settle(1000)
         self.record()
         self.wait_for(["A>"], frames=500, attempts=8)
         self.expect("boot signon", "Open CP/M +3", "A>")
@@ -860,7 +922,7 @@ class Smoke:
             raise SmokeError("XTETEST changed track 0 of its disc")
         # The warm boot may arm the motor-off timeout on its first
         # disk access; give it time to expire before requiring the motor off.
-        self.mcp.call("run", {"frames": 400})
+        self.settle(400)
         motor = self.memory(3, label_address("motor_flag"), 1)[0]
         last_1ffd = self.memory(3, label_address("last_1ffd"), 1)[0]
         if motor != 0 or last_1ffd & 0x08:
@@ -1119,7 +1181,7 @@ class Smoke:
         # the cylinder, the head and the format/verify phase.
         saw_side = saw_verify = saw_percent = False
         for _ in range(240):
-            self.mcp.call("run", {"frames": 500})
+            self.settle(500)
             screen = self.text()
             self.record()
             saw_side = saw_side or side_needle in screen
@@ -1287,7 +1349,7 @@ class Smoke:
                         "INPUT? HELLO FROM PROFILE",
                         "GOT: HELLO FROM PROFILE")
             # The command after the '<' line must still run.
-            self.mcp.call("run", {"frames": 2000})
+            self.settle(2000)
             self.expect("submit input resumes", "K free of", "A>")
         finally:
             self.dsk = old_dsk
@@ -1346,12 +1408,12 @@ class Smoke:
                         "ditor test", "A:EDTEST.TXT")
             # BREAK opens the menu; BREAK+Q is the ESC-Q shortcut.
             self.mcp.call("key", {"name": "shift+space", "frames": 30})
-            self.mcp.call("run", {"frames": 400})
+            self.settle(400)
             self.expect("EDIT.COM BREAK menu", "Menu - press any key")
             self.key("x", 300)
             self.mcp.call("key", {"name": "shift+space", "frames": 3})
             self.mcp.call("key", {"name": "q", "frames": 3})
-            self.mcp.call("run", {"frames": 800})
+            self.settle(800)
             self.wait_for(["A>"], frames=500)
             self.command("dir", 1200)
             self.expect("EDIT.COM after BREAK-Q",
@@ -1359,7 +1421,7 @@ class Smoke:
             self.command("edit edtest.txt", 1500)
             self.expect("EDIT.COM reopened", "ditor test")
             self.mcp.call("type", {"text": "X"})
-            self.mcp.call("run", {"frames": 300})
+            self.settle(300)
             self.key("shift+sym+s", 1200)
             self.expect("EDIT.COM saved", "Saved.")
             self.key("shift+sym+q", 800)
@@ -1377,7 +1439,7 @@ class Smoke:
             self.command("edit edtest.txt", 1500)
             self.expect("EDIT.COM opened the full-disk file", "ditor test")
             self.mcp.call("type", {"text": "Y"})
-            self.mcp.call("run", {"frames": 300})
+            self.settle(300)
             self.key("shift+sym+s", 1200)
             self.expect("EDIT.COM full-disk save fails", "Write error")
             self.key("x", 400)
@@ -1437,7 +1499,7 @@ class Smoke:
             self.command("edit group.txt", 1800)
             self.expect("EDIT.COM grouped save opened", "A:GROUP.TXT")
             self.mcp.call("type", {"text": "X"})
-            self.mcp.call("run", {"frames": 300})
+            self.settle(300)
             self.key("shift+sym+s", 2000)
             self.expect("EDIT.COM grouped save", "Saved.")
             self.key("shift+sym+q", 800)
@@ -1816,7 +1878,7 @@ class Smoke:
                     rest = [line for line in rows[len(expected_rows):] if line]
                     if rest == (["A>"] if finished else []):
                         return
-                self.mcp.call("run", {"frames": 500})
+                self.settle(500)
             raise SmokeError(f"DISKCOPY expected {expected_rows!r}:\n{self.text()}")
 
         def check_swap(disk: str, next_disk: str, track: int, work: int) -> None:
@@ -1950,7 +2012,7 @@ class Smoke:
             # DISKCOPY prints its summary before F_RESET and warm boot.
             # Wait for a new prompt before changing media or typing again.
             for _ in range(attempts):
-                self.mcp.call("run", {"frames": 600})
+                self.settle(600)
                 self.record()
                 screen = self.text()
                 if f"All {tracks} tracks verified." in screen and screen.rstrip().endswith("A>"):
@@ -2235,7 +2297,7 @@ class Smoke:
                         "Done - the target disc is bootable.")
             self.check_boot_track(boot, drive=1)
             # Let the CCP take over again before typing the next command.
-            self.mcp.call("run", {"frames": 2000})
+            self.settle(2000)
             self.command("STAT B:CPM3.SYS", 800)
             sys_k = -(-(ROOT / "build" / "CPM3.SYS").stat().st_size // 1024)
             self.expect("SYSGEN CPM3.SYS", "CPM3.SYS", f"{sys_k}K", "1 file(s)")
@@ -2264,7 +2326,7 @@ class Smoke:
                         "Checking CCP.COM... ok",
                         "Done - the target disc is bootable.")
             self.check_boot_track(boot, drive=0)
-            self.mcp.call("run", {"frames": 2000})
+            self.settle(2000)
             self.command("STAT CPM3.SYS", 600)
             self.expect("SYSGEN A: CPM3.SYS", "CPM3.SYS", f"{sys_k}K")
         finally:
@@ -2793,12 +2855,12 @@ class Smoke:
         self.log("FIXTEST")
         self.mcp.call("type", {"text": "FIXTEST"})
         self.mcp.call("key", {"name": "enter"})
-        self.mcp.call("run", {"frames": 1500})
+        self.settle(1500)
         for _ in range(10):
             self.record()
             if "Done." in self.text():
                 break
-            self.mcp.call("run", {"frames": 1200})
+            self.settle(1200)
         else:
             raise SmokeError("FIXTEST did not finish:\n" + self.text())
         lines = [l for l in self.history if re.match(r"^X\d+ ", l.strip())]
@@ -3099,7 +3161,7 @@ class Smoke:
         # page zero; mid-BDOS it is the start of bank 4 and cold boots instead.
         self.mcp.call("set_register", {"register": "PC",
                                        "value": f"{label_address('warm_boot_stub'):04X}"})
-        self.mcp.call("run", {"frames": 800})
+        self.settle(800)
         self.wait_for(["A>"], frames=500)
         self.command("dir", 1200)
         self.expect("CCP DIR after stale DMA", "EDIT     COM", "SMOKE    TXT")
@@ -3113,7 +3175,7 @@ class Smoke:
                       {"address": "F64A", "hex_bytes": "08"})
         self.mcp.call("set_register", {"register": "PC",
                                        "value": f"{label_address('warm_boot_stub'):04X}"})
-        self.mcp.call("run", {"frames": 800})
+        self.settle(800)
         self.wait_for(["A>"], frames=500)
         self.command("dump smoke.txt", 1200)
         self.expect("CCP reset multi-sector count", "SMOKE OK")
@@ -3177,7 +3239,7 @@ class Smoke:
         self.command("ERASE *.*", 600)
         self.expect("ERASE *.* prompt", "ERASE *.* (Y/N)?")
         self.key("n", 100)
-        self.mcp.call("run", {"frames": 500})
+        self.settle(500)
         self.expect("ERA *.* aborted", "A>")
         self.command("DIR CPM3.SYS", 500)
         self.expect("ERA *.* deleted nothing", "CPM3     SYS")
@@ -3195,7 +3257,7 @@ class Smoke:
         self.command("ERA ERA?.TXT", 600)
         self.expect("ERA ERA?.TXT prompt", "ERASE ERA?.TXT (Y/N)?")
         self.key("y", 100)
-        self.mcp.call("run", {"frames": 500})
+        self.settle(500)
         self.command("DIR ERA2.TXT", 500)
         self.expect("ERA wildcard deleted the file", "No File")
         self.command("DIR CPM3.SYS", 500)
@@ -3296,7 +3358,7 @@ class Smoke:
         self.expect("REN exists", "Not renamed WB1.TXT file already exists",
                     "delete (Y/N)?")
         self.key("n", 100)
-        self.mcp.call("run", {"frames": 400})
+        self.settle(400)
         self.command("DIR WA1.TXT", 500)
         self.expect("REN N kept the old file", "WA1      TXT")
         self.command("ERA WA1.TXT", 500)
@@ -3336,7 +3398,7 @@ class Smoke:
         self.key("y", 200)
         self.expect("ERASE [CONFIRM] asks about the next", "A:EC2.TXT (Y/N)?")
         self.key("n", 200)
-        self.mcp.call("run", {"frames": 400})
+        self.settle(400)
         self.command("DIR EC*.*", 500)
         self.expect("ERASE [CONFIRM] erased the Y file only", "EC2      TXT")
         if "EC1      TXT" in self.since("DIR EC*.*"):
@@ -3348,7 +3410,7 @@ class Smoke:
         self.command("ERASE EC3.DAT [C]", 700)
         self.expect("ERASE [C] asks", "A:EC3.DAT (Y/N)?")
         self.key("y", 200)
-        self.mcp.call("run", {"frames": 400})
+        self.settle(400)
         self.command("ERASE EC3.DAT [C]", 700)
         self.expect("ERASE [C] on a missing file", "No File")
         self.command("ERASE EC2.TXT [X]", 600)
@@ -3470,7 +3532,7 @@ class Smoke:
         self.command("STAT AT2.TXT $R/W", 700)
         self.command("ERA AT?.TXT", 600)
         self.key("y", 200)
-        self.mcp.call("run", {"frames": 400})
+        self.settle(400)
         self.command("DIR AT*.*", 500)
         self.expect("DIR attribute cleanup", "No File")
 
@@ -3534,7 +3596,7 @@ class Smoke:
                     "Enter new assignment or hit RETURN:")
         self.mcp.call("type", {"text": "LST:=CRT"})
         self.mcp.call("key", {"name": "enter"})
-        self.mcp.call("run", {"frames": 600})
+        self.settle(600)
         self.command("DEVICE LST", 500)
         self.expect("DEVICE prompt assignment", "LST:     = CRT")
         self.command("DEVICE LST:=LPT", 500)
@@ -3920,7 +3982,7 @@ class Smoke:
         for _ in range(8):
             if "Press RETURN" in self.text():
                 break
-            self.mcp.call("run", {"frames": 400})
+            self.settle(400)
             self.record()
         else:
             raise SmokeError("no page pause after 30 lines:\n" + self.text())
@@ -3939,7 +4001,7 @@ class Smoke:
         # RETURN resumes; the pager prompt must be erased, not left behind.
         self.mcp.call("key", {"name": "enter"})
         for _ in range(8):
-            self.mcp.call("run", {"frames": 400})
+            self.settle(400)
             self.record()
             screen = self.text()
             if "LINE 30" in screen and "Press RETURN" not in screen:
@@ -3979,7 +4041,7 @@ class Smoke:
         for _ in range(12):
             if "T30 " in self.text():
                 break
-            self.mcp.call("run", {"frames": 600})
+            self.settle(600)
             self.record()
         self.expect("16-bit block test", "T30 B16 16-bit blocks PASS")
 
@@ -4040,7 +4102,7 @@ class Smoke:
             screen = self.text()
             if "ADDENDUM.DOC Extracting OK" in screen and "A>" in screen:
                 break
-            self.mcp.call("run", {"frames": 600})
+            self.settle(600)
             self.record()
         self.expect("PMAUTOAE extraction",
                     "PMsfx Version 2.00 for CP/M",
@@ -4392,8 +4454,12 @@ def main() -> int:
     ap.add_argument("--model", default="zx128kplus3")
     ap.add_argument("--quick", action="store_true",
                     help="skip the destructive DD_FORMAT test on a scratch image")
+    ap.add_argument("--fixed-waits", action="store_true",
+                    help="run every wait for its whole frame budget instead "
+                         "of stopping when the machine is idle")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
+    Smoke.fixed_waits = args.fixed_waits
 
     dsk = Path(args.dsk)
     if not dsk.is_absolute():
